@@ -43,6 +43,7 @@ import pandas as pd
 
 from .. import __version__
 from ..core.config import load_dataset_config
+from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, LEGACY_REVROUTE_POOL_RULE
 from ..core.io import describe_skipped_locations, read_skipped_locations
 from ..pre_diagnosis.preparation import (DEFAULT_MIN_LOCATION_ROWS, DEFAULT_RETRAIN_DAYS,
                                          DEFAULT_REVROUTE_MIN_POOL_ROWS,
@@ -75,7 +76,8 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
         raise ValueError("raw dataset config must contain a JSON object")
     allowed = {"name", "archive", "work_dir", "columns", "value_type",
                "preprocessing", "retraining", "model_methods",
-               "genuine_training", "genuine_testing", "revroute_min_pool_rows"}
+               "genuine_training", "genuine_testing", "revroute_min_pool_rows",
+               "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores"}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -159,6 +161,19 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
                 or min_pool_rows < 0):
             raise ValueError("raw dataset config revroute_min_pool_rows must be a nonnegative integer")
         arguments.revroute_min_pool_rows = min_pool_rows
+    if "revroute_pool_rule" in raw:
+        from ..core.defaults import REVROUTE_POOL_RULES
+        if raw["revroute_pool_rule"] not in REVROUTE_POOL_RULES:
+            raise ValueError("raw dataset config revroute_pool_rule must be one of "
+                             f"{list(REVROUTE_POOL_RULES)}")
+        arguments.revroute_pool_rule = raw["revroute_pool_rule"]
+    # Compute settings: processes only, never results, so they are not frozen.
+    for name in ("revroute_pool_workers", "revroute_fit_cores"):
+        if name in raw:
+            value = raw[name]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"raw dataset config {name} must be a positive integer")
+            setattr(arguments, name, value)
     return arguments
 
 
@@ -288,7 +303,10 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         genuine_training=getattr(arguments, "genuine_training", True),
         genuine_testing=getattr(arguments, "genuine_testing", True),
         revroute_min_pool_rows=getattr(arguments, "revroute_min_pool_rows",
-                                       DEFAULT_REVROUTE_MIN_POOL_ROWS))
+                                       DEFAULT_REVROUTE_MIN_POOL_ROWS),
+        revroute_pool_rule=getattr(arguments, "revroute_pool_rule", DEFAULT_REVROUTE_POOL_RULE),
+        revroute_pool_workers=getattr(arguments, "revroute_pool_workers", 1),
+        revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1))
 
 
 def _report_diagnosis(diagnosis: dict) -> None:
@@ -436,6 +454,14 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
         raise ValueError(f"revroute_min_pool_rows is frozen at {frozen_rows} by the first run; "
                          f"the update config says {given_rows}")
     arguments.revroute_min_pool_rows = frozen_rows
+    # The pooling rule decides every pool and model name; a preparation that
+    # predates it used the minimum pool size.
+    frozen_rule = str(selection.get("revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE))
+    given_rule = getattr(arguments, "revroute_pool_rule", frozen_rule)
+    if given_rule != frozen_rule:
+        raise ValueError(f"revroute_pool_rule is frozen at {frozen_rule} by the first run; "
+                         f"the update config says {given_rule}")
+    arguments.revroute_pool_rule = frozen_rule
     return arguments
 
 

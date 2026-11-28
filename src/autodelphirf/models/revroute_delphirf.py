@@ -14,11 +14,17 @@ PRIMARY_METHOD_ID = "revroute_delphirf"
 
 def prepare_revroute_delphirf(prepared: pd.DataFrame, schedule: pd.DataFrame,
                               output: Path, *, min_pool_rows: int,
-                              preserve_existing: bool = False) -> Path:
-    """Create the primary method's pools without applying DelphiRF lag bands."""
+                              preserve_existing: bool = False, pool_rule: str = "min_rows",
+                              pool_workers: int = 1) -> Path:
+    """Create the primary method's pools without applying DelphiRF lag bands.
+
+    Returns the pool file DelphiRF trains on: ``revroute_pools.csv``, or for
+    ``pool_rule="quantile_adaptive"`` the per-quantile ``revroute_pools_by_quantile.csv``.
+    """
     return learn_task_pools(
         prepared, schedule, Path(output).with_name("revroute_pools.csv"),
-        min_pool_rows=min_pool_rows, preserve_existing=preserve_existing)
+        min_pool_rows=min_pool_rows, preserve_existing=preserve_existing,
+        pool_rule=pool_rule, pool_workers=pool_workers)
 
 
 __all__ = ["PRIMARY_METHODS", "PRIMARY_METHOD_ID",

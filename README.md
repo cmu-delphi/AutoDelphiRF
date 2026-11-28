@@ -250,17 +250,59 @@ Three top-level fields control RevRoute training and forecasting:
 - `"genuine_testing"` chooses the rows that are forecast and scored. `true`
   forecasts only actual releases; `false` also forecasts the rows the daily
   grid carries forward from an earlier release.
-- `"revroute_min_pool_rows": 200` merges RevRoute pools with fewer than 200
-  training rows into their nearest structural neighbour. Set it to `0` to
-  keep the similarity-derived pools without a minimum size.
+- `"revroute_pool_rule"` chooses how RevRoute's similarity pools are grown.
+  - `"quantile_adaptive"` (the default) builds a separate set of pools for each
+    quantile level. Pools merge only while the merge lowers the expected
+    pinball loss of that quantile's estimate, so there is no fixed minimum
+    size. Each task's revision distribution is first shrunk toward its
+    structural neighbours by a credibility weight estimated from the data,
+    pooled over the training window. DelphiRF then fits each distinct pool for
+    the quantiles that use it. The per-quantile pools are written to
+    `revroute_pools_by_quantile.csv`; `revroute_pools.csv` holds the median
+    pools, which the pool summaries and assessments use.
+  - `"min_rows"` merges every pool with fewer than `revroute_min_pool_rows`
+    training rows into its nearest structural neighbour, and fits one model per
+    pool for all quantiles.
 
-The genuine-event fields default to `true`, and the minimum pool size defaults
-to `200`. Every prediction includes a `genuine_event` column
+  Choosing between them:
+
+  | | `"quantile_adaptive"` (default) | `"min_rows"` |
+  |---|---|---|
+  | How much pools share | Learned from the data, separately for each quantile: tail quantiles usually share more, central quantiles less | One fixed minimum (`revroute_min_pool_rows`) for every pool and quantile |
+  | Accuracy | Lower WIS and better-calibrated intervals in our evaluations, mostly after the first release (see below) | The earlier reference behaviour |
+  | Runtime per origin | Roughly 1.3–1.6× longer with `revroute_pool_workers: 9`, and about 2.5× on one core | Shortest |
+  | Models and files | More models (one per distinct pool and quantile set) and an extra `revroute_pools_by_quantile.csv` | One model per pool |
+  | Reading the pools | Nine sets of pools; `revroute_pools.csv` shows only the median's | One set of pools |
+  | Tuning | None beyond the process counts | The minimum must be chosen |
+
+  On NHSN, NSSP COVID-19 and NSSP influenza, `"quantile_adaptive"` lowered
+  WIS relative to `"min_rows"` (200 rows) by 3–6% on actual releases and by
+  10–13% on all rows from the first release on, and its 80% and 95% intervals
+  were closer to nominal coverage. On weekly dengue, where every task already
+  has many rows, the two rules performed alike. Use `"min_rows"` when runtime or
+  a single, easily inspected set of pools matters more than accuracy, or to
+  reproduce results from earlier versions. `"quantile_adaptive"` has no minimum
+  pool size, so a quantile's pool can be small when merging would not lower
+  that quantile's expected loss.
+- `"revroute_min_pool_rows": 200` is the minimum used by `"min_rows"`. Set it to
+  `0` to keep the similarity-derived pools without a minimum size.
+  `"quantile_adaptive"` does not use it.
+- `"revroute_pool_workers"` and `"revroute_fit_cores"` set how many processes
+  `"quantile_adaptive"` uses within one origin for the nine pooling runs and for
+  the DelphiRF fits. Both default to `1`. They change only the runtime, never
+  the results. The fits use DelphiRF's `revision_forecast_multi()` when the
+  installed DelphiRF provides it, and one `revision_forecast()` call per pool
+  otherwise, with identical predictions.
+
+The genuine-event fields default to `true`, the pooling rule defaults to
+`"quantile_adaptive"`, and the minimum pool size defaults to `200`. Every prediction includes a `genuine_event` column
 (`true` for an actual release), so a run with `"genuine_testing": false` can
 later be evaluated on actual releases, on carried-forward rows, or on both.
 These choices are recorded in `preparation.json` and stay fixed for later
-`autodelphirf update` runs. Preparations made by older versions without a
-recorded minimum retain their original behavior, equivalent to a value of `0`.
+`autodelphirf update` runs, except the two process counts. Preparations made by
+older versions without a recorded minimum retain their original behavior,
+equivalent to a value of `0`. Preparations made without a recorded pooling rule
+keep `"min_rows"`, the rule they were run with.
 
 Paths inside the raw configuration are resolved relative to the JSON file.
 Every analysis starts from a raw revision archive. `autodelphirf prepare` (or

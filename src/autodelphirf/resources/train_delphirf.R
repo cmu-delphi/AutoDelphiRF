@@ -140,6 +140,48 @@ read_with_text_geo <- function(path, column = "geo_value") {
 }
 pool_assignments_path <- get_flag("revroute-pools", "")
 pool_assignments <- if (nzchar(pool_assignments_path)) read_with_text_geo(pool_assignments_path) else NULL
+# Quantile-specific pools (BV-Pinball-Q): the pool file has a `tau` column and a
+# separate partition per quantile level. Each distinct pool is fitted once with
+# the quantiles that use it; each case takes q<tau> from its tau's pool.
+all_taus <- experiment_taus
+quantile_pools <- !is.null(pool_assignments) && "tau" %in% names(pool_assignments)
+pool_taus <- if (quantile_pools) sort(unique(pool_assignments$tau)) else NA_real_
+if (quantile_pools) {
+  missing_taus <- setdiff(round(all_taus, 9), round(pool_taus, 9))
+  if (length(missing_taus)) {
+    stop("quantile-specific pools lack quantile level(s) ", paste(missing_taus, collapse = ", "))
+  }
+  # A fit no longer holds all quantiles, so DelphiRF's within-fit sorting would
+  # sort each quantile only against those sharing its pool. Switch it off; all
+  # quantiles are sorted once per case after they are combined.
+  utils::assignInNamespace("rearrange_quantile_predictions", function(predictions) predictions,
+                           "DelphiRF")
+}
+# Processes for the per-quantile pool fits of one origin (1 = in turn).
+fit_cores <- suppressWarnings(as.integer(get_flag("fit-cores", "1")))
+if (is.na(fit_cores) || fit_cores < 1L) stop("--fit-cores must be a positive integer")
+# All pool fits of an origin in one call. DelphiRF::revision_forecast_multi()
+# (DelphiRF >= the multi-fit branch) shares the per-call overhead; otherwise
+# each spec is one revision_forecast() call on the same rows, which is what
+# revision_forecast_multi() is defined to reproduce.
+has_forecast_multi <- exists("revision_forecast_multi", envir = asNamespace("DelphiRF"),
+                             inherits = FALSE)
+forecast_specs <- function(train_data, test_data, specs, n_cores, ...) {
+  if (has_forecast_multi) {
+    return(DelphiRF::revision_forecast_multi(
+      train_data = train_data, test_data = test_data, specs = specs, taus = all_taus,
+      save_models = "per_fit", n_cores = n_cores, ...))
+  }
+  lapply(specs, function(sp) tryCatch({
+    train <- train_data[sp$train_rows, , drop = FALSE]
+    # revision_forecast takes a test frame even when predictions are
+    # disabled; a training row supplies it and is never forecast.
+    test <- if (length(sp$test_rows)) test_data[sp$test_rows, , drop = FALSE] else train[1, , drop = FALSE]
+    DelphiRF::revision_forecast(
+      train_data = train, test_data = test, params_list = sp$params_list, taus = sp$taus,
+      test_lag_group = sp$test_lag_group, geo = sp$geo, make_predictions = sp$make_predictions, ...)
+  }, error = function(e) e))
+}
 issued_forecasts_path <- get_flag("issued-forecasts", "")
 issued_forecasts <- if (nzchar(issued_forecasts_path) && file.exists(issued_forecasts_path)) {
   read_with_text_geo(issued_forecasts_path)
@@ -601,6 +643,19 @@ collect_predictions <- function(result, alignment_candidates, test_meta, method,
   out
 }
 
+# Quantile-specific pools: keep only the quantiles this pool serves (a pool
+# that does not serve the median leaves `prediction` empty; it is rebuilt from
+# q0.5 after all pools are combined).
+keep_tau <- function(z, taus) {
+  z <- as.data.table(z)
+  qcols <- grep("^q[0-9.]+(_working)?$", names(z), value = TRUE)
+  keep <- paste0("q", vapply(taus, format, "", trim = TRUE, scientific = FALSE))
+  drop <- setdiff(qcols, c(keep, paste0(keep, "_working")))
+  if (length(drop)) z[, (drop) := NULL]
+  if (!any(abs(taus - 0.5) < 1e-9)) z[, c("prediction", "prediction_working") := NA_real_]
+  z
+}
+
 out <- list()
 fold_ids <- if (is.na(only_fold)) seq_len(nrow(schedule)) else only_fold
 
@@ -679,7 +734,154 @@ for (fold in fold_ids) {
     )
   } else NULL
 
-  if ("RevRoute DelphiRF" %in% requested_methods) {
+  if ("RevRoute DelphiRF" %in% requested_methods && quantile_pools) {
+    # Per-quantile pools. Each distinct pool -- same learned members and same
+    # assigned tasks -- is fitted once with every quantile whose partition
+    # contains it, plus the median, which DelphiRF requires.
+    pool_cutoff <- as.Date(schedule$test_date[[fold]])
+    fp_all <- if ("cutoff" %in% names(pool_assignments)) {
+      pool_assignments[as.Date(cutoff) == pool_cutoff]
+    } else {
+      pool_assignments[pool_assignments[["fold"]] == fold]
+    }
+    if (!nrow(fp_all)) stop("No RevRoute task pools for fold ", fold)
+    test_tasks <- unique(testing[, .(geo_value = as.character(geo_value), lag = as.integer(lag))])
+    specs <- list()
+    for (pool_tau in pool_taus) {
+      fold_pools <- fp_all[abs(tau - pool_tau) < 1e-9, .(geo_value, lag, pool, threshold)]
+      learned_pools <- copy(fold_pools)
+      missing_tasks <- test_tasks[!fold_pools, on = .(geo_value, lag)]
+      if (nrow(missing_tasks)) {
+        # Same choice as the single-partition path: same location, nearest
+        # lag, first row on ties; a new location takes the nearest lag overall.
+        fp <- copy(fold_pools)[, row_id := .I]
+        cand <- merge(missing_tasks, fp, by = "geo_value", suffixes = c("", ".pool"),
+                      allow.cartesian = TRUE)
+        cand[, d := abs(lag.pool - lag)]
+        setorder(cand, geo_value, lag, d, row_id)
+        chosen <- cand[, .SD[1L], by = .(geo_value, lag)][, .(geo_value, lag, pool, threshold)]
+        rest <- missing_tasks[!chosen, on = .(geo_value, lag)]
+        rest_rows <- lapply(seq_len(nrow(rest)), function(i) {
+          task <- rest[i]
+          pick <- fold_pools[which.min(abs(fold_pools$lag - task$lag))]
+          data.table(geo_value = task$geo_value, lag = task$lag, pool = pick$pool,
+                     threshold = pick$threshold)
+        })
+        fold_pools <- unique(rbindlist(c(list(fold_pools, chosen), rest_rows), fill = TRUE),
+                             by = c("geo_value", "lag"))
+      }
+      lk <- learned_pools[order(geo_value, lag),
+                          .(learned_key = paste(geo_value, lag, sep = ":", collapse = ",")), by = pool]
+      ak <- fold_pools[order(geo_value, lag),
+                       .(assigned_key = paste(geo_value, lag, sep = ":", collapse = ",")), by = pool]
+      keys <- merge(ak, lk, by = "pool", all.x = TRUE)
+      for (i in seq_len(nrow(keys))) {
+        key <- paste(keys$learned_key[i], keys$assigned_key[i], sep = "|")
+        if (is.null(specs[[key]])) {
+          pid <- keys$pool[i]
+          specs[[key]] <- list(
+            learned = learned_pools[pool == pid, .(geo_value, lag)],
+            assigned = fold_pools[pool == pid, .(geo_value, lag)],
+            label = paste0("revroute_", pid, "_t", pool_tau), taus = pool_tau)
+        } else {
+          specs[[key]]$taus <- c(specs[[key]]$taus, pool_tau)
+        }
+      }
+    }
+    # Weights once per origin: add_weights_related is row-wise, so weighting
+    # the whole training frame gives every row the value a per-pool call would.
+    # Rows keyed by (geo_value, lag) give each pool's rows in the order of
+    # merge(training, members).
+    w_orig <- as.data.table(DelphiRF::add_weights_related(as.data.frame(training), anchors))
+    w_key <- copy(w_orig)[, .row_orig := .I]
+    setkeyv(w_key, c("geo_value", "lag"))
+    pos_in_key <- integer(nrow(w_key)); pos_in_key[w_key$.row_orig] <- seq_len(nrow(w_key))
+    w_key[, .row_orig := NULL]
+    # model_params() reads only lag and the calendar indicators.
+    mp_cols <- c("lag", names(w_key)[is_calendar_indicator(names(w_key))])
+    t_key <- copy(testing)[, .row_t := .I]
+    setkeyv(t_key, c("geo_value", "lag"))
+    origin_key <- format(as.Date(schedule$test_date[[fold]]), "%Y%m%d")
+    method <- "RevRoute DelphiRF"; group <- "pool"
+    jobs <- list(); fit_specs <- list()
+    for (sp in specs) {
+      fit_taus <- sort(unique(c(sp$taus, 0.5)))
+      members <- unique(sp$learned)
+      setorderv(members, c("geo_value", "lag"))
+      train_rows <- w_key[members, on = c("geo_value", "lag"), nomatch = NULL, which = TRUE]
+      assigned <- unique(sp$assigned[, .(geo_value, lag)])
+      setorderv(assigned, c("geo_value", "lag"))
+      test_rows <- t_key[assigned, on = c("geo_value", "lag"), nomatch = NULL]$.row_t
+      pool_test <- testing[test_rows]
+      setcolorder(pool_test, c("geo_value", "lag"))
+      # A pool with no test rows still saves its model, so a later release at
+      # this origin can be forecast without refitting (see below).
+      train_only <- !nrow(pool_test)
+      fallback_lags <- if (train_only) unique(sp$assigned$lag) else unique(pool_test$lag)
+      if (length(train_rows) < 10L) train_rows <- pos_in_key[which(w_orig$lag %in% fallback_lags)]
+      if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_len(nrow(w_orig))]
+      pool_train <- w_key[train_rows, ..mp_cols]
+      # revision_forecast takes a test frame even when predictions are
+      # disabled; a training row (all columns) supplies it and is never forecast.
+      test <- if (train_only) w_key[train_rows[1L]] else pool_test
+      if (nrow(pool_train) < 10L) {
+        record_failure(method, fold, group, sp$label, if (train_only) 0L else nrow(test),
+                       paste0("fewer than 10 training rows (", nrow(pool_train), ")"), train_only)
+        next
+      }
+      # As fit_one(): the test rows DelphiRF will keep, to map predictions back.
+      test_meta <- data.frame(
+        geo_value = as.character(test$geo_value), reference_date = test$reference_date,
+        report_date = test$report_date, lag = test$lag, target_date = test$target_date,
+        stringsAsFactors = FALSE)
+      alignment_params <- model_params(pool_train)
+      alignment_test <- as.data.frame(test)
+      alignment_columns <- unique(c(alignment_params, "reference_date", "lag", "report_date"))
+      alignment_columns <- alignment_columns[alignment_columns %in% names(alignment_test)]
+      aligned_test <- test[stats::complete.cases(alignment_test[, alignment_columns, drop = FALSE]), ]
+      basic_columns <- c("reference_date", "lag", "report_date")
+      basic_aligned_test <- test[stats::complete.cases(as.data.frame(test)[, basic_columns, drop = FALSE]), ,
+                                 drop = FALSE]
+      key <- paste(method, "origin", origin_key, "g", gsub("-", "_", group),
+                   "p", make.names(sp$label), sep = "_")
+      jobs[[length(jobs) + 1L]] <- list(
+        taus = sp$taus, fit_taus = fit_taus, train_only = train_only, n_test = nrow(test),
+        pool_id = sp$label, test_meta = test_meta, aligned_test = aligned_test,
+        basic_aligned_test = basic_aligned_test)
+      fit_specs[[length(fit_specs) + 1L]] <- list(
+        train_rows = train_rows, test_rows = if (train_only) integer(0) else test_rows,
+        taus = fit_taus, params_list = alignment_params, geo = key,
+        test_lag_group = group, make_predictions = !train_only)
+    }
+    results <- if (length(fit_specs)) forecast_specs(
+      train_data = as.data.frame(w_key), test_data = as.data.frame(testing), specs = fit_specs,
+      n_cores = fit_cores, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
+      temporal_resol = temporal_resol, lambda = .1, gamma = .1, lp_solver = lp_solver,
+      value_type = value_type, working_scale = working_scale, model_save_dir = model_save_dir,
+      indicator = "revroute_comparator", signal = method,
+      training_end_date = as.character(schedule$test_date[[fold]]),
+      training_days = schedule$training_days[[fold]],
+      train_models = identical(model_mode, "train"), model_backend = model_backend) else list()
+    for (i in seq_along(jobs)) {
+      jb <- jobs[[i]]; result <- results[[i]]
+      experiment_taus <- jb$fit_taus  # collect_predictions() reads the taus of this fit
+      if (inherits(result, "error")) {
+        result <- record_failure(method, fold, group, jb$pool_id, if (jb$train_only) 0L else jb$n_test,
+                                 conditionMessage(result), jb$train_only)
+      }
+      if (jb$train_only) next
+      dropped <- attr(result, "dropped_test_rows")
+      if (!is.null(dropped) && nrow(dropped)) record_dropped(dropped, method, fold, group, jb$pool_id)
+      if (is.null(result) || !nrow(result)) next
+      z <- tryCatch(collect_predictions(
+        result, list(feature_complete = jb$aligned_test, basic_complete = jb$basic_aligned_test),
+        jb$test_meta, method, fold),
+        error = function(e) record_failure(method, fold, group, jb$pool_id, jb$n_test,
+                                           conditionMessage(e), FALSE))
+      if (!is.null(z)) out[[length(out) + 1L]] <- keep_tau(z, jb$taus)
+    }
+    experiment_taus <- all_taus
+  } else if ("RevRoute DelphiRF" %in% requested_methods) {
     if (is.null(pool_assignments)) {
       stop("RevRoute DelphiRF requires --revroute-pools generated by the RevRoute stage.")
     }
@@ -795,6 +997,24 @@ if (!length(out)) {
   }
 } else {
   result <- rbindlist(out, fill = TRUE)
+  if (quantile_pools) {
+    # One row per case: each quantile comes from that quantile's pool. Then
+    # sort the quantiles per case (DelphiRF's within-fit sorting is off).
+    keys <- c("method", "fold", "cutoff", "geo_value", "reference_date", "report_date", "lag",
+              "target_date")
+    first_value <- function(x) { x <- x[!is.na(x)]; if (length(x)) x[[1L]] else NA_real_ }
+    result <- result[, lapply(.SD, first_value), by = keys]
+    qn <- paste0("q", vapply(all_taus, format, "", trim = TRUE, scientific = FALSE))
+    for (cols in list(qn, paste0(qn, "_working"))) {
+      cols <- intersect(cols, names(result))
+      if (!length(cols)) next
+      m <- as.matrix(result[, ..cols]); ok <- stats::complete.cases(m)
+      if (any(ok)) m[ok, ] <- t(apply(m[ok, , drop = FALSE], 1L, sort))
+      result[, (cols) := as.data.table(m)]
+    }
+    result[, prediction := q0.5]
+    if ("q0.5_working" %in% names(result)) result[, prediction_working := q0.5_working]
+  }
 }
 if (grepl("\\.gz$", output_path)) {
   fwrite(result, output_path, compress = "gzip")

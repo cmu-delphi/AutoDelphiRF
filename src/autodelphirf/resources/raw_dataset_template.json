@@ -32,6 +32,7 @@
   "genuine_training": true,
   "genuine_testing": true,
   "revroute_min_pool_rows": 200,
+  "revroute_pool_rule": "quantile_adaptive",
   "model_methods": [
     "baseline_null",
     "delphirf"

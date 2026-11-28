@@ -22,9 +22,10 @@ def train_requested_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFr
     pools = None
     if any(method in PRIMARY_METHODS for method in methods):
         pool_options = ({"preserve_existing": True} if model_mode != "train" else {})
-        pools = prepare_revroute_delphirf(prepared, schedule, output,
-                                          min_pool_rows=config.revroute_min_pool_rows,
-                                          **pool_options)
+        pools = prepare_revroute_delphirf(
+            prepared, schedule, output, min_pool_rows=config.revroute_min_pool_rows,
+            pool_rule=getattr(config, "revroute_pool_rule", "min_rows"),
+            pool_workers=getattr(config, "revroute_pool_workers", 1), **pool_options)
     persistence = {}
     if model_dir is not None:
         persistence["model_dir"] = model_dir

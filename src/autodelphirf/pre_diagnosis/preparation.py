@@ -12,6 +12,7 @@ import tempfile
 
 import pandas as pd
 
+from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, REVROUTE_POOL_RULES
 from ..core.io import read_csv
 from .diagnosis import WEEKDAYS, weekday_groups_from_share
 from .archive import (CLEANING_CONTRACT_VERSION, DEFAULT_TRAINING_WINDOW_DAYS,
@@ -180,6 +181,11 @@ class PreparationSpec:
     genuine_testing: bool = True
     #: Smallest number of training rows a RevRoute pool may have (0: no minimum).
     revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS
+    #: RevRoute second-stage rule ("quantile_adaptive" or "min_rows"); frozen by the first run.
+    revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE
+    #: Processes for per-quantile pooling and for per-quantile DelphiRF fits of one origin.
+    revroute_pool_workers: int = 1
+    revroute_fit_cores: int = 1
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -374,7 +380,9 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                smoothed_target: bool | None = None,
                genuine_training: bool = True,
                genuine_testing: bool = True,
-               revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS) -> PreparationSpec:
+               revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS,
+               revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, revroute_pool_workers: int = 1,
+               revroute_fit_cores: int = 1) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -391,6 +399,13 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
             or revroute_min_pool_rows < 0):
         raise PreparationError("revroute_min_pool_rows must be a nonnegative integer, "
                                f"got {revroute_min_pool_rows!r}")
+    if revroute_pool_rule not in REVROUTE_POOL_RULES:
+        raise PreparationError(f"revroute_pool_rule must be one of {list(REVROUTE_POOL_RULES)}, "
+                               f"got {revroute_pool_rule!r}")
+    for setting, value in (("revroute_pool_workers", revroute_pool_workers),
+                           ("revroute_fit_cores", revroute_fit_cores)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise PreparationError(f"{setting} must be a positive integer, got {value!r}")
     if value_type == "fraction" and len(value_cols) not in (1, 2):
         raise PreparationError(
             "a fraction signal needs either one precomputed rate column or two columns, "
@@ -535,6 +550,8 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         as_of_date=None if as_of_date is None else str(pd.Timestamp(as_of_date).date()),
         genuine_training=genuine_training, genuine_testing=genuine_testing,
         revroute_min_pool_rows=revroute_min_pool_rows,
+        revroute_pool_rule=revroute_pool_rule, revroute_pool_workers=revroute_pool_workers,
+        revroute_fit_cores=revroute_fit_cores,
         overrides=tuple(dict.fromkeys(overrides)),
         diagnosis={**diagnosis, "user_confirmed_target_lag": bool(confirm_target_lag),
                    "final_target_lag": resolved_lag})
@@ -628,6 +645,9 @@ def write_dataset_config(spec: PreparationSpec, config_path: Path,
         "genuine_training": spec.genuine_training,
         "genuine_testing": spec.genuine_testing,
         "revroute_min_pool_rows": spec.revroute_min_pool_rows,
+        "revroute_pool_rule": spec.revroute_pool_rule,
+        "revroute_pool_workers": spec.revroute_pool_workers,
+        "revroute_fit_cores": spec.revroute_fit_cores,
         "model_methods": list(prediction_layers),
         "prediction_layers": list(prediction_layers),
         "method_params": {},
@@ -673,7 +693,8 @@ def prepare_dataset(spec: PreparationSpec, *, prediction_layers: tuple[str, ...]
         "user_overrides": list(spec.overrides),
         "case_selection": {"genuine_training": spec.genuine_training,
                            "genuine_testing": spec.genuine_testing,
-                           "revroute_min_pool_rows": spec.revroute_min_pool_rows},
+                           "revroute_min_pool_rows": spec.revroute_min_pool_rows,
+                           "revroute_pool_rule": spec.revroute_pool_rule},
         "diagnosis": spec.diagnosis,
         # Both stages' cleaning audits. Their retained rows differ by scope
         # (lag bound, as-of date, experiment window), which each records.

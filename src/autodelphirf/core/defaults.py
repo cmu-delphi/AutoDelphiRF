@@ -60,3 +60,16 @@ def to_reporting_scale(values, working_scale: str):
     if working_scale == "identity":
         return values
     raise ValueError(f"unsupported working_scale: {working_scale}")
+
+
+#: RevRoute second-stage pooling rules. "quantile_adaptive" (the default) builds
+#: one partition per quantile level and merges pools only while the expected
+#: pinball loss of the quantile estimate falls (BV-Pinball-Q,
+#: :mod:`autodelphirf.revroute.pooling.bv_pinball`); "min_rows" merges pools below
+#: ``revroute_min_pool_rows`` training rows.
+REVROUTE_POOL_RULES = ("quantile_adaptive", "min_rows")
+#: Rule for new preparations.
+DEFAULT_REVROUTE_POOL_RULE = "quantile_adaptive"
+#: Rule of a dataset or preparation that records none: it predates the option
+#: and ran with the minimum pool size.
+LEGACY_REVROUTE_POOL_RULE = "min_rows"

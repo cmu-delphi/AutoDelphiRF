@@ -336,7 +336,9 @@ def test_raw_config_sets_genuine_testing_for_the_run(tmp_path, archive_csv, monk
     recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
     assert recorded["case_selection"] == {"genuine_training": True,
                                           "genuine_testing": genuine_testing,
-                                          "revroute_min_pool_rows": 200}
+                                          "revroute_min_pool_rows": 200,
+                                          # New preparations default to the adaptive rule.
+                                          "revroute_pool_rule": "quantile_adaptive"}
 
 
 def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv, capsys):
@@ -362,6 +364,51 @@ def test_raw_config_sets_revroute_min_pool_rows_for_the_run(tmp_path, archive_cs
     assert dataset["revroute_min_pool_rows"] == 100
     recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
     assert recorded["case_selection"]["revroute_min_pool_rows"] == 100
+
+
+def test_raw_config_can_choose_the_min_rows_pool_rule(tmp_path, archive_csv, monkeypatch):
+    def fake_bridge(spec, on_output=None):
+        spec.output_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr("autodelphirf.pre_diagnosis.preparation.run_r_bridge", fake_bridge)
+    config = tmp_path / "raw.json"
+    config.write_text(json.dumps({
+        "name": "sel", "archive": str(archive_csv), "work_dir": "work",
+        "preprocessing": {"target_lag": 21}, "revroute_pool_rule": "min_rows"}))
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 0
+    dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
+    assert dataset["revroute_pool_rule"] == "min_rows"
+    recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
+    assert recorded["case_selection"]["revroute_pool_rule"] == "min_rows"
+
+
+def test_raw_config_sets_the_quantile_adaptive_pool_rule(tmp_path, archive_csv, monkeypatch):
+    def fake_bridge(spec, on_output=None):
+        spec.output_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr("autodelphirf.pre_diagnosis.preparation.run_r_bridge", fake_bridge)
+    config = tmp_path / "raw.json"
+    config.write_text(json.dumps({
+        "name": "sel", "archive": str(archive_csv), "work_dir": "work",
+        "preprocessing": {"target_lag": 21}, "revroute_pool_rule": "quantile_adaptive",
+        "revroute_pool_workers": 9, "revroute_fit_cores": 2}))
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 0
+    dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
+    assert (dataset["revroute_pool_rule"], dataset["revroute_pool_workers"],
+            dataset["revroute_fit_cores"]) == ("quantile_adaptive", 9, 2)
+    recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
+    assert recorded["case_selection"]["revroute_pool_rule"] == "quantile_adaptive"
+
+
+@pytest.mark.parametrize("field, value", [("revroute_pool_rule", "largest"),
+                                          ("revroute_pool_workers", 0),
+                                          ("revroute_fit_cores", "2")])
+def test_raw_config_rejects_invalid_pooling_settings(tmp_path, archive_csv, capsys, field, value):
+    config = tmp_path / "raw.json"
+    config.write_text(json.dumps({"name": "sel", "archive": str(archive_csv),
+                                  "preprocessing": {"target_lag": 21}, field: value}))
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 2
+    assert field in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, True, "100"])
@@ -564,3 +611,22 @@ def test_update_refuses_a_different_revroute_min_pool_rows(tmp_path):
     with pytest.raises(ValueError, match="revroute_min_pool_rows is frozen at 0"):
         cli._apply_frozen_update_settings(argparse.Namespace(
             out=str(tmp_path), name="sel", revroute_min_pool_rows=200))
+
+
+@pytest.mark.parametrize("case_selection, frozen", [
+    ({"revroute_pool_rule": "quantile_adaptive"}, "quantile_adaptive"),
+    # A first run prepared before the rule existed used the minimum pool size.
+    ({}, "min_rows")])
+def test_update_inherits_the_first_runs_pool_rule(tmp_path, case_selection, frozen):
+    import argparse
+    _frozen_run(tmp_path, case_selection)
+    arguments = cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
+    assert arguments.revroute_pool_rule == frozen
+
+
+def test_update_refuses_a_different_pool_rule(tmp_path):
+    import argparse
+    _frozen_run(tmp_path, {"revroute_pool_rule": "min_rows"})
+    with pytest.raises(ValueError, match="revroute_pool_rule is frozen at min_rows"):
+        cli._apply_frozen_update_settings(argparse.Namespace(
+            out=str(tmp_path), name="sel", revroute_pool_rule="quantile_adaptive"))

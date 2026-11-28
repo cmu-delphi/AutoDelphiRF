@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import os
 
+from .defaults import REVROUTE_POOL_RULES as POOL_RULES
+
 
 
 def _working_scale_field(raw: dict) -> str | None:
@@ -62,6 +64,17 @@ class DatasetConfig:
     # issues 1.77M), so a dataset may switch them off. Bootstrap CIs are not
     # affected. Default True: every existing dataset keeps the full layer.
     uncertainty_layer: bool
+    # Second-stage pooling rule: "quantile_adaptive" (one partition per quantile
+    # by the bias--variance pinball rule; revroute_min_pool_rows is then not
+    # used) or "min_rows" (RevRoute's minimum pool size, revroute_min_pool_rows).
+    # Preparation always writes it; a dataset file without it predates the
+    # option and used "min_rows".
+    revroute_pool_rule: str = "min_rows"
+    # Processes for the nine per-quantile pooling runs of one origin, and for
+    # the per-quantile DelphiRF fits of one origin (quantile_adaptive only). They
+    # change runtime, never results.
+    revroute_pool_workers: int = 1
+    revroute_fit_cores: int = 1
 
 
 def load_dataset_config(path: Path) -> DatasetConfig:
@@ -95,6 +108,15 @@ def load_dataset_config(path: Path) -> DatasetConfig:
     min_pool_rows = raw.get("revroute_min_pool_rows", 0)
     if isinstance(min_pool_rows, bool) or not isinstance(min_pool_rows, int) or min_pool_rows < 0:
         raise ValueError("revroute_min_pool_rows must be a nonnegative integer")
+    pool_rule = raw.get("revroute_pool_rule", "min_rows")
+    if pool_rule not in POOL_RULES:
+        raise ValueError(f"revroute_pool_rule must be one of {list(POOL_RULES)}")
+    compute = {}
+    for name in ("revroute_pool_workers", "revroute_fit_cores"):
+        value = raw.get(name, 1)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+        compute[name] = value
     return DatasetConfig(
         name=raw["name"], prepared_dir=resolve(raw["prepared_dir"]),
         output_dir=resolve(raw["output_dir"]), schedule_file=raw.get("schedule_file", "test_dates.csv"),
@@ -110,7 +132,8 @@ def load_dataset_config(path: Path) -> DatasetConfig:
         comparator_quantile_template=raw.get("comparator_quantile_template"),
         method_params=dict(raw.get("method_params", {})),
         revision_profile=(dict(raw["revision_profile"]) if raw.get("revision_profile") else None),
-        uncertainty_layer=bool(raw.get("uncertainty_layer", True)))
+        uncertainty_layer=bool(raw.get("uncertainty_layer", True)),
+        revroute_pool_rule=pool_rule, **compute)
 
 
 def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
@@ -153,6 +176,9 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "comparator_quantile_template": config.comparator_quantile_template,
         "method_params": config.method_params,
         "uncertainty_layer": config.uncertainty_layer,
+        "revroute_pool_rule": config.revroute_pool_rule,
+        "revroute_pool_workers": config.revroute_pool_workers,
+        "revroute_fit_cores": config.revroute_fit_cores,
     }
     path.write_text(json.dumps(payload, indent=2) + "\n")
     return path

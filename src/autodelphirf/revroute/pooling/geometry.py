@@ -83,6 +83,56 @@ def _profile_statistics(delta, gaps, zero_count=None):
     return np.array([_exact_median(gaps), share, med,
                      _exact_median(np.abs(delta)), _exact_median(np.abs(delta - med))], float)
 
+def _suffix_medians(values: np.ndarray, starts: np.ndarray, pad) -> np.ndarray:
+    """``_exact_median(values[k:])`` for every k in ``starts`` (each suffix non-empty), at once.
+
+    Every suffix is one row of a matrix padded with ``pad`` (sorted after every value), the rows
+    are sorted together, and each median is taken from the row's own length exactly as
+    ``_exact_median`` takes it: the middle element, or the two middle elements added and then
+    halved. Callers fall back to ``_exact_median`` when a NaN is present.
+    """
+    n = values.size
+    index = starts[:, None] + np.arange(n)[None, :]
+    inside = index < n
+    matrix = np.where(inside, values[np.minimum(index, n - 1)], pad)
+    matrix.sort(axis=1)
+    lengths = n - starts
+    half = lengths >> 1
+    rows = np.arange(len(starts))
+    upper = matrix[rows, half]
+    lower = matrix[rows, np.maximum(half - 1, 0)]
+    odd = (lengths & 1).astype(bool)
+    out = np.empty(len(starts), float)
+    out[odd] = upper[odd].astype(float)
+    even = ~odd
+    out[even] = (lower[even] + upper[even]).astype(float) / 2.
+    return out
+
+
+def _suffix_profile_statistics(delta, gaps, zeros_at_or_after, starts):
+    """``_profile_statistics(delta[k:], gaps[k:], zero_count=zeros_at_or_after[k])`` for every k
+    in ``starts`` at once; rows identical to the one-suffix computation (finite input; the caller
+    falls back to the one-suffix path when a NaN is present)."""
+    starts = np.asarray(starts, np.intp)
+    n = delta.size
+    med = _suffix_medians(delta, starts, np.inf)
+    gaps_med = _suffix_medians(gaps, starts, np.iinfo(np.int64).max if gaps.dtype.kind in "iu" else np.inf)
+    abs_med = _suffix_medians(np.abs(delta), starts, np.inf)
+    # |delta - med| per suffix: each row centred on its own median, padding kept last
+    index = starts[:, None] + np.arange(n)[None, :]
+    inside = index < n
+    centred = np.where(inside, np.abs(delta[np.minimum(index, n - 1)] - med[:, None]), np.inf)
+    centred.sort(axis=1)
+    lengths = n - starts
+    half = lengths >> 1
+    rows = np.arange(len(starts))
+    upper = centred[rows, half]; lower = centred[rows, np.maximum(half - 1, 0)]
+    odd = (lengths & 1).astype(bool)
+    mad = np.where(odd, upper, (lower + upper) / 2.)
+    share = np.array([float(zeros_at_or_after[k]) / (n - k) for k in starts], float)
+    return np.column_stack([gaps_med, share, med, abs_med, mad])
+
+
 @dataclass(frozen=True)
 class EpisodeSummary:
     """Reusable completed-revision quantities indexed by genuinely observed lag."""
@@ -161,16 +211,21 @@ def _summarize_episode(request):
     if episode_delta.size:
         zeros_at_or_after[:-1] = np.cumsum((episode_delta == 0)[::-1])[::-1]
     profiles, trajectories = {}, {}
-    for position, lag_value in enumerate(lags):
-        lag = int(lag_value)
-        if lag >= int(target_lag):
-            continue
-        suffix_values, suffix_days = values[position:], days[position:]
-        if len(suffix_values) < 2:
-            continue
-        profiles[lag] = _profile_statistics(
-            episode_delta[position:], episode_gaps[position:],
-            zero_count=int(zeros_at_or_after[position]))
+    positions = [position for position, lag_value in enumerate(lags)
+                 if int(lag_value) < int(target_lag) and len(values) - position >= 2]
+    # All suffix profiles of the episode in one vectorized pass (identical values); a NaN in the
+    # increments keeps the one-suffix path, whose median propagates NaN.
+    batched = None
+    if positions and not np.isnan(episode_delta).any():
+        batched = _suffix_profile_statistics(episode_delta, episode_gaps, zeros_at_or_after, positions)
+    for row, position in enumerate(positions):
+        lag = int(lags[position])
+        if batched is not None:
+            profiles[lag] = batched[row].copy()
+        else:
+            profiles[lag] = _profile_statistics(
+                episode_delta[position:], episode_gaps[position:],
+                zero_count=int(zeros_at_or_after[position]))
         offset = lag - int(grid[0])
         trajectories[lag] = increments[offset:int(target_lag) - int(grid[0])].copy()
     return key, EpisodeSummary(profiles, trajectories)
@@ -270,6 +325,10 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
                          float(target_value), target_lag))
     cache.populate(requests, n_jobs=geometry_n_jobs)
     tasks, rowsets, raw_profiles, trajectories, stages = [], [], [], [], []
+    # |target - baseline| per case once; ``cases`` has a fresh RangeIndex, so a task's rows
+    # (index labels) are positions into this array -- the values of
+    # ``abs(cases.loc[rows, target] - cases.loc[rows, baseline])``.
+    stage_gap = np.abs(cases[target_column].to_numpy() - cases[baseline_column].to_numpy())
     for (geo, lag), frame in cases.groupby(["geo_value", "lag"], observed=True, sort=True):
         profiles, curves = [], []
         valid_rows = []
@@ -295,8 +354,7 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
         rowsets.append(np.asarray(valid_rows, int))
         raw_profiles.append(np.median(np.vstack(profiles), axis=0))
         trajectories.append(np.median(np.vstack(curves), axis=0))
-        f = cases.loc[valid_rows]
-        stages.append(float(np.median(np.abs(f[target_column] - f[baseline_column]))))
+        stages.append(float(np.median(stage_gap[np.asarray(valid_rows, int)])))
     if not tasks:
         return None
     raw_profiles = np.vstack(raw_profiles)

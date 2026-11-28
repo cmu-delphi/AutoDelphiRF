@@ -62,6 +62,10 @@ class SparseTaskGeometry:
         self.scales = {"proc": 1., "curve": 1., "stage": 1.}
         self._cache: dict[tuple[int, int], float] = {}
         self._blocks: dict[tuple[int, int], np.ndarray] = {}
+        # Scaled distances per lag pair, built from the raw blocks in one pass; reset whenever the
+        # component scales change (see _distance_block).
+        self._distance_blocks: dict[tuple[int, int], np.ndarray] = {}
+        self._distance_scales: tuple | None = None
         self.queried: set[tuple[int, int]] = set()
 
     # -- raw component blocks, vectorized per lag pair ---------------------
@@ -87,6 +91,25 @@ class SparseTaskGeometry:
             p, q = self.within_lag[j], self.within_lag[i]
         return block[:, p, q]
 
+    def _distance_block(self, left_lag: int, right_lag: int):
+        """``D_task`` for every pair of one lag-pair block, from its raw components.
+
+        Element (p, q) is computed with the same operations, in the same order, as the
+        single-pair form ``sqrt(sum((raw / scales) ** 2))``: elementwise division and square,
+        then the three components added first to last, then the square root. So each value is
+        bit-identical to computing that pair alone.
+        """
+        scales = (self.scales["proc"], self.scales["curve"], self.scales["stage"])
+        if scales != self._distance_scales:
+            self._distance_blocks = {}
+            self._distance_scales = scales
+        key, block = self._raw_blocks(left_lag, right_lag)
+        if key not in self._distance_blocks:
+            scaled = block / np.array(scales, float)[:, None, None]
+            squared = scaled ** 2
+            self._distance_blocks[key] = np.sqrt(squared[0] + squared[1] + squared[2])
+        return key, self._distance_blocks[key]
+
     def distance(self, i: int, j: int) -> float:
         """``D_task(u, v)``, cached, counting the pair as queried."""
         if i == j:
@@ -96,10 +119,12 @@ class SparseTaskGeometry:
         hit = self._cache.get(key)
         if hit is not None:
             return hit
-        raw = self.raw_components(i, j)
-        scaled = raw / np.array([self.scales["proc"], self.scales["curve"],
-                                 self.scales["stage"]], float)
-        value = float(np.sqrt(np.sum(scaled ** 2)))
+        block_key, block = self._distance_block(int(self.lags[i]), int(self.lags[j]))
+        if int(self.lags[i]) == block_key[0]:
+            p, q = self.within_lag[i], self.within_lag[j]
+        else:
+            p, q = self.within_lag[j], self.within_lag[i]
+        value = float(block[p, q])
         self._cache[key] = value
         return value
 
@@ -292,9 +317,16 @@ def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float) -
     linkage_matrix[columns, rows] = values[admissible]
     np.fill_diagonal(linkage_matrix, np.inf)
     members = {i: [i] for i in range(n)}
+    # Row minima and their first columns stand in for np.argmin over the flattened matrix: the
+    # flattened argmin is the first row holding the smallest row minimum, at that row's first
+    # minimal column -- the same (a, b) and so the same tie rule. After merging b into a, only
+    # row a and rows whose minimum sat in column a or b can change (column a only increases,
+    # column b becomes inf), so only those rows are rescanned.
+    row_min = linkage_matrix.min(axis=1)
+    row_arg = linkage_matrix.argmin(axis=1)
     while True:
-        flat = int(np.argmin(linkage_matrix))
-        a, b = divmod(flat, n)
+        a = int(np.argmin(row_min))
+        b = int(row_arg[a])
         best = linkage_matrix[a, b]
         if not np.isfinite(best) or best > threshold:
             break
@@ -306,6 +338,10 @@ def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float) -
         linkage_matrix[:, b] = np.inf
         linkage_matrix[a, a] = np.inf
         members[a] = members[a] + members.pop(b)
+        stale = np.flatnonzero((row_arg == a) | (row_arg == b))
+        stale = np.union1d(stale, [a, b])
+        row_min[stale] = linkage_matrix[stale].min(axis=1)
+        row_arg[stale] = linkage_matrix[stale].argmin(axis=1)
     labels = np.zeros(n, int)
     for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
             geometry.tasks[i] for i in members[k]))):

@@ -1,0 +1,14 @@
+cutoff,calibration_source,share
+2021-10-29,insufficient history,0.775
+2021-10-29,location/exact-lag,0.11666666666666667
+2021-10-29,location/adjacent-lags,0.07722222222222222
+2021-10-29,global/adjacent-lags,0.03
+2021-10-29,global/exact-lag,0.0011111111111111111
+2021-11-28,location/exact-lag,0.5917762548620115
+2021-11-28,insufficient history,0.2748657158733099
+2021-11-28,location/adjacent-lags,0.10001852194850898
+2021-11-28,global/adjacent-lags,0.033339507316169664
+2021-12-28,location/exact-lag,0.9791965566714491
+2021-12-28,location/adjacent-lags,0.01721664275466284
+2021-12-28,global/adjacent-lags,0.0028694404591104736
+2021-12-28,insufficient history,0.0007173601147776184

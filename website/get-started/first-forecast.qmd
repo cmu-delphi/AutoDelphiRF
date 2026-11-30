@@ -1,0 +1,183 @@
+---
+title: "Your first revision forecast"
+description: "Run a complete retrospective revision-forecasting analysis on the example archive from the command line, a configuration file, Python, or the web application."
+---
+
+This page runs AutoDelphiRF on the example archive included in the repository,
+`examples/my_archive.csv`. It is a compact outpatient-fraction archive with three
+pseudonymized locations (`AB`, `CD`, `EF`), covering reference dates from 2 March 2021 to
+30 April 2022. Numerators were multiplied by fixed, location-specific factors, and location
+labels were replaced; dates, denominators, and revision timing are retained. The commands below
+assume a [development installation](installation.qmd#development-installation) and are run
+from the repository root.
+
+The [end-to-end tutorial](../tutorials/end-to-end.qmd) runs the same analysis and interprets
+its results in detail.
+
+## Step 1: inspect the archive
+
+Diagnosis is pure Python and writes nothing:
+
+```bash
+autodelphirf diagnose --raw-config examples/my_archive.json
+```
+
+```text
+Diagnosis of .../examples/my_archive.csv:
+
+  rows                66,761
+  locations           3
+  reference dates     2021-03-02 .. 2022-04-30
+  cadence             daily (reference axis daily, report axis daily)
+  feature lags        [1, 2]
+  suggested L area    skipped (target lag specified)
+  selected L          60 (user_choice)
+  training window     180 days
+```
+
+The example configuration already fixes the target lag at 60 days, so the target-lag evidence
+is skipped. Without a target lag, diagnosis reports a suggested range instead; see
+[Choosing a target lag](../tutorials/explore-archive.qmd#choosing-a-target-lag).
+
+## Step 2: run the analysis
+
+Choose one interface; all four produce the same kind of results.
+
+::: {.panel-tabset}
+
+## Configuration file
+
+The example configuration, `examples/my_archive.json`, records every choice:
+
+```json
+{
+  "name": "chng_readme",
+  "archive": "my_archive.csv",
+  "work_dir": "../autodelphirf_work/readme_example",
+  "columns": {
+    "reference_date": "time_value",
+    "report_date": "issue_date",
+    "geo_value": "geo_value",
+    "values": ["value_covid", "value_total"]
+  },
+  "value_type": "fraction",
+  "preprocessing": {
+    "target_lag": 60,
+    "temporal_resolution": "daily",
+    "lag_terms": [1, 7],
+    "training_days": 180,
+    "smoothed": false,
+    "smoothed_target": true,
+    "weekday_groups": {"Mon": [1], "Weekends": [6, 7]},
+    "min_location_rows": 100,
+    "triangle_format": "parquet"
+  },
+  "retraining": {"retrain_days": 30, "start_date": "2021-10-29", "end_date": "2021-12-28"},
+  "genuine_training": true,
+  "genuine_testing": true,
+  "revroute_min_pool_rows": 200,
+  "model_methods": ["baseline_null", "delphirf"]
+}
+```
+
+(The checked-in file also contains a `_comment`, `"confirm_target_lag": true`, and explicit
+`null` values; they do not change the analysis.) Run it with:
+
+```bash
+autodelphirf run --raw-config examples/my_archive.json
+```
+
+Paths in the file are relative to the file itself, so results go to
+`autodelphirf_work/readme_example/`. The fields are documented in
+[Configuration](../reference/configuration.qmd).
+
+## Command line
+
+The same analysis with command-line options:
+
+```bash
+autodelphirf run \
+  --archive examples/my_archive.csv \
+  --name chng_readme \
+  --out autodelphirf_work/cli_example \
+  --reference-col time_value --report-col issue_date --geo-col geo_value \
+  --value-col value_covid --value-col value_total --value-type fraction \
+  --target-lag 60 --temporal-resolution daily --lag-terms 1,7 \
+  --training-days 180 --no-smoothed --smoothed-target \
+  --retrain-days 30 --start-date 2021-10-29 --end-date 2021-12-28
+```
+
+Weekday groups cannot be set on the command line; without a configuration file they are
+detected from the archive's report dates. For this
+archive, which publishes every day, detection yields the same groups as the configuration file,
+{Monday} and {Saturday, Sunday}, and the command reproduces the configuration-file results
+exactly. For your
+own archive with default column names, the minimal command is
+
+```bash
+autodelphirf run --archive path/to/your_archive.csv --name mydata --target-lag 28
+```
+
+and every other setting is diagnosed.
+
+## Python
+
+```python
+from pathlib import Path
+
+from autodelphirf import build_spec, load_dataset_config, prepare_dataset
+from autodelphirf.workflow.run import run_pipeline
+
+work = Path("autodelphirf_work/python_example")
+spec = build_spec(
+    "chng_python", Path("examples/my_archive.csv"), work / "chng_python",
+    reference_col="time_value", report_col="issue_date", geo_col="geo_value",
+    value_cols=("value_covid", "value_total"), value_type="fraction",
+    target_lag=60, temporal_resol="daily", lag_terms=(1, 7), training_days=180,
+    smoothed=False, smoothed_target=True,
+    weekday_groups={"Mon": [1], "Weekends": [6, 7]},
+    testing_days=30, start_date="2021-10-29", end_date="2021-12-28",
+)
+config_path = prepare_dataset(spec, prediction_layers=("baseline_null", "delphirf"),
+                              config_path=work / "chng_python.json")
+summary = run_pipeline(load_dataset_config(config_path))
+print(summary["cases"], summary["origins"], summary["working_scale"])
+```
+
+`build_spec()` diagnoses the archive and resolves every setting, `prepare_dataset()` builds
+the prepared triangle through DelphiRF, and `run_pipeline()` fits, forecasts, and evaluates.
+The Python API is a [development-stage interface](../reference/python-api.qmd).
+
+## Web application
+
+```bash
+autodelphirf web
+```
+
+opens <http://127.0.0.1:8765>. Load `examples/my_archive.csv`, map `time_value`,
+`issue_date`, `geo_value`, and the two value columns, then follow the steps described in the
+[Web Application guide](../web-app/index.qmd).
+
+:::
+
+On a laptop the example run takes a few minutes; most of the time is spent in model fitting
+and in post-forecast calibration.
+
+## Step 3: look at the results
+
+The run writes predictions, scores, and diagnostics under `<work_dir>/results/`. The headline
+comparison against the carry-forward baseline is in `bootstrap_pairwise_comparisons.csv`, and
+row-level forecasts are in `predictions.csv.gz`:
+
+```python
+import pandas as pd
+
+predictions = pd.read_csv("autodelphirf_work/readme_example/results/predictions.csv.gz")
+scored = predictions[predictions.genuine_event & predictions.truth.notna()]
+print(scored.groupby("method")[["absolute_error", "wis_reporting"]].mean())
+```
+
+For the example archive this reports 14,981 scored forecast cases per method, with mean
+absolute error 0.000333 for `delphirf` and 0.000437 for `baseline_null`. These figures
+describe this example only; see the [tutorial](../tutorials/end-to-end.qmd) for their
+interpretation, and [Understanding the outputs](outputs.qmd) for the files.

@@ -1,0 +1,108 @@
+---
+title: "Web application"
+description: "Guide to the AutoDelphiRF local web application: launching it, importing and mapping an archive, diagnosis, target-lag choice, configuring and running a retrospective analysis, and reviewing results."
+---
+
+::: {.callout-important}
+## Local application, not this website
+The AutoDelphiRF web application runs **on your own computer**, started with
+`autodelphirf web`. It reads your archive from your disk, runs the real pipeline (including R
+and DelphiRF) in that local process, and writes results to a local working directory. This
+documentation website is static: it cannot run models or receive data. The
+[interface demonstration](../demo.html) is a static illustration of the application's pages; it
+does not upload data or run models.
+:::
+
+The web application asks the questions AutoDelphiRF cannot decide on its own, above all the
+target lag, and shows the evidence for each. It is the recommended way to set up a new indicator.
+The application is in development; its own pages say so and invite feedback.
+
+## Launching
+
+```bash
+autodelphirf web
+```
+
+The command starts a server at <http://127.0.0.1:8765> and opens it in a browser.
+
+| Option | Default | Effect |
+|---|---|---|
+| `--port` | `8765` | Port to listen on; `0` picks a free port. |
+| `--out` | `./autodelphirf_work` | Working directory for uploads, prepared data, and results. |
+| `--no-browser` | off | Do not open a browser automatically. |
+| `--host` | `127.0.0.1` | Address to bind. Change only on a network you control (see below). |
+| `--verbose` | off | Log every HTTP request. |
+
+## The workflow
+
+The application has four stages, shown as a progress bar at the top of the page.
+
+### 1. Revision archive
+
+- **Environment.** The page first checks for `Rscript` and DelphiRF and reports what it found.
+  Diagnosis works without R; preparation and runs need it.
+- **Your archive.** Choose or drop a CSV, gzipped CSV, or Parquet file (up to 2 GB through the
+  browser). The file is copied into the working directory on your computer.
+- **Column mapping.** The application guesses the reference-date, report-date, location, and
+  value columns from their names; correct anything it got wrong. Choose whether the value is a
+  single reported value (a count, rate, percentage, or precomputed fraction) or a numerator and
+  denominator from which AutoDelphiRF constructs the fraction.
+- **Diagnose this archive** runs the same diagnosis as `autodelphirf diagnose`.
+
+### 2. Pre-forecast diagnosis and target lag
+
+The page summarizes what AutoDelphiRF found (dates, locations, cadence, feature lags) and asks
+*how long until reported values are sufficiently stable*. A figure and table show, for each lag
+present in the archive, the distribution of relative error between the value available at that
+lag and the most mature value retained for the same record, together with the suggested range. You choose the target
+lag from the table, or enter another lag that exists in the archive. The application never
+converts the range into a target automatically.
+
+### 3. Rolling forecast
+
+- **Recreate historical real-time forecasts.** Review the proposed retraining calendar: training
+  window, retraining interval, and first retraining origin, with a preview computed by the same
+  function the command line uses. Adjust them or return to the defaults.
+- **Which methods should run?** The defaults are `delphirf` (RevRoute–DelphiRF) and the
+  carry-forward baseline; the [comparator methods](../reference/configuration.qmd#methods) can be
+  added and take longer. Advanced settings set the minimum location size and the triangle format
+  (Parquet, or CSV when R `arrow` is unavailable).
+- **Run the experiment.** Preparation and retraining progress are streamed to the page. A run can
+  be stopped and resumed.
+
+### 4. Evaluate results
+
+The results view shows, for each method:
+
+- absolute error and WIS over reporting lags (median across locations, with a 10th–90th
+  percentile band);
+- absolute error or WIS by location at early lags ($l \le 14$);
+- performance over report-date origins.
+
+Scores can be shown in the indicator's reported units or as percentages of the target, which
+makes locations of different sizes comparable. The figures are drawn from the
+`results/web_tables/` files; the full outputs, including reassessment tables, are written to the
+working directory as for a command-line run ([outputs](../get-started/outputs.qmd)).
+
+## Local execution and data privacy
+
+The application is a single-session tool for one person at one computer
+(`app/web.py`):
+
+- it binds `127.0.0.1` unless another host is given explicitly, and warns if one is;
+- every API request must carry a session token generated at start-up and embedded in the page,
+  so other programs on the machine cannot drive it by knowing the port;
+- the `Host` header is checked against the bound address, which blocks DNS-rebinding attacks from
+  web pages in the same browser;
+- uploads are size-limited and file names reduced to a safe form;
+- the page talks only to the local process; nothing is sent elsewhere.
+
+Because the server runs programs and writes files on behalf of whoever can reach it, do not
+expose it on a shared or public network.
+
+## When to use the command line instead
+
+Use the [command line](../reference/cli.qmd) or a [configuration file](../reference/configuration.qmd)
+for scripted or scheduled runs, for operational updates (`autodelphirf update`), for weekday
+groups or explicit calendars given in a configuration file, and for archives larger than the
+browser upload limit.

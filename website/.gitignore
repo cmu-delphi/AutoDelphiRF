@@ -1,0 +1,5 @@
+/.quarto/
+/_site/
+/reference/cli.qmd
+/reference/python-api.qmd
+*_files/

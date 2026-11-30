@@ -1,0 +1,59 @@
+---
+title: "About AutoDelphiRF"
+description: "The Delphi Research Group, the relationship between AutoDelphiRF and DelphiRF, contributors, license, development status, and how to contribute."
+---
+
+## The Delphi Research Group
+
+AutoDelphiRF is developed by the [Delphi Research Group](https://delphi.cmu.edu/) at Carnegie
+Mellon University. Delphi develops methods and infrastructure for epidemic tracking and
+forecasting, including the [Epidata API](https://cmu-delphi.github.io/delphi-epidata/) and R
+packages such as [epiprocess](https://cmu-delphi.github.io/epiprocess/),
+[epipredict](https://cmu-delphi.github.io/epipredict/), and
+[epidatr](https://cmu-delphi.github.io/epidatr/).
+
+## AutoDelphiRF and DelphiRF
+
+AutoDelphiRF is the integrated revision-forecasting framework documented on this website.
+DelphiRF is its statistical modeling framework: the method published by @tang2025realtime and its
+R implementation, which AutoDelphiRF installs and calls for feature construction and model fitting.
+The DelphiRF R package remains usable on its own for analyses in R; its functions are documented in
+the [R reference](../reference/r-delphirf.qmd), and its history in [Research](../research/index.qmd#history).
+
+| Repository | Contents |
+|---|---|
+| [cmu-delphi/AutoDelphiRF](https://github.com/cmu-delphi/AutoDelphiRF) | The Python package, R bridge scripts, web application, tests, and this website. |
+| [cmu-delphi/DelphiRF](https://github.com/cmu-delphi/DelphiRF) | The DelphiRF R package (AutoDelphiRF requires the `refactor-clean` branch). |
+| [cmu-delphi/data-revisions-forecasting-paper](https://github.com/cmu-delphi/data-revisions-forecasting-paper) | Data and code of the DelphiRF article. |
+
+## Contributors
+
+AutoDelphiRF and DelphiRF are written and maintained by Jingjing Tang (package metadata in
+`pyproject.toml` and DelphiRF's `DESCRIPTION`). The DelphiRF article is by Jingjing Tang, Aaron
+Rumack, Bryan Wilder, and Roni Rosenfeld.
+
+## License
+
+AutoDelphiRF is released under the
+[MIT License](https://github.com/cmu-delphi/AutoDelphiRF/blob/dev/LICENSE). DelphiRF is released
+under its own license; see its repository.
+
+## Development status
+
+AutoDelphiRF is pre-release software (`0.1.1.dev0`), developed on the `dev` branch and installed
+from GitHub. The command line and configuration files are the supported interfaces; the Python API
+and the web application may still change. There are no tagged releases yet; see the
+[changelog](changelog.qmd).
+
+## Contributing and reporting problems
+
+- **Bugs and feature requests:** open an issue on the
+  [AutoDelphiRF issue tracker](https://github.com/cmu-delphi/AutoDelphiRF/issues). For a bug,
+  include the command, the `error:` line or traceback, the AutoDelphiRF and DelphiRF versions
+  (both are recorded in `results/run_manifest.json`), and, for fitting failures, the relevant
+  `results/logs/delphirf_*.log`. Do not attach confidential surveillance data.
+- **Problems in the statistical model or R functions:** the
+  [DelphiRF issue tracker](https://github.com/cmu-delphi/DelphiRF/issues).
+- **Code and documentation contributions:** see the [developer guide](../developers/index.qmd) for
+  the repository layout, tests, and how to build this website, and open a pull request against
+  `dev`.

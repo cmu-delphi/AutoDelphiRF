@@ -1,0 +1,141 @@
+---
+title: "Advanced: the DelphiRF R interface"
+description: "Use the DelphiRF R package directly: its high-level backtest interface, its lower-level preprocessing and model functions, and how they correspond to an AutoDelphiRF run."
+---
+
+AutoDelphiRF calls DelphiRF from R bridge scripts with settings it resolves automatically. For
+custom analyses (other features, hyperparameter cross-validation, a different calendar, or
+integration with an existing R workflow) the DelphiRF functions can be used directly. This is a
+lower-level interface to the same statistical model, not a separate product: results obtained
+this way do not include AutoDelphiRF's diagnosis, RevRoute pooling, ledger, or assessment.
+
+::: {.callout-note}
+## Verification
+The code on this page was run with DelphiRF 0.0.0.9001 installed from
+`cmu-delphi/DelphiRF@refactor-clean` (commit e78b4e5) on R 4.4.2. The website build does not
+execute R; the printed output below was recorded from that run.
+:::
+
+## Installation
+
+```r
+install.packages("remotes")
+remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies = TRUE)
+```
+
+## The example data
+
+DelphiRF ships `ma_dph`, a count archive of the 7-day moving average of confirmed COVID-19 cases
+in Massachusetts as published on successive dates:
+
+```r
+library(DelphiRF)
+data(ma_dph)
+str(ma_dph)
+```
+
+```text
+'data.frame':	257381 obs. of  6 variables:
+ $ test_date            : Date, format: "2020-01-29" "2020-01-30" ...
+ $ total_positive       : int  1 1 1 1 1 1 1 1 2 2 ...
+ $ new_positive         : int  1 0 0 0 0 0 0 0 1 0 ...
+ $ confirmed_case_7d_avg: num  NA NA NA NA NA ...
+ $ issue_date           : Date, format: "2021-01-04" "2021-01-04" ...
+ $ lag                  : int  341 340 339 338 337 336 335 334 333 332 ...
+```
+
+`test_date` is the reference date, `issue_date` the report date, and `lag` the reporting lag
+in days. Because `confirmed_case_7d_avg` is already a 7-day average, it is declared
+`smoothed = TRUE`.
+
+## A pseudo-prospective backtest in R
+
+`delphirf_backtest()` preprocesses a raw archive once and fits DelphiRF at several origins,
+each using only information available at that origin:
+
+```r
+backtest <- delphirf_backtest(
+  ma_dph,
+  test_dates = as.Date(c("2022-06-15", "2022-06-22", "2022-06-29")),
+  value_col = "confirmed_case_7d_avg",
+  refd_col = "test_date",
+  lag_col = "lag",
+  ref_lag = 14,
+  smoothed = TRUE,
+  model_save_dir = file.path(tempdir(), "delphirf-tutorial-models")
+)
+scored <- backtest[!is.na(backtest$wis_reporting), ]
+aggregate(wis_reporting ~ lag, data = scored, FUN = mean)
+```
+
+```text
+   lag wis_reporting
+1    0  1357.7442873
+2    1    14.2927750
+3    2    13.0034469
+4    3     4.6062222
+5    4     2.4108040
+6    5     1.5583137
+7    6     1.3016828
+8    7     1.2946724
+9    8     1.0446900
+10   9     1.0544758
+11  10     0.5929970
+12  11     0.4840978
+13  12     0.4344867
+14  13     0.3090128
+```
+
+The result has 42 rows, one per origin and lag $0, \dots, 13$ below the target lag of 14 days,
+with the nine predicted quantiles (`predicted_tau0.01` … `predicted_tau0.99`) on the reporting
+scale, their `_working` companions, and `wis_reporting` and `wis_working`. With three origins
+this is only an illustration: the scores fall steeply with lag, and the lag-0 average is
+dominated by much larger errors at the first report.
+
+`delphirf_nowcast()` produces a single operational nowcast at one `as_of` date with the same
+arguments. Both functions process each location separately (splitting by `geo_col` when it is
+present) and fit DelphiRF within its default lag groups; they do not use RevRoute pooling.
+
+## The lower-level functions
+
+AutoDelphiRF uses DelphiRF's lower-level functions, which separate preprocessing from fitting.
+The pattern, following the DelphiRF README:
+
+```r
+df <- data_preprocessing(
+  ma_dph, value_col = "confirmed_case_7d_avg", refd_col = "test_date",
+  lag_col = "lag", ref_lag = 14, smoothed = TRUE
+)
+
+origin <- as.Date("2022-06-15")
+training_days <- 365
+train <- subset(df, report_date <= origin & target_date <= origin &
+                     target_date > origin - training_days)
+anchors <- create_weight_anchors(df, origin)        # weighting context at the origin
+train <- add_weights_related(train, anchors)
+test <- subset(df, report_date == origin)
+
+forecasts <- revision_forecast(
+  train, test, taus = TAUS, smoothed_target = TRUE, temporal_resol = "daily",
+  lambda = 0.1, gamma = 0.1, working_scale = "log_value",
+  training_end_date = origin, training_days = training_days,
+  model_save_dir = file.path(tempdir(), "delphirf-tutorial-models")
+)
+```
+
+This call returns 14 forecast rows, for lags 0–13 of the snapshot released on the origin.
+`revision_forecast()` fits one model to all rows it is given; DelphiRF's
+`delphirf_nowcast_preprocessed()` loops it over lag groups.
+
+## Correspondence with an AutoDelphiRF run
+
+| In an AutoDelphiRF run | DelphiRF call | Setting chosen by AutoDelphiRF |
+|---|---|---|
+| Preparation, per location | `data_preprocessing()` | `ref_lag` = target lag; `lagged_term_list` = feature lags; `smoothed`; `value_type`; `temporal_resol`; `target_as_of_date` from the calendar |
+| Weight anchors at each origin | `create_weight_anchors(df, origin, by = "geo_value")` | one anchor per location and lag |
+| Training and test rows | (selection in `train_delphirf.R`) | window $W$, genuine-event filters, RevRoute pool membership |
+| Predictor list | `create_params_list()` | weekday groups replace the canonical weekday columns; constant calendar indicators removed |
+| Fit and predict, per pool | `revision_forecast()` | `taus` = nine levels; `lambda` = `gamma` = 0.1; `model_backend = "quantreg"`; persistent `model_save_dir` |
+
+The full arguments are in the [R reference](../reference/r-delphirf.qmd). Cross-validation of
+$\lambda$, $\gamma$, and lag padding (`cv_revision_forecast()`) is available only in R.

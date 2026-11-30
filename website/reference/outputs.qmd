@@ -1,0 +1,101 @@
+---
+title: "Output files"
+description: "Every file written by autodelphirf prepare, run, update, and assess, and the columns of the prediction table."
+---
+
+## Prepared data: `<work_dir>/<name>/`
+
+| File | Contents |
+|---|---|
+| `<location>.parquet` (or `.csv.gz`) | Prepared triangle for one location: one row per reference date and report date with $l < L$, with DelphiRF's features, targets, and `genuine_event`. For fractions, numerator (`_num`) and denominator (`_denom`) components are kept beside the combined log-ratio columns. |
+| `preparation.json` | Raw-archive path and SHA-256, every resolved preprocessing setting, `user_overrides`, `case_selection`, the full diagnosis, and both cleaning audits. |
+| `raw_cleaning_audit.json` | Rows removed by each contract rule in R preparation, the as-of date, lag bound, experiment window, and skipped-location rows. |
+| `inventory.csv` | Per location: raw rows, prepared rows, genuine rows, first and last report date. |
+| `skipped_locations.csv` | Locations not prepared, with the reason (only when any were skipped). |
+| `test_dates.csv` | The retraining calendar: origin, target lag, training days, retraining interval, experiment end, target column, target as-of date, temporal resolution. |
+| `raw_source.txt` | Absolute path of the raw archive. |
+
+## Results: `<work_dir>/results/`
+
+### Forecasts
+
+| File | Contents |
+|---|---|
+| `predictions.csv.gz` | Long table: one row per forecast case and method, from the latest run or update ([columns](#predictions)). |
+| `predictions_wide.csv.gz` | One row per case with each method's predictions as columns. |
+| `forecast_ledger.csv.gz` | Every forecast ever issued, never regenerated; outcomes and scores are filled in as targets mature. |
+| `_delphirf_predictions.csv.gz` | Raw prediction table returned by the R bridge, plus `.provenance.json`, `.fit_failures.csv`, `.dropped_test_rows.csv`, and `.fold_seconds.csv` companions. |
+
+### Assessment
+
+| File | Contents |
+|---|---|
+| `bootstrap_pairwise_comparisons.csv` | Mean AE and mean WIS differences between methods with episode-clustered bootstrap intervals, overall and for $l \le 14$. |
+| `interval_calibration.csv` | Coverage, widths, miss rates, and WIS of the 50/80/95% intervals, base and endpoint-calibrated. |
+| `calibration.csv.gz` | Endpoint-calibrated quantiles (`cal_q*`) per forecast, with the calibration source and history size. |
+| `calibration_variants.csv.gz` | Quantile-mapping calibrations (location–lag hierarchy and RevRoute pool). |
+| `calibration_strategy_comparison.csv` | Coverage, width, miss direction, and WIS for base, endpoint, and mapping strategies. |
+| `quantile_reliability.csv` | Empirical share of targets at or below each quantile, per strategy and method. |
+| `pit_diagnostics.csv.gz` | Interval-censored PIT per forecast: `pit_lower`, `pit_upper`, `pit_midpoint`, `pit_bin`, `pit_tied`, `pit_tied_quantiles`. |
+| `reassessment_decisions.csv.gz` | One row per pair of forecasts of the same target 1–14 days apart: flag, normalized jump, and the earlier forecast's interval miss. |
+| `reassessment_by_age.csv` | Reassessment performance by days since issue, with bootstrap intervals. |
+| `web_tables/web_metrics_by_lag.csv`, `web_metrics_by_origin_lag.csv`, `web_metrics_by_location.csv` | Location-balanced score summaries used by the web application. |
+| `forecast_assessment_status.json` | Updates only: scope of the update's assessment and counts of targets resolved, corrected, and still withheld. |
+
+### Pooling, models, and provenance
+
+| File | Contents |
+|---|---|
+| `revroute_pools.csv` | Per origin: every task's pool and the threshold $T_{\text{NN}}$. |
+| `revroute_pool_summary.csv` | Per origin: tasks, pools, effective number of pools, multi-location/multi-lag/singleton shares, policies. |
+| `models/` | Saved DelphiRF models (`.rds`, named with their fit-contract hash). |
+| `model_manifest.json` | Inventory of saved models. |
+| `analysis_contract.json` | Frozen preparation settings and their hash, checked by every update. |
+| `deployment_state.json` | Latest successfully trained origin. |
+| `inputs/raw_archive_state.json` | Identity (path, size, SHA-256) of the archive last processed. |
+| `resolved_config.json` | Effective configuration ([description](configuration.qmd#resolved-configuration)). |
+| `run_manifest.json` | Methods, case and origin counts, scales, timings, DelphiRF provenance, ledger and update statistics, skipped locations. |
+| `target_lag_resolution.json` | The target lag used and the recorded evidence. |
+| `diagnostics/summary.json`, `diagnostics/missingness.csv` | Summary and per-column missingness of the prepared triangle. |
+| `skipped_locations.csv` | Copy of the skipped-location list. |
+| `runtime_by_origin.csv`, `runtime_by_method.csv`, `runtime_pipeline_stages.csv` | Run times. |
+| `logs/delphirf_*.log` | Complete R output of each training invocation. |
+
+`autodelphirf assess` writes into a new directory, by default
+`results/assessments/<UTC timestamp>/`, and never modifies the original predictions. With
+`--pit-only` it writes `quantile_reliability.csv` and `pit_diagnostics.csv.gz`; with
+`--recalibration-only` it adds the calibration files. PIT-only assessment reads only the columns
+it needs from `predictions.csv.gz` and does not load `predictions_wide.csv.gz`, pool assignments,
+runtime tables, or plotting dependencies; its assessment manifest lists only the inputs it
+consumed. Standalone assessment uses genuine events by default; `--event-filter carried` or `all`
+selects carried-forward rows or both, and fails explicitly if the saved predictions lack the
+`genuine_event` column. Where a prospective stratum lacks enough completed history, the original
+quantiles are kept and the fallback source and history count are recorded.
+
+## Prediction table columns {#predictions}
+
+`predictions.csv.gz` and `forecast_ledger.csv.gz` share this schema
+(`workflow/run.py: _method_rows`).
+
+| Column | Description |
+|---|---|
+| `fold`, `cutoff` | Origin index and date $c_k$ whose models issued the forecast. |
+| `geo_value`, `reference_date`, `report_date`, `lag` | The case: location, $t$, $s$, $l = s - t$. |
+| `target_date` | $t + L$. |
+| `genuine_event` | Whether a value was actually reported at this lag. |
+| `dataset`, `method` | Dataset name and method. |
+| `working_scale`, `prediction_scale` | `log_value` or `log_ratio`; predictions are on the `reporting` scale. |
+| `truth` | Target on the reporting scale; missing until observable. |
+| `prediction` | Point forecast (median) on the reporting scale. |
+| `q0.01` … `q0.99` | Predictive quantiles on the reporting scale. |
+| `has_distribution` | Whether all nine quantiles are available. |
+| `model_available` | Whether the method produced a forecast for this case. |
+| `absolute_error` | $\lvert$`truth` − `prediction`$\rvert$. |
+| `wis_reporting`, `wis_working` | Weighted interval score on the reporting and working scales. |
+| `relative_error_pct`, `relative_wis_pct` | Errors as percentages of the target. |
+| `truth_working`, `prediction_working`, `absolute_error_working`, `q*_working` | Working-scale companions. |
+| `provisional_value` | The value reported on `report_date`. |
+| `true_remaining_revision`, `predicted_remaining_revision` | `truth` and `prediction` minus `provisional_value`. |
+
+The carry-forward baseline has all quantiles equal to its prediction, so its WIS equals its
+absolute error.

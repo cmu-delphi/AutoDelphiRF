@@ -1,0 +1,328 @@
+/*-- scss:defaults --*/
+
+// Visual identity follows Delphi's shared documentation template,
+// cmu-delphi/delphidocs (inst/pkgdown/_pkgdown.yml and extra.scss), which
+// styles the epiprocess, epipredict, and epidatr websites. The palette below
+// is copied from delphidocs' data-raw/colours.R.
+$delphi-fg: #172431;
+$delphi-skibo-red: #941120;
+$delphi-cmu-red: #C41230;
+$delphi-berkeley-blue: #002676;
+$delphi-highlands-blue: #007BC0;
+$delphi-purple: #8C338F;
+$delphi-gold: #FDB515;
+
+$body-bg: #ffffff;
+$body-color: $delphi-fg;
+$primary: $delphi-skibo-red;
+$secondary: $delphi-purple;
+$danger: $delphi-cmu-red;
+$info: $delphi-highlands-blue;
+$link-color: $delphi-skibo-red;
+$link-decoration: none;
+$link-hover-decoration: underline;
+$headings-color: $delphi-berkeley-blue;
+$border-radius: 0.2rem;
+
+$font-family-sans-serif: "Open Sans", Roboto, Arial, sans-serif;
+$headings-font-family: "Source Serif 4", "Source Serif Pro", Georgia, Times, serif;
+$headings-font-weight: 600;
+$font-size-root: 16px;
+$line-height-base: 1.6;
+
+$navbar-bg: #ffffff;
+$navbar-fg: $delphi-berkeley-blue;
+$navbar-hl: $delphi-skibo-red;
+$footer-bg: #ffffff;
+$footer-fg: $delphi-fg;
+
+$code-color: #7a1c27;
+$code-block-bg: #f6f7f9;
+$table-border-color: #d9dee5;
+
+$callout-color-note: $delphi-highlands-blue;
+$callout-color-tip: #368f33;
+$callout-color-important: $delphi-skibo-red;
+$callout-color-warning: #b26b00;
+$callout-color-caution: $delphi-purple;
+
+/*-- scss:rules --*/
+
+// Navbar: white with a 2px Berkeley-blue rule, as in delphidocs.
+.navbar {
+  border-bottom: 2px solid $delphi-berkeley-blue;
+  box-shadow: none;
+}
+.navbar-brand, .navbar-title {
+  font-family: $headings-font-family;
+  font-weight: 700;
+  color: $delphi-berkeley-blue !important;
+  letter-spacing: 0.01em;
+}
+.navbar .nav-link {
+  font-weight: 600;
+}
+.navbar .nav-link.active {
+  color: $delphi-skibo-red !important;
+  box-shadow: inset 0 -2px 0 $delphi-skibo-red;
+}
+
+h1, h2, h3, h4, h5, h6, .title {
+  line-height: 1.2;
+}
+h2 {
+  margin-top: 2.4rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid #e3e7ed;
+}
+h3 { margin-top: 1.8rem; }
+
+.quarto-title .subtitle {
+  color: #4a5563;
+  font-family: $font-family-sans-serif;
+  font-size: 1.15rem;
+}
+
+// Sidebar and page table of contents use the same left rule as delphidocs.
+#TOC, nav#TOC {
+  border-left: 2px solid $delphi-berkeley-blue;
+  padding-left: 0.8rem;
+}
+.sidebar-navigation .sidebar-item-text { font-size: 0.93rem; }
+.sidebar-navigation .active { font-weight: 600; }
+
+// Footer: delphidocs' 2px rule and its link set.
+.nav-footer {
+  border-top: 2px solid $delphi-berkeley-blue;
+  font-size: 0.85rem;
+  align-items: flex-start;
+}
+.nav-footer-center { text-align: center; }
+@media (max-width: 991.98px) {
+  .nav-footer { flex-direction: column; gap: 0.5rem; text-align: center; }
+}
+
+// Code, tables, figures and callouts.
+pre.sourceCode, div.sourceCode {
+  border: 1px solid #e3e7ed;
+  border-radius: $border-radius;
+}
+code { font-size: 0.875em; }
+table.table, .table {
+  font-size: 0.93rem;
+}
+.table > thead > tr > th {
+  border-bottom: 2px solid $delphi-berkeley-blue;
+  color: $delphi-berkeley-blue;
+}
+figure.figure, .quarto-figure {
+  margin-top: 1.25rem;
+  margin-bottom: 1.5rem;
+}
+.figure-caption, figcaption {
+  color: #4a5563;
+  font-size: 0.9rem;
+}
+.callout { border-radius: $border-radius; }
+
+// Labels distinguishing schematic illustrations from empirical results.
+.fig-kind {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.05rem 0.45rem;
+  border-radius: $border-radius;
+  margin-right: 0.35rem;
+  vertical-align: 0.1em;
+}
+.fig-kind.schematic { background: #eef3fb; color: $delphi-berkeley-blue; }
+.fig-kind.empirical { background: #fbeef0; color: $delphi-skibo-red; }
+
+// Homepage.
+.home-lede {
+  font-size: 1.15rem;
+  line-height: 1.65;
+  max-width: 46rem;
+}
+.home-affiliation {
+  font-size: 0.95rem;
+  color: #4a5563;
+  border-left: 3px solid $delphi-skibo-red;
+  padding-left: 0.75rem;
+  margin: 1.25rem 0 1.75rem 0;
+}
+.quick-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 2rem 0;
+  padding-left: 0;
+  list-style: none;
+}
+.quick-links a {
+  display: inline-block;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid $delphi-skibo-red;
+  border-radius: $border-radius;
+  font-weight: 600;
+  font-size: 0.93rem;
+}
+.quick-links a.primary {
+  background: $delphi-skibo-red;
+  color: #fff;
+}
+.quick-links a:hover { text-decoration: none; background: rgba(148, 17, 32, 0.1); }
+.quick-links a.primary:hover { background: #7a0e1a; }
+
+.workflow-steps {
+  counter-reset: step;
+  list-style: none;
+  padding-left: 0;
+}
+.workflow-steps > li {
+  counter-increment: step;
+  position: relative;
+  padding: 0.2rem 0 0.9rem 2.6rem;
+}
+.workflow-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.15rem;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 50%;
+  background: $delphi-berkeley-blue;
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.8rem;
+  font-size: 0.9rem;
+}
+.status-table td:first-child { white-space: nowrap; font-weight: 600; }
+
+// Notation table.
+.notation td:first-child { white-space: nowrap; }
+
+// Reference pages.
+.ref-signature pre { background: #f6f7f9; }
+.ref-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.05rem 0.4rem;
+  border-radius: $border-radius;
+  border: 1px solid currentColor;
+  margin-left: 0.4rem;
+  vertical-align: 0.15em;
+}
+.ref-badge.public { color: #368f33; }
+.ref-badge.internal { color: #6b7280; }
+.ref-badge.r-only { color: $delphi-purple; }
+
+// Responsive figures, equations, and tables (checked at a 390 px viewport).
+img.figure-img, .cell-output-display img {
+  max-width: 100%;
+  height: auto;
+}
+mjx-container[display="true"] {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  // MathJax sets an inline min-width on numbered equations, which would
+  // otherwise widen the page on small screens.
+  min-width: 0 !important;
+}
+@media (max-width: 767.98px) {
+  main table, #quarto-document-content table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+}
+
+// Mermaid diagrams: keep labels legible rather than shrinking wide graphs.
+pre.mermaid, .mermaid-js { text-align: center; }
+.home-pipeline-figure svg, #fig-home-pipeline svg { max-width: 760px !important; }
+
+// The homepage shows its own lede; its front-matter description is metadata only.
+body.home .quarto-title-block .description, body.home #title-block-header .description {
+  display: none;
+}
+// Long identifiers in inline code may break rather than widen the page.
+p code, li code, td code, th code { overflow-wrap: anywhere; }
+// Grid items default to min-width: auto, so a wide table or equation inside
+// the main column would widen the whole page grid on small screens.
+main.content, #quarto-document-content { min-width: 0; }
+// Long qualified names (headings of the API reference), URLs, and DOIs break
+// only when they would otherwise overflow the column.
+main.content h1, main.content h2, main.content h3, main.content h4,
+p a, li a, td a, .csl-entry { overflow-wrap: anywhere; }
+main.content :not(pre) > code { overflow-wrap: anywhere; white-space: pre-wrap; }
+main.content pre { overflow-x: auto; max-width: 100%; }
+// Clip at Quarto's equation wrapper too, which exists before MathJax runs.
+span.math.display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+
+// Interactive forecast explorer on the homepage (Observable Plot).
+.forecast-explorer {
+  font-size: 0.9rem;
+  margin: 0.5rem 0 0.25rem 0;
+  .fe-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1.1rem;
+            margin-bottom: 0.25rem; }
+  .fe-date-label { font-weight: 600; color: $delphi-berkeley-blue; }
+  .fe-date { font-weight: 700; color: $delphi-skibo-red; min-width: 7.5rem; }
+  .fe-inline { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; }
+  input[type="checkbox"] { accent-color: $delphi-skibo-red; }
+  .fe-chart { touch-action: pan-y; cursor: ew-resize; }
+  .fe-slider-track { width: 100%; height: 22px; margin: 0 0 0.35rem 0; }
+  // A fully custom range input so the thumb geometry (18 px) is identical in
+  // every browser; the figure code aligns the thumb centre to the issue date.
+  .fe-slider {
+    display: block; -webkit-appearance: none; appearance: none;
+    height: 22px; margin: 0; padding: 0; background: transparent;
+  }
+  .fe-slider:focus { outline: none; }
+  .fe-slider::-webkit-slider-runnable-track {
+    height: 4px; border-radius: 2px; background: #d9dee5;
+  }
+  .fe-slider::-moz-range-track { height: 4px; border-radius: 2px; background: #d9dee5; }
+  .fe-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%;
+    background: $delphi-berkeley-blue; border: 3px solid #fff; box-shadow: 0 0 0 1px $delphi-berkeley-blue;
+    cursor: grab;
+  }
+  .fe-slider::-moz-range-thumb {
+    width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%;
+    background: $delphi-berkeley-blue; border: 3px solid #fff; box-shadow: 0 0 0 1px $delphi-berkeley-blue;
+    cursor: grab;
+  }
+  .fe-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(0, 38, 118, 0.35); }
+  .fe-slider:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px rgba(0, 38, 118, 0.35); }
+  .fe-chart-wrap { position: relative; }
+  // Two columns: observed lines, then the forecast. Inset at the top left of
+  // the plot area on wide screens (positioned by the figure code); below the
+  // slider on narrow screens.
+  .fe-legend {
+    display: flex; flex-wrap: wrap; gap: 0.15rem 1.4rem; font-size: 0.8rem; color: #3b4452;
+    margin: 0.25rem 0 0.5rem 0;
+  }
+  .fe-legend-col { display: flex; flex-direction: column; gap: 0.15rem; }
+  .fe-legend span { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+  .fe-legend.fe-legend-inset {
+    position: absolute; margin: 0; padding: 0.35rem 0.55rem;
+    background: rgba(255, 255, 255, 0.88); border: 1px solid #e3e7ed; border-radius: $border-radius;
+    pointer-events: none;
+  }
+  .sw { display: inline-block; width: 1.4rem; height: 0.7rem; }
+  .sw.band95 { background: rgba(148, 17, 32, 0.13); }
+  .sw.band80 { background: rgba(148, 17, 32, 0.30); }
+  .sw.band50 { background: rgba(148, 17, 32, 0.50); }
+  .sw.line { height: 0; border-top: 2px solid; }
+  .sw.median { border-color: $delphi-skibo-red; }
+  .sw.provisional { border-top: 2px dashed $delphi-highlands-blue; }
+  .sw.eventual { border-color: $delphi-fg; }
+  .sw.later { border-color: #b9c1cc; }
+}

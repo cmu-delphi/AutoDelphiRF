@@ -1,0 +1,26 @@
+---
+title: "Reference"
+description: "Technical reference for AutoDelphiRF's command line, configuration files, outputs, Python API, and the DelphiRF R functions it uses."
+---
+
+| Reference | Contents | How it is maintained |
+|---|---|---|
+| [Command-line interface](cli.qmd) | Every `autodelphirf` subcommand, option, and default. | Generated from `autodelphirf.app.cli.build_parser()` at every website build. |
+| [Configuration](configuration.qmd) | The raw-archive configuration (`--raw-config`), the dataset configuration written by preparation, and the resolved configuration. | Written from the validation code in `app/cli.py`, `core/config.py`, and `pre_diagnosis/preparation.py`. |
+| [Output files](outputs.qmd) | Every file a run writes and the columns of the prediction table. | Written from `workflow/run.py` and the run outputs. |
+| [Python API](python-api.qmd) | Functions, classes, and constants exported by `autodelphirf`. | Generated from signatures and docstrings at every website build. |
+| [DelphiRF R reference](r-delphirf.qmd) | The R functions that underpin AutoDelphiRF, marked by how AutoDelphiRF uses them. | Generated from DelphiRF's Rd files by `scripts/gen_r_reference.R`. |
+
+## Stability of interfaces
+
+AutoDelphiRF is pre-release software (version `0.1.1.dev0`).
+
+- The **command line** and **configuration files** are the supported ways to run analyses.
+  Configuration files are validated strictly: unknown fields are rejected, and removed fields
+  produce an error that explains the replacement.
+- The **Python API** is documented for inspection and extension but is not yet a stable
+  interface.
+- The **output files** record their provenance; their columns may gain fields between
+  versions.
+- The **DelphiRF R functions** belong to a separate, also pre-release, package. AutoDelphiRF
+  checks at run time that the installed version provides what it needs.

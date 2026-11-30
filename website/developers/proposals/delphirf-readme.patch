@@ -1,0 +1,64 @@
+diff --git a/README.Rmd b/README.Rmd
+index 4c92c0b..0a44b53 100644
+--- a/README.Rmd
++++ b/README.Rmd
+@@ -19,6 +19,27 @@ Delphi-RF is a nonparametric quantile regression framework designed to correct r
+ 
+ The preprocessing and forecasting functions return tibbles. They remain compatible with data-frame operations and print a compact preview for large results.
+ 
++## DelphiRF and AutoDelphiRF
++
++DelphiRF is the statistical modeling framework of
++[AutoDelphiRF](https://github.com/cmu-delphi/AutoDelphiRF), the Delphi group's integrated
++revision-forecasting framework. AutoDelphiRF installs this package and calls it for feature
++construction (`data_preprocessing()`) and model fitting (`revision_forecast()`), and adds archive
++diagnosis, automated configuration, RevRoute task pooling, rolling pseudoprospective evaluation,
++calibration, and operational updates, available from a command line, a local web application,
++and Python.
++
++- **Documentation:** the AutoDelphiRF website, <https://cmu-delphi.github.io/AutoDelphiRF/>,
++  is the comprehensive documentation for both. It links to the DelphiRF article
++  ([research](https://cmu-delphi.github.io/AutoDelphiRF/research/)) and
++  documents the functions of this package
++  ([R reference](https://cmu-delphi.github.io/AutoDelphiRF/reference/r-delphirf.html)), including
++  which of them AutoDelphiRF calls.
++- **Standalone use:** this package remains fully usable on its own in R, as described below.
++- **Citation:** Tang, J., Rumack, A., Wilder, B., and Rosenfeld, R. (2025). Real-time forecasting
++  of data revisions in epidemic surveillance streams. *PLOS Computational Biology*, 21(11),
++  e1013709. <https://doi.org/10.1371/journal.pcbi.1013709>
++
+ ## Quick start
+ ------------
+ 
+diff --git a/README.md b/README.md
+index 7df06cf..a5d094f 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,27 @@ The preprocessing and forecasting functions return tibbles. They remain
+ compatible with data-frame operations and print a compact preview for
+ large results.
+ 
++## DelphiRF and AutoDelphiRF
++
++DelphiRF is the statistical modeling framework of
++[AutoDelphiRF](https://github.com/cmu-delphi/AutoDelphiRF), the Delphi group's integrated
++revision-forecasting framework. AutoDelphiRF installs this package and calls it for feature
++construction (`data_preprocessing()`) and model fitting (`revision_forecast()`), and adds archive
++diagnosis, automated configuration, RevRoute task pooling, rolling pseudoprospective evaluation,
++calibration, and operational updates, available from a command line, a local web application,
++and Python.
++
++- **Documentation:** the AutoDelphiRF website, <https://cmu-delphi.github.io/AutoDelphiRF/>,
++  is the comprehensive documentation for both. It links to the DelphiRF article
++  ([research](https://cmu-delphi.github.io/AutoDelphiRF/research/)) and
++  documents the functions of this package
++  ([R reference](https://cmu-delphi.github.io/AutoDelphiRF/reference/r-delphirf.html)), including
++  which of them AutoDelphiRF calls.
++- **Standalone use:** this package remains fully usable on its own in R, as described below.
++- **Citation:** Tang, J., Rumack, A., Wilder, B., and Rosenfeld, R. (2025). Real-time forecasting
++  of data revisions in epidemic surveillance streams. *PLOS Computational Biology*, 21(11),
++  e1013709. <https://doi.org/10.1371/journal.pcbi.1013709>
++
+ ## Quick start
+ 
+ Most users should begin with one of two high-level functions:

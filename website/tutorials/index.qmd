@@ -1,0 +1,27 @@
+---
+title: "Tutorials"
+description: "Reproducible, worked examples of AutoDelphiRF analyses."
+---
+
+The tutorials use public example data shipped with AutoDelphiRF and DelphiRF. Each states how
+its results were produced:
+
+- <span class="fig-kind empirical">Executed at build</span> results are computed from the
+  example archive every time the website is built.
+- <span class="fig-kind schematic">Recorded run</span> results come from a documented run of the
+  stated command, saved as small tables or text, because the website build does not install R.
+
+| Tutorial | What it covers | Results |
+|---|---|---|
+| [Exploring a revision archive and choosing a target lag](explore-archive.qmd) | Loading an archive, the reporting triangle, revision trajectories, diagnosis, and target-lag evidence. | Executed at build |
+| [End-to-end revision forecasting](end-to-end.qmd) | A complete retrospective analysis: configuration, run, forecasts, accuracy by lag and origin, calibration, pooling, and updates. | Recorded run |
+| [Advanced: the DelphiRF R interface](r-interface.qmd) | Using DelphiRF's backtest, preprocessing, and model functions directly in R. | Recorded run |
+
+The example archive (`examples/my_archive.csv`) is a compact outpatient-fraction archive with
+three pseudonymized locations. Its numerators were multiplied by fixed, location-specific
+factors and its location labels replaced, so results from it illustrate the software and do not
+describe any real location. Results on these pages are illustrations of the workflow, not
+empirical research findings; see [Research](../research/index.qmd) for published evaluations.
+
+Planned tutorials (multiple locations, count data, weekly data, missing reports, method
+comparisons, operational updates) are listed in the [documentation roadmap](../developers/roadmap.qmd).

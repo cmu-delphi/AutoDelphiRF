@@ -1,0 +1,217 @@
+---
+title: "End-to-end revision forecasting"
+description: "A complete, verified AutoDelphiRF analysis of the example outpatient-fraction archive: configuration, run, forecasts, accuracy, calibration, pooling, and operational updates."
+---
+
+```{python}
+import json, sys, pathlib
+sys.path.insert(0, str(next(p for p in [pathlib.Path.cwd(), *pathlib.Path.cwd().parents]
+                            if (p / "_quarto.yml").exists()) / "scripts"))
+import docfigs
+import pandas as pd
+from IPython.display import Markdown
+
+data = docfigs.website_root() / "data" / "tutorial"
+prov = json.loads((data / "provenance.json").read_text())
+overall = pd.read_csv(data / "metrics_overall.csv").set_index("method")
+by_origin = pd.read_csv(data / "metrics_by_origin.csv")
+boot = pd.read_csv(data / "bootstrap_pairwise_comparisons.csv")
+intervals = pd.read_csv(data / "interval_calibration.csv")
+pools = pd.read_csv(data / "revroute_pool_summary.csv")
+by_location = pd.read_csv(data / "metrics_by_location.csv")
+sources = pd.read_csv(data / "calibration_sources.csv")
+base_cov = intervals[intervals.status == "base"].set_index("nominal").coverage.to_dict()
+insufficient = (sources[sources.calibration_source == "insufficient history"]
+                .set_index("cutoff").share.to_dict())
+mae_d, mae_b = overall.loc["delphirf", "mean_ae"], overall.loc["baseline_null", "mean_ae"]
+early = boot[(boot.subset == "early") & (boot.metric == "mean AE")].iloc[0]
+over = boot[(boot.subset == "overall") & (boot.metric == "mean AE")].iloc[0]
+```
+
+This tutorial runs AutoDelphiRF on the example archive from start to finish and interprets the
+results. It continues [Exploring a revision archive](explore-archive.qmd).
+
+::: {.callout-note}
+## How the results on this page were produced
+The model results require R and DelphiRF, which the website build does not install. They come
+from one run of the command below with AutoDelphiRF `{python} prov["autodelphirf_version"]`,
+DelphiRF `{python} prov["delphirf_version"]` (`{python} prov["delphirf_source"]`),
+`{python} prov["r_version"]`, and Python `{python} prov["python_version"]`, on
+`{python} prov["generated_on"]`. The run was reduced to small tables by
+`website/scripts/summarize_tutorial_run.py`, which are committed under `website/data/tutorial/`
+and read by this page. Rerunning the command reproduces them. The numbers describe this example
+archive only and are not evidence of performance on other data.
+:::
+
+## 1. The analysis
+
+The example archive is an outpatient fraction (numerator `value_covid`, denominator
+`value_total`) for three pseudonymized locations, with daily reports up to lag 60. The
+configuration `examples/my_archive.json` (shown in full in
+[Your first revision forecast](../get-started/first-forecast.qmd)) makes these choices:
+
+| Choice | Value | Reason |
+|---|---|---|
+| Target lag $L$ | 60 days | The full revision horizon kept in the archive ([evidence](explore-archive.qmd#choosing-a-target-lag)). |
+| Target | 7-day average (`smoothed_target: true`) | Forecast the smoothed fraction at lag 60. |
+| Feature lags | 1 and 7 days | Previous day and same weekday one week earlier. |
+| Weekday groups | {Monday}, {Saturday, Sunday} | The same groups automatic detection selects for this archive. |
+| Training window $W$ | 180 days | The default. |
+| Origins | 29 Oct, 28 Nov, and 28 Dec 2021, every 30 days | A short calendar that keeps the example fast. |
+| Methods | `delphirf` and `baseline_null` | RevRoute–DelphiRF and the carry-forward reference. |
+
+## 2. Run it
+
+From the repository root, with AutoDelphiRF and DelphiRF [installed](../get-started/installation.qmd):
+
+```bash
+autodelphirf run --raw-config examples/my_archive.json
+```
+
+The command prints the diagnosis, builds the prepared triangle through DelphiRF (three locations,
+54,540 prepared rows), learns RevRoute pools and fits models at each of the three origins, and
+evaluates the forecasts. Results are written to `autodelphirf_work/readme_example/results/`.
+The run issued `{python} f"{prov['forecast_cases_per_method']:,}"` forecast cases per method, with
+`{python} prov["fit_failure_count"]` fitting failures and `{python} prov["dropped_test_row_count"]`
+test rows left unforecast. DelphiRF fitting took about `{python} round(prov["delphirf_fitting_seconds"])`
+seconds and the complete run about `{python} round(prov["wall_seconds"] / 60, 1)` minutes on the
+machine used.
+
+Of these cases, `{python} f"{prov['scored_genuine_cases_per_method']:,}"` per method have an
+observable target and are scored. The remaining `{python} f"{prov['unresolved_cases_per_method']:,}"`
+have target dates from `{python} prov["earliest_unresolved_target_date"]` onward, after the
+experiment's target as-of date (the end of the last test window plus $L$), and are left
+unscored, as an operational update would leave them until their targets mature.
+
+## 3. A forecast
+
+```{python}
+#| label: fig-e2e-forecast
+#| fig-cap: "Example data. Forecast issued on 28 December 2021 for location AB, with the provisional values available that day and the values the reference dates had at lag 60."
+fig = docfigs.forecast_fan()
+```
+
+On 28 December, the most recent reference dates had been reported at lags of a few days and
+were well below their eventual values. The forecast median moves most of the way towards them,
+and the intervals widen for the most recent dates, where the remaining revision is largest and
+most uncertain. For the last few reference dates the eventual values lie in the upper part of, or
+above, the predictive intervals: the forecast was too conservative during this rapid increase.
+The calibration results below show that this under-coverage is systematic for this example.
+
+To draw the same figure from your own run:
+
+```{python}
+#| eval: false
+#| echo: true
+predictions = pd.read_csv("autodelphirf_work/readme_example/results/predictions.csv.gz",
+                          parse_dates=["reference_date", "report_date"])
+one = predictions[(predictions.method == "delphirf") & (predictions.geo_value == "AB")
+                  & (predictions.report_date == "2021-12-28")]
+one[["reference_date", "lag", "provisional_value", "q0.1", "q0.5", "q0.9", "truth"]]
+```
+
+## 4. Accuracy
+
+```{python}
+#| tbl-cap: "Example data. Mean absolute error and mean WIS on the reporting scale over scored genuine cases."
+#| label: tbl-overall
+table = overall.rename(index=docfigs.METHOD_LABELS)[["cases", "mean_ae", "mean_wis"]]
+table.columns = ["Cases", "Mean AE", "Mean WIS"]
+Markdown(table.to_markdown(floatfmt=(".0f", ".0f", ".6f", ".6f")))
+```
+
+Mean absolute error is `{python} f"{100 * (1 - mae_d / mae_b):.1f}"`% lower for RevRoute–DelphiRF
+than for carrying the provisional value forward. The episode-clustered bootstrap
+(`bootstrap_pairwise_comparisons.csv`) gives a mean difference of `{python} f"{over.estimate:.6f}"`
+(95% interval `{python} f"{over.ci_low:.6f}"` to `{python} f"{over.ci_high:.6f}"`) over
+`{python} int(over.episodes)` reference dates. The baseline's WIS equals its absolute error
+because it issues a point mass; DelphiRF's lower WIS reflects both its median and its spread.
+
+```{python}
+#| label: fig-e2e-lag
+#| fig-cap: "Example data. Mean absolute error by reporting lag (log scale; fraction expressed in percentage points)."
+fig = docfigs.metric_by_lag()
+```
+
+The improvement is concentrated at early lags. For $l \le 14$ the bootstrap difference is
+`{python} f"{early.estimate:.6f}"` (95% interval `{python} f"{early.ci_low:.6f}"` to
+`{python} f"{early.ci_high:.6f}"`), roughly half the baseline error at lag 0. Between about lag 12
+and lag 40 the two methods are close, and at several middle and late lags the baseline is slightly
+better: once most revisions have arrived, carrying the value forward is hard to beat, and the
+model's small adjustments can add error. This pattern is worth checking for any new archive, for
+example by comparing methods by lag in `web_tables/web_metrics_by_lag.csv`.
+
+```{python}
+#| tbl-cap: "Example data. Mean absolute error by origin."
+#| label: tbl-origin
+pivot = by_origin.pivot(index="cutoff", columns="method", values="mean_ae").rename(
+    columns=docfigs.METHOD_LABELS)
+pivot.index.name = "Origin"
+Markdown(pivot.to_markdown(floatfmt=".6f"))
+```
+
+DelphiRF has the lower mean absolute error at each of the three origins. With three origins and
+three locations, this example cannot say how stable the advantage is over longer periods.
+
+## 5. Calibration
+
+```{python}
+#| tbl-cap: "Example data. Empirical coverage of central intervals before (base) and after prospective endpoint calibration."
+#| label: tbl-coverage
+cov = intervals.pivot(index="nominal", columns="status", values="coverage")
+cov.index = [f"{x:.0%}" for x in cov.index]
+cov.index.name = "Nominal"
+Markdown(cov.rename(columns={"base": "Base", "calibrated": "Calibrated"}).to_markdown(floatfmt=".3f"))
+```
+
+The base intervals are too narrow for this example: the nominal 80% interval covered
+`{python} f"{base_cov[0.8]:.1%}"` of targets, and the nominal 95% interval
+`{python} f"{base_cov[0.95]:.1%}"`.
+Prospective endpoint calibration, which widens intervals using only forecasts whose targets had
+matured, raises coverage but does not reach nominal levels. Calibration needs at least 10
+completed earlier forecasts per stratum; in this short example,
+`{python} f"{insufficient.get('2021-10-29', 0):.0%}"` of the forecasts at the first origin and
+`{python} f"{insufficient.get('2021-11-28', 0):.0%}"` at the second had too little history and kept
+their original quantiles, against `{python} f"{insufficient.get('2021-12-28', 0):.1%}"` at the third.
+The calibrated quantiles
+are in `calibration.csv.gz`; the alternative quantile-mapping strategies are compared in
+`calibration_strategy_comparison.csv`. When intervals matter for decisions, check coverage on
+your own data before relying on them.
+
+## 6. Pooling
+
+```{python}
+#| tbl-cap: "Example data. RevRoute pools at each origin."
+#| label: tbl-pools
+shown = pools[["cutoff", "represented_tasks", "pool_count", "effective_pool_count",
+               "pools_multi_location_pct", "threshold"]].copy()
+shown.columns = ["Origin", "Tasks", "Pools", "Effective pools", "Multi-location pools (%)",
+                 "Threshold T_NN"]
+Markdown(shown.to_markdown(index=False, floatfmt=".2f"))
+```
+
+With three locations and lags 0–59, each origin has 180 location–lag tasks. RevRoute grouped
+them into `{python} pools.pool_count.min()`–`{python} pools.pool_count.max()` pools. More than 90%
+of pools span several lags, and `{python} f"{pools.pools_multi_location_pct.min():.0f}"`–`{python} f"{pools.pools_multi_location_pct.max():.0f}"`%
+span more than one location; no task was left in a pool of its own. The full assignment is in `revroute_pools.csv`.
+
+## 7. Continue as new data arrive
+
+This tutorial does not run an update, because the example archive has no later release. In
+operation, each new complete export of the archive replaces the file named by `archive`, and
+
+```bash
+autodelphirf update --raw-config examples/my_archive.json
+```
+
+reuses the frozen settings and saved models, fills in outcomes for earlier forecasts, retrains
+only when a new origin is due, and appends new forecasts to `forecast_ledger.csv.gz`. The update workflow
+is exercised by the package's test suite (`tests/test_update_execution.py`).
+
+## Summary
+
+For this example, AutoDelphiRF's default method roughly halves the error of the carry-forward
+baseline at the earliest lags and lowers mean absolute error overall, while its predictive
+intervals are too narrow and the baseline is competitive at middle and late lags. These are the
+questions to ask of any new archive: where in the revision horizon the model helps, and whether
+its intervals are calibrated.

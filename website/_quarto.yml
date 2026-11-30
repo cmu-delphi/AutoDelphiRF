@@ -1,0 +1,153 @@
+project:
+  type: website
+  output-dir: _site
+  # Generated reference pages are rebuilt from the installed package before
+  # every render, so they cannot drift from the command and API definitions.
+  pre-render:
+    - scripts/gen_cli_reference.py
+    - scripts/gen_python_reference.py
+  # The static interface demonstration has been published at
+  # https://cmu-delphi.github.io/AutoDelphiRF/demo.html since before this
+  # website existed. Copy it into the site so that address keeps working.
+  post-render:
+    - scripts/copy_demo.py
+  render:
+    - "*.qmd"
+    - "!README.md"
+    - "!scripts/"
+  resources:
+    - assets/
+    - data/explorer/forecast_explorer.json
+
+execute:
+  # Figures and tables are computed at render time from synthetic data or the
+  # checked-in example archive. A failing chunk fails the build.
+  freeze: false
+  error: false
+  warning: false
+  echo: false
+
+website:
+  title: "AutoDelphiRF"
+  description: "Automated probabilistic revision forecasting for public health surveillance, developed by the Delphi Research Group at Carnegie Mellon University."
+  site-url: "https://cmu-delphi.github.io/AutoDelphiRF/"
+  repo-url: "https://github.com/cmu-delphi/AutoDelphiRF"
+  repo-subdir: website
+  repo-branch: dev
+  repo-actions: [edit, issue]
+  favicon: assets/favicon.svg
+  page-navigation: true
+  back-to-top-navigation: true
+  bread-crumbs: true
+  search:
+    location: navbar
+    type: overlay
+  open-graph: true
+  navbar:
+    title: "AutoDelphiRF"
+    background: light
+    collapse-below: lg
+    left:
+      - text: "Get Started"
+        href: get-started/index.qmd
+      - text: "Tutorials"
+        href: tutorials/index.qmd
+      - text: "Reference"
+        href: reference/index.qmd
+      - text: "Web Application"
+        href: web-app/index.qmd
+      - text: "Research"
+        href: research/index.qmd
+      - text: "About"
+        menu:
+          - text: "About AutoDelphiRF"
+            href: about/index.qmd
+          - text: "Developer guide"
+            href: developers/index.qmd
+          - text: "Documentation roadmap"
+            href: developers/roadmap.qmd
+          - text: "Changelog"
+            href: about/changelog.qmd
+    right:
+      - icon: github
+        href: https://github.com/cmu-delphi/AutoDelphiRF
+        aria-label: "AutoDelphiRF on GitHub"
+  sidebar:
+    - id: get-started
+      title: "Get Started"
+      style: docked
+      contents:
+        - get-started/index.qmd
+        - get-started/installation.qmd
+        - get-started/first-forecast.qmd
+        - get-started/outputs.qmd
+        - get-started/troubleshooting.qmd
+    - id: tutorials
+      title: "Tutorials"
+      style: docked
+      contents:
+        - tutorials/index.qmd
+        - tutorials/explore-archive.qmd
+        - tutorials/end-to-end.qmd
+        - tutorials/r-interface.qmd
+    - id: reference
+      title: "Reference"
+      style: docked
+      contents:
+        - reference/index.qmd
+        - reference/cli.qmd
+        - reference/configuration.qmd
+        - reference/outputs.qmd
+        - reference/python-api.qmd
+        - reference/r-delphirf.qmd
+    - id: about
+      title: "About"
+      style: docked
+      contents:
+        - about/index.qmd
+        - developers/index.qmd
+        - developers/roadmap.qmd
+        - about/changelog.qmd
+  page-footer:
+    left: |
+      Developed by the [Delphi Research Group](https://delphi.cmu.edu/) at Carnegie Mellon University.
+    center: |
+      [About Delphi](https://delphi.cmu.edu/about/) &#8226;
+      [Terms of Use](https://delphi.cmu.edu/epidemic-signals/terms-of-use/) &#8226;
+      [Contact Us](https://delphi.cmu.edu/contact/) &#8226;
+      [Delphi GitHub](https://github.com/cmu-delphi/) &#8226;
+      [Epidata API](https://cmu-delphi.github.io/delphi-epidata/)
+    right: |
+      AutoDelphiRF is released under the [MIT License](https://github.com/cmu-delphi/AutoDelphiRF/blob/dev/LICENSE).
+
+bibliography: references.bib
+
+format:
+  html:
+    theme:
+      light: [cosmo, styles.scss]
+    mainfont: "Open Sans"
+    toc: true
+    toc-depth: 3
+    toc-location: right
+    number-sections: false
+    code-copy: true
+    code-overflow: wrap
+    code-link: false
+    highlight-style: github
+    html-math-method: mathjax
+    fig-align: center
+    fig-responsive: true
+    link-external-icon: false
+    link-external-newwindow: false
+    anchor-sections: true
+    smooth-scroll: false
+    crossref:
+      fig-prefix: Figure
+      tbl-prefix: Table
+      eq-prefix: Equation
+    include-in-header:
+      - text: |
+          <link rel="preconnect" href="https://fonts.googleapis.com">
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+          <link href="https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&display=swap" rel="stylesheet">

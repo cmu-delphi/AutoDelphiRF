@@ -1,0 +1,198 @@
+---
+title: "Configuration"
+description: "The raw-archive configuration file, the dataset configuration written by preparation, and the resolved configuration, with every field, default, and validation rule."
+---
+
+AutoDelphiRF uses three JSON files:
+
+| File | Written by | Read by | Purpose |
+|---|---|---|---|
+| Raw-archive configuration | you (`autodelphirf init` writes a template) | `diagnose`, `prepare`, `run`, `update` via `--raw-config` | A complete, reproducible description of an analysis, starting from the raw archive. |
+| Dataset configuration (`<work_dir>/<name>.json`) | `autodelphirf prepare` (and `run --archive`) | `run --config` | Points to a prepared triangle and lists the methods; rerunning it never rereads the raw archive. |
+| Resolved configuration (`results/resolved_config.json`) | `autodelphirf run` | `autodelphirf assess` | The effective settings after defaults and derivations. |
+
+## Raw-archive configuration {#raw-archive-configuration}
+
+Create a template with
+
+```bash
+autodelphirf init --kind raw --name mydata --output mydata-raw.json
+```
+
+which writes the following (from `resources/raw_dataset_template.json`, with `name` and the
+archive path filled in):
+
+```json
+{
+  "name": "mydata",
+  "archive": "../../data/raw/mydata.csv",
+  "work_dir": "../../output/system",
+  "columns": {
+    "reference_date": "reference_date",
+    "report_date": "report_date",
+    "geo_value": "geo_value",
+    "values": ["value"]
+  },
+  "value_type": "count",
+  "preprocessing": {
+    "target_lag": null,
+    "temporal_resolution": null,
+    "lag_terms": null,
+    "training_days": null,
+    "smoothed": null,
+    "smoothed_target": null,
+    "weekday_groups": null,
+    "min_location_rows": 100,
+    "triangle_format": "parquet"
+  },
+  "retraining": {
+    "first_origin_date": null,
+    "retrain_days": null,
+    "start_date": null,
+    "end_date": null
+  },
+  "genuine_training": true,
+  "genuine_testing": true,
+  "revroute_min_pool_rows": 200,
+  "model_methods": ["baseline_null", "delphirf"]
+}
+```
+
+Edit the archive path, working directory, and column names, run `autodelphirf diagnose
+--raw-config mydata-raw.json`, then set `preprocessing.target_lag`.
+
+General rules (`app/cli.py: _load_raw_config`):
+
+- Paths (`archive`, `work_dir`) are resolved relative to the configuration file.
+- Unknown top-level, `columns`, `preprocessing`, or `retraining` fields are rejected. Keys
+  beginning with `_` (such as `_comment`) are ignored.
+- `--raw-config` cannot be combined with command-line data or preprocessing options.
+- `null` means "diagnose or use the default", exactly as omitting the field.
+
+### Top-level fields
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | required | Dataset name; used for the prepared-data directory and the dataset configuration file name. |
+| `archive` | path | required | Raw revision archive: `.csv`, `.csv.gz`, or `.parquet`. |
+| `work_dir` | path | `autodelphirf_work` | Working directory for prepared data and results. |
+| `columns` | object | see below | Column mapping. |
+| `value_type` | `"count"` or `"fraction"` | `"count"` | `count` takes one value column; `fraction` takes one rate column or numerator and denominator columns. |
+| `preprocessing` | object | see below | Preprocessing settings. |
+| `retraining` | object | see below | Retraining calendar. |
+| `genuine_training` | boolean | `true` | Train only on genuine events (values actually reported at that lag). |
+| `genuine_testing` | boolean | `true` | Forecast and score only genuine events; `false` also forecasts carried-forward rows. |
+| `revroute_min_pool_rows` | integer ≥ 0 | `200` | Minimum training rows per RevRoute pool; `0` disables merging. |
+| `model_methods` | list of strings | `["baseline_null", "delphirf"]` | Methods to run; see [methods](#methods). |
+
+### `columns`
+
+| Field | Default | Description |
+|---|---|---|
+| `reference_date` | `"reference_date"` | Reference-date column. |
+| `report_date` | `"report_date"` | Report-date column. |
+| `geo_value` | `"geo_value"` | Location column. `null` declares a single-location archive (equivalent to `--no-geo`). |
+| `values` | `["value"]` | Value column, or `[numerator, denominator]` for a fraction. A single string is accepted. |
+
+### `preprocessing`
+
+| Field | Default when `null` | Description |
+|---|---|---|
+| `target_lag` | **required before `prepare`/`run`** | Target lag $L$ in days, $1 \le L \le 730$. Never inferred. |
+| `confirm_target_lag` | `false` | Deprecated compatibility flag; an explicit `target_lag` is always used as given. |
+| `temporal_resolution` | diagnosed | `"daily"` or `"weekly"`. |
+| `lag_terms` | diagnosed: $\{\Delta_{\text{ref}}, 2\Delta_{\text{ref}}\}$ | Revision-feature lags in days; must be multiples of the reference-date spacing. |
+| `training_days` | `180` | Training window $W$ in days (a trailing window on target dates). |
+| `smoothed` | rule | `true` if the archive values are already smoothed (no further averaging; the target is the archive value). By default, daily data with daily reference dates use 7-day averages for features. |
+| `smoothed_target` | `false` | Forecast the 7-day-average target at lag $L$. |
+| `weekday_groups` | diagnosed | Object mapping group names to ISO weekday numbers (1 = Monday … 7 = Sunday), e.g. `{"monday": [1], "weekend": [6, 7]}`. At least one weekday must be left out (the reference category); `{}` means no weekday contrasts; not allowed for weekly data. Group names must start with a letter, contain letters, digits, and underscores, and not be `W1`, `W2`, or `W3`. |
+| `min_location_rows` | `100` | Locations with fewer archive rows are skipped and listed. |
+| `triangle_format` | `"parquet"` | `"parquet"` (needs R `arrow` and Python `pyarrow`) or `"csv"`. |
+
+### `retraining`
+
+| Field | Default when `null` | Description |
+|---|---|---|
+| `first_origin_date` | first report date + 60 days | First retraining origin (`YYYY-MM-DD`). |
+| `retrain_days` | 30 (daily), 14 (weekly) | Days $\Delta$ between retraining origins. Every origin is a retraining origin. |
+| `start_date`, `end_date` | — | Explicit first and last origins, given together; origins every `retrain_days`. Cannot be combined with `first_origin_date`. |
+
+### Methods {#methods}
+
+| Name | Description |
+|---|---|
+| `delphirf` | RevRoute task pooling followed by DelphiRF fitting (the primary method). |
+| `baseline_null` | Carry the provisional value forward (reference baseline). |
+| `naive_delphirf` | DelphiRF per location and lag group. |
+| `similarity_weighted_delphirf` | DelphiRF per location and lag group, trained on all locations with similarity weights. Reads the raw archive. |
+| `global_delphirf` | One DelphiRF model with location fixed effects. |
+| `red` | Optional curve-routing comparator implemented in Python. |
+
+`null` is accepted as a legacy alias of `baseline_null`.
+
+### Case selection {#case-selection}
+
+`genuine_training`, `genuine_testing`, and `revroute_min_pool_rows` are recorded in
+`preparation.json` (`case_selection`) and frozen for later `autodelphirf update` runs; an update
+whose configuration disagrees stops with an error. A preparation written by an older version
+without a recorded minimum pool size is treated as `0`.
+
+### Which settings are inferred
+
+Every field left `null` is resolved by diagnosis or a documented default. The resolved
+values, and the list of fields the user set (`user_overrides`), are written to
+`<work_dir>/<name>/preparation.json`. The command line prints the overrides after the
+diagnosis.
+
+## Dataset configuration
+
+`autodelphirf prepare` writes `<work_dir>/<name>.json` (`pre_diagnosis/preparation.py:
+write_dataset_config`), for example:
+
+```json
+{
+  "_generated_by": "autodelphirf prepare",
+  "name": "chng_readme",
+  "prepared_dir": "chng_readme",
+  "output_dir": "results",
+  "schedule_file": "test_dates.csv",
+  "genuine_training": true,
+  "genuine_testing": true,
+  "revroute_min_pool_rows": 200,
+  "model_methods": ["baseline_null", "delphirf"],
+  "prediction_layers": ["baseline_null", "delphirf"],
+  "method_params": {},
+  "comparator_file": null,
+  "comparator_methods": {},
+  "reliability_reference_file": null
+}
+```
+
+Fields read by `core/config.py: load_dataset_config` (paths relative to the file):
+
+| Field | Default | Description |
+|---|---|---|
+| `name`, `prepared_dir`, `output_dir` | required | Dataset name, prepared-triangle directory, results directory. |
+| `model_methods` (alias `prediction_layers`) | required | Methods; if both are present they must agree. |
+| `schedule_file` | `test_dates.csv` | Rolling calendar inside `prepared_dir`. |
+| `working_scale` | derived | `"log_value"` or `"log_ratio"`. Derived from the triangle; a declared value must agree. |
+| `genuine_training`, `genuine_testing` | `true` | Case selection. |
+| `revroute_min_pool_rows` | `0` | A file without it predates the option. |
+| `initial_lag` | — | Optional parameter of the RED comparator. |
+| `method_params` | `{}` | Extra keyword parameters passed to the replay engine. |
+| `comparator_file`, `comparator_methods`, `comparator_columns`, `comparator_method_column`, `comparator_prediction_column`, `comparator_quantile_template` | — | Import predictions of an external method for comparison. |
+| `uncertainty_layer` | `true` | Set `false` to skip interval calibration and PIT for very large datasets. |
+| `revision_profile` | — | Legacy; must agree with the prepared weekday groups and lag terms if present. |
+
+Removed fields fail with an explanation: `value_transform` (renamed `working_scale`) and
+`include_genuine_events_only` (replaced by `genuine_training` and `genuine_testing`).
+
+A prepared triangle built outside AutoDelphiRF is not supported: `run --config` requires the
+`preparation.json` that `prepare` writes.
+
+## Resolved configuration
+
+`results/resolved_config.json` (`core/config.py: write_resolved_config`) is written before
+post-forecast assessment begins. It contains every dataset-configuration field with defaults
+applied and the derived `working_scale`, with paths relative to itself so a complete run
+directory can be moved. `autodelphirf assess --results <dir>` uses it as its restart point.

@@ -1,0 +1,57 @@
+{
+  "generated_on": "2026-11-28",
+  "command": "autodelphirf run --raw-config examples/my_archive.json",
+  "autodelphirf_version": "0.1.1.dev0",
+  "delphirf_version": "0.0.0.9001",
+  "delphirf_source": "cmu-delphi/DelphiRF@refactor-clean (commit e78b4e5)",
+  "delphirf_model_backend": "quantreg",
+  "delphirf_taus": [
+    0.01,
+    0.025,
+    0.1,
+    0.25,
+    0.5,
+    0.75,
+    0.9,
+    0.975,
+    0.99
+  ],
+  "effective_predictors": [
+    "W1_issue",
+    "log_value_7dav",
+    "log_value_7dav_lag1",
+    "log_value_7dav_lag7",
+    "log_delta_value_7dav_lag1",
+    "log_delta_value_7dav_lag7",
+    "inv_log_lag",
+    "Mon_ref",
+    "Weekends_ref",
+    "Mon_issue",
+    "Weekends_issue"
+  ],
+  "weekday_groups": {
+    "Mon": [
+      "Mon"
+    ],
+    "Weekends": [
+      "Sat",
+      "Sun"
+    ]
+  },
+  "r_version": "R version 4.4.2 (2024-10-31)",
+  "python_version": "3.10.9",
+  "working_scale": "log_ratio",
+  "methods": [
+    "baseline_null",
+    "delphirf"
+  ],
+  "origins": 3,
+  "forecast_cases_per_method": 16199,
+  "scored_genuine_cases_per_method": 14981,
+  "unresolved_cases_per_method": 1218,
+  "earliest_unresolved_target_date": "2022-02-28",
+  "fit_failure_count": 0,
+  "dropped_test_row_count": 0,
+  "delphirf_fitting_seconds": 43.117,
+  "wall_seconds": 202.03466664103325
+}

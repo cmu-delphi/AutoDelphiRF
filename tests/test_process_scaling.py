@@ -42,7 +42,6 @@ def test_a_feature_constant_across_tasks_is_left_out_of_the_process_distance():
     training["log_value_target_7dav"] = final.reindex(
         pd.MultiIndex.from_frame(training[["geo_value", "reference_date"]])).to_numpy()
     geometry = build_task_geometry(training, 10, distance_backend="prototypes")
-    # The interval between releases is one day for every task: constant, so
-    # dropped rather than entering the distance in raw days.
-    assert geometry.profiles.shape[1] < 5
+    # The process profile is the single MAD-of-increments column.
+    assert geometry.profiles.shape == (len(geometry.tasks), 1)
     assert np.isfinite(geometry.profiles).all()

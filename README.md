@@ -243,66 +243,65 @@ automatic detection. Run the complete analysis with:
 autodelphirf run --raw-config mydata-raw.json
 ```
 
-Three top-level fields control RevRoute training and forecasting:
+The prepared triangle has one row per location, reference date and report date
+on a daily grid. A row is a genuine event when your raw file has a record with a
+usable value for that reference date and report date, whether or not the value
+changed since the previous record; every other row carries the last record
+forward.
 
-- `"genuine_training": true` trains only on actual releases, the rows where a
-  value was reported at that lag.
+RevRoute first groups tasks, a location at one reporting lag, by how their past
+revisions behaved, using three summaries of each task over the training window:
+the typical revision curve from that lag to the target lag, the stage (the
+typical remaining revision at that lag), and the process profile, which is the
+median absolute deviation of the day-to-day revision increments (how erratic
+the revision steps are). The curve and the process profile come from each
+reference date's full daily path, carried-forward days included; the stage and
+the tasks' training rows come from genuine events. Tasks whose combined,
+locally scaled distance is small form similarity pools.
+
+RevRoute then grows the pools separately for each quantile level: a pool
+merges with a structural neighbour only while the merge lowers the expected
+pinball loss of that quantile's estimate, so tail quantiles usually share more
+data and central quantiles less. Each task's revision distribution is first
+shrunk toward its structural neighbours by a credibility weight estimated from
+the data. DelphiRF then fits each distinct pool for the quantiles that use it.
+The per-quantile pools are written to `revroute_pools_by_quantile.csv`;
+`revroute_pools.csv` holds the median's pools, which the pool summaries and
+assessments use.
+
+These top-level fields control RevRoute training and forecasting:
+
+- `"genuine_training": true` trains only on genuine events, the rows with a
+  record in your raw file at that lag.
 - `"genuine_testing"` chooses the rows that are forecast and scored. `true`
-  forecasts only actual releases; `false` also forecasts the rows the daily
-  grid carries forward from an earlier release.
-- `"revroute_pool_rule"` chooses how RevRoute's similarity pools are grown.
-  - `"quantile_adaptive"` (the default) builds a separate set of pools for each
-    quantile level. Pools merge only while the merge lowers the expected
-    pinball loss of that quantile's estimate, so there is no fixed minimum
-    size. Each task's revision distribution is first shrunk toward its
-    structural neighbours by a credibility weight estimated from the data,
-    pooled over the training window. DelphiRF then fits each distinct pool for
-    the quantiles that use it. The per-quantile pools are written to
-    `revroute_pools_by_quantile.csv`; `revroute_pools.csv` holds the median
-    pools, which the pool summaries and assessments use.
-  - `"min_rows"` merges every pool with fewer than `revroute_min_pool_rows`
-    training rows into its nearest structural neighbour, and fits one model per
-    pool for all quantiles.
-
-  Choosing between them:
-
-  | | `"quantile_adaptive"` (default) | `"min_rows"` |
-  |---|---|---|
-  | How much pools share | Learned from the data, separately for each quantile: tail quantiles usually share more, central quantiles less | One fixed minimum (`revroute_min_pool_rows`) for every pool and quantile |
-  | Accuracy | Lower WIS and better-calibrated intervals in our evaluations, mostly after the first release (see below) | The earlier reference behaviour |
-  | Runtime per origin | Roughly 1.3–1.6× longer with `revroute_pool_workers: 9`, and about 2.5× on one core | Shortest |
-  | Models and files | More models (one per distinct pool and quantile set) and an extra `revroute_pools_by_quantile.csv` | One model per pool |
-  | Reading the pools | Nine sets of pools; `revroute_pools.csv` shows only the median's | One set of pools |
-  | Tuning | None beyond the process counts | The minimum must be chosen |
-
-  On NHSN, NSSP COVID-19 and NSSP influenza, `"quantile_adaptive"` lowered
-  WIS relative to `"min_rows"` (200 rows) by 3–6% on actual releases and by
-  10–13% on all rows from the first release on, and its 80% and 95% intervals
-  were closer to nominal coverage. On weekly dengue, where every task already
-  has many rows, the two rules performed alike. Use `"min_rows"` when runtime or
-  a single, easily inspected set of pools matters more than accuracy, or to
-  reproduce results from earlier versions. `"quantile_adaptive"` has no minimum
-  pool size, so a quantile's pool can be small when merging would not lower
-  that quantile's expected loss.
-- `"revroute_min_pool_rows": 200` is the minimum used by `"min_rows"`. Set it to
-  `0` to keep the similarity-derived pools without a minimum size.
-  `"quantile_adaptive"` does not use it.
+  forecasts only genuine events; `false` also forecasts the rows the daily
+  grid carries forward from an earlier record.
+- `"revroute_pool_resolution"` (default `0`, exact) rounds each task's revision
+  targets to a step of this fraction of their 10th-90th percentile range before
+  the pools are grown, from `0` to `0.1`. Pooling time grows with the number
+  of distinct revision values, so a small value such as `0.001` speeds up
+  large datasets with many distinct values; at `0.001` the weighted interval
+  score changed by less than 0.1% in our checks.
 - `"revroute_pool_workers"` and `"revroute_fit_cores"` set how many processes
-  `"quantile_adaptive"` uses within one origin for the nine pooling runs and for
-  the DelphiRF fits. Both default to `1`. They change only the runtime, never
-  the results. The fits use DelphiRF's `revision_forecast_multi()` when the
-  installed DelphiRF provides it, and one `revision_forecast()` call per pool
-  otherwise, with identical predictions.
+  are used within one origin for the nine pooling runs and for the DelphiRF
+  fits. Both default to `1`. They change only the runtime, never the results.
+  The fits use DelphiRF's `revision_forecast_multi()` when the installed
+  DelphiRF provides it, and one `revision_forecast()` call per pool otherwise,
+  with identical predictions.
+- `"backtest_by_origin": true` fits one forecast origin at a time and writes
+  each origin's DelphiRF predictions as soon as they are ready, to
+  `_delphirf_predictions.csv.gz.by_origin/origin_NNN.csv.gz` in the results
+  folder; they are combined into the usual prediction files at the end, identical to a run with all origins at
+  once. Use it for long retrospective runs that you want to check while they
+  run. It changes only how the run is carried out.
 
-The genuine-event fields default to `true`, the pooling rule defaults to
-`"quantile_adaptive"`, and the minimum pool size defaults to `200`. Every prediction includes a `genuine_event` column
-(`true` for an actual release), so a run with `"genuine_testing": false` can
-later be evaluated on actual releases, on carried-forward rows, or on both.
-These choices are recorded in `preparation.json` and stay fixed for later
-`autodelphirf update` runs, except the two process counts. Preparations made by
-older versions without a recorded minimum retain their original behavior,
-equivalent to a value of `0`. Preparations made without a recorded pooling rule
-keep `"min_rows"`, the rule they were run with.
+The genuine-event fields default to `true`. Every prediction includes a
+`genuine_event` column (`true` for a genuine event), so a run with
+`"genuine_testing": false` can later be evaluated on genuine events, on
+carried-forward rows, or on both. These choices, and the pooling resolution,
+are recorded in `preparation.json` and stay fixed for later `autodelphirf
+update` runs; the process counts and `backtest_by_origin` can change between
+runs.
 
 Paths inside the raw configuration are resolved relative to the JSON file.
 Every analysis starts from a raw revision archive. `autodelphirf prepare` (or

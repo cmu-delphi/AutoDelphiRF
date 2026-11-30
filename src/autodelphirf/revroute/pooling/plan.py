@@ -203,7 +203,11 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             "unrepresented_task_policy": "nearest lag in same location; nearest lag globally for new location",
             "pool_rule": pool_rule,
             "min_pool_rows": int(min_pool_rows) if not quantile_rule else 0,
-            "small_pool_policy": "if <10 rows, expand to matching test lags; if still <10, use all fold rows with available target values",
+            "small_pool_policy": (
+                "if <10 rows, expand to the lags assigned to the fit; if still <10, use all fold rows "
+                "with available target values" if quantile_rule else
+                "if <10 rows, expand to matching test lags; if still <10, use all fold rows with "
+                "available target values"),
             "fallback_is_engineering_extension": True,
             **kappa_record})
         for tau, part in quantile_labels.items():

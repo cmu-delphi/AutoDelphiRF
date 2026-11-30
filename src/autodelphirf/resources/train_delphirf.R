@@ -781,9 +781,12 @@ for (fold in fold_ids) {
   } else NULL
 
   if ("RevRoute DelphiRF" %in% requested_methods && quantile_pools) {
-    # Per-quantile pools. Each distinct pool -- same learned members and same
-    # assigned tasks -- is fitted once with every quantile whose partition
-    # contains it, plus the median, which DelphiRF requires.
+    # Per-quantile pools. Each distinct learned pool (same learned members, hence
+    # the same training rows) is fitted once, with every quantile whose partition
+    # contains it plus the median, which DelphiRF requires. The tasks a pool serves
+    # (learned members plus test tasks missing from that quantile's partition) can
+    # differ between quantiles; the fit forecasts their union and each quantile keeps
+    # only its own tasks.
     pool_cutoff <- as.Date(schedule$test_date[[fold]])
     fp_all <- if ("cutoff" %in% names(pool_assignments)) {
       pool_assignments[as.Date(cutoff) == pool_cutoff]
@@ -822,16 +825,17 @@ for (fold in fold_ids) {
                        .(assigned_key = paste(geo_value, lag, sep = ":", collapse = ",")), by = pool]
       keys <- merge(ak, lk, by = "pool", all.x = TRUE)
       for (i in seq_len(nrow(keys))) {
-        key <- paste(keys$learned_key[i], keys$assigned_key[i], sep = "|")
+        key <- keys$learned_key[i]
+        pid <- keys$pool[i]
         if (is.null(specs[[key]])) {
-          pid <- keys$pool[i]
           specs[[key]] <- list(
             learned = learned_pools[pool == pid, .(geo_value, lag)],
-            assigned = fold_pools[pool == pid, .(geo_value, lag)],
-            label = paste0("revroute_", pid, "_t", pool_tau), taus = pool_tau)
-        } else {
-          specs[[key]]$taus <- c(specs[[key]]$taus, pool_tau)
+            label = paste0("revroute_", pid, "_t", pool_tau), taus = numeric(0),
+            served = list(), served_key = character(0))
         }
+        specs[[key]]$taus <- c(specs[[key]]$taus, pool_tau)
+        specs[[key]]$served[[length(specs[[key]]$served) + 1L]] <- fold_pools[pool == pid, .(geo_value, lag)]
+        specs[[key]]$served_key <- c(specs[[key]]$served_key, keys$assigned_key[i])
       }
     }
     # Weights once per origin: add_weights_related is row-wise, so weighting
@@ -858,7 +862,9 @@ for (fold in fold_ids) {
       members <- unique(sp$learned)
       setorderv(members, c("geo_value", "lag"))
       train_rows <- w_key[members, on = c("geo_value", "lag"), nomatch = NULL, which = TRUE]
-      assigned <- unique(sp$assigned[, .(geo_value, lag)])
+      # Every task this fit serves at any of its quantiles.
+      sp$assigned <- unique(rbindlist(sp$served)[, .(geo_value, lag)])
+      assigned <- copy(sp$assigned)
       setorderv(assigned, c("geo_value", "lag"))
       test_rows <- t_key[assigned, on = c("geo_value", "lag"), nomatch = NULL]$.row_t
       pool_test <- testing[test_rows]
@@ -869,7 +875,10 @@ for (fold in fold_ids) {
       # only of the latest origin of the run (the deployed one; an update runs
       # just that origin). Earlier origins skip these fits.
       if (train_only && !latest_origin) { n_skipped_train_only <- n_skipped_train_only + 1L; next }
-      fallback_lags <- if (train_only) unique(sp$assigned$lag) else unique(pool_test$lag)
+      # Fewer than 10 rows from the learned members: widen to every training row at the lags
+      # assigned to this fit (learned members and attached test tasks), whether or not each of
+      # those lags has a test row at this origin; then, if still sparse, to all rows.
+      fallback_lags <- unique(sp$assigned$lag)
       if (length(train_rows) < 10L) train_rows <- pos_in_key[which(w_orig$lag %in% fallback_lags)]
       if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_len(nrow(w_orig))]
       pool_train <- w_key[train_rows, ..mp_cols]
@@ -896,8 +905,13 @@ for (fold in fold_ids) {
                                  drop = FALSE]
       key <- paste(method, "origin", origin_key, "g", gsub("-", "_", group),
                    "p", make.names(sp$label), sep = "_")
+      # Quantiles that serve the same tasks share one output frame (with no missing
+      # tasks, all of the fit's quantiles do).
+      served_groups <- lapply(split(seq_along(sp$taus), factor(sp$served_key, levels = unique(sp$served_key))),
+                              function(j) list(taus = sp$taus[j], tasks = sp$served[[j[1L]]]))
       jobs[[length(jobs) + 1L]] <- list(
-        taus = sp$taus, fit_taus = fit_taus, train_only = train_only, n_test = nrow(test),
+        taus = sp$taus, served_groups = served_groups, fit_taus = fit_taus, train_only = train_only,
+        n_test = nrow(test),
         pool_id = sp$label, test_meta = test_meta, aligned_test = aligned_test,
         basic_aligned_test = basic_aligned_test)
       fit_specs[[length(fit_specs) + 1L]] <- list(
@@ -930,7 +944,17 @@ for (fold in fold_ids) {
         jb$test_meta, method, fold),
         error = function(e) record_failure(method, fold, group, jb$pool_id, jb$n_test,
                                            conditionMessage(e), FALSE))
-      if (!is.null(z)) out[[length(out) + 1L]] <- keep_tau(z, jb$taus)
+      if (is.null(z)) next
+      if (length(jb$served_groups) == 1L) {
+        out[[length(out) + 1L]] <- keep_tau(z, jb$taus)
+      } else {
+        z <- as.data.table(z)
+        for (grp in jb$served_groups) {
+          tasks <- unique(grp$tasks[, .(geo_value = as.character(geo_value), lag = as.integer(lag))])
+          zg <- z[tasks, on = .(geo_value, lag), nomatch = NULL]
+          if (nrow(zg)) out[[length(out) + 1L]] <- keep_tau(zg, grp$taus)
+        }
+      }
     }
     if (n_skipped_train_only) {
       message("  fold ", fold, ": skipped ", n_skipped_train_only,

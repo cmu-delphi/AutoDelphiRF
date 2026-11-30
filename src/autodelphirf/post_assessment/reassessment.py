@@ -4,10 +4,13 @@ On every release ``r``, each forecast of a target issued at ``s`` with age
 ``a = r - s`` in ``1..horizon`` days is re-assessed against the forecast of the
 same target issued on ``r``:
 
-* flag  ``F_{s,r} = 1`` if the newest median lies outside the earlier forecast's
-  central 80% interval (``median_r < lower_s`` or ``median_r > upper_s``);
-* score ``J_{s,r} = |median_r - median_s| / (upper_s - lower_s)``, undefined
-  (NaN) when the earlier interval has zero width.
+* flag  ``W_{s,r} = 1`` if the newest median lies outside the earlier forecast's
+  central 80% interval (``median_r < lower_s`` or ``median_r > upper_s``), on the
+  reporting scale (``flag_lower``/``flag_median``/``flag_upper``);
+* score ``J_{s,r} = |median_r - median_s| / (upper_s - lower_s)`` on the working
+  scale (``lower``/``median``/``upper``), undefined (NaN) when the earlier interval
+  has zero width. J ranks decisions for PR-AUC; on the working scale an upward and
+  a downward update of the same relative size score the same.
 
 Each ``(s, r)`` pair is one decision, graded by the earlier forecast's interval
 miss (the target value outside its 80% interval). The forecast issued on ``r``
@@ -21,9 +24,10 @@ Typical use::
     decisions = reassess(forecasts)                 # one row per (s, r) decision
     by_age = evaluate_by_age(decisions)             # metrics by days since issue
 
-Interval decisions are invariant to any strictly increasing transform, so the
-columns may be on the working (e.g. log) scale; ``J`` is scale dependent and
-should be computed on the scale used for model fitting.
+Interval decisions are invariant to a strictly increasing transform in exact
+arithmetic, but ties (a median equal to an interval bound) are exact only on the
+reporting scale, so flags use the reporting-scale quantiles. ``J`` is scale
+dependent and is computed on the working scale used for model fitting.
 """
 from __future__ import annotations
 
@@ -47,6 +51,9 @@ def reassess(
     upper: str = "q0.9_working",
     miss: str = "miss",
     target_col: str | None = "target_date",
+    flag_lower: str | None = None,
+    flag_median: str | None = None,
+    flag_upper: str | None = None,
 ) -> pd.DataFrame:
     """Return one row per re-assessment decision.
 
@@ -62,6 +69,9 @@ def reassess(
     target_col
         Date at which the target value becomes available; if given, the output
         includes ``lead_days = target_date - release_date``.
+    flag_lower, flag_median, flag_upper
+        Quantile columns for the flag; each defaults to the corresponding score
+        column (``lower``/``median``/``upper``).
 
     Returns
     -------
@@ -70,27 +80,34 @@ def reassess(
     when ``target_col`` is given, ``lead_days``.
     """
     keys = list(keys)
-    cols = keys + [issue_col, lower, median, upper, miss] + ([target_col] if target_col else [])
+    flag_lower = flag_lower or lower
+    flag_median = flag_median or median
+    flag_upper = flag_upper or upper
+    cols = list(dict.fromkeys(keys + [issue_col, lower, median, upper, flag_lower, flag_median, flag_upper,
+                                      miss] + ([target_col] if target_col else [])))
     f = forecasts[cols].copy()
     f[issue_col] = pd.to_datetime(f[issue_col])
     if f.duplicated(keys + [issue_col]).any():
         raise ValueError("forecasts must have at most one row per target and issue date")
     f = f.sort_values(keys + [issue_col]).reset_index(drop=True)
     lo, med, hi = (f[c].to_numpy(float) for c in (lower, median, upper))
+    flo, fhi = (f[c].to_numpy(float) for c in (flag_lower, flag_upper))
     width = hi - lo
-    ok_old = np.isfinite(lo) & np.isfinite(med) & np.isfinite(hi)
+    ok_old = (np.isfinite(lo) & np.isfinite(med) & np.isfinite(hi) &
+              np.isfinite(flo) & np.isfinite(fhi))
     g = f.groupby(keys, sort=False)
     parts = []
     k = 0
     while True:
         k += 1
-        nxt = g[[issue_col, median]].shift(-k)
+        nxt = g[list(dict.fromkeys([issue_col, median, flag_median]))].shift(-k)
         age = (nxt[issue_col] - f[issue_col]).dt.days.to_numpy(float)
         in_window = np.isfinite(age) & (age <= horizon)
         if not in_window.any():
             break
         new = nxt[median].to_numpy(float)
-        ok = in_window & (age >= 1) & ok_old & np.isfinite(new)
+        new_flag = nxt[flag_median].to_numpy(float)
+        ok = in_window & (age >= 1) & ok_old & np.isfinite(new) & np.isfinite(new_flag)
         i = np.flatnonzero(ok)
         if not len(i):
             continue
@@ -99,7 +116,7 @@ def reassess(
             "issue_date": f[issue_col].to_numpy()[i],
             "age": age[i].astype(np.int16),
             "miss": f[miss].to_numpy(float)[i].astype(np.float32),
-            "flag": ((new[i] < lo[i]) | (new[i] > hi[i])).astype(np.int8),
+            "flag": ((new_flag[i] < flo[i]) | (new_flag[i] > fhi[i])).astype(np.int8),
             "jump": np.where(width[i] > 0, np.abs(new[i] - med[i]) / np.where(width[i] > 0, width[i], 1.0),
                              np.nan).astype(np.float32),
         })
@@ -206,7 +223,7 @@ def run_reassessment(forecasts: pd.DataFrame, *, method: str = "delphirf",
     target is not yet known. Truth is used only for the retrospective ``miss``.
     """
     required = {"method", "geo_value", "reference_date", "report_date", "target_date",
-                "genuine_event", "model_available", "truth", "q0.1", "q0.9",
+                "genuine_event", "model_available", "truth", "q0.1", "q0.5", "q0.9",
                 "q0.1_working", "q0.5_working", "q0.9_working"}
     missing = required - set(forecasts)
     if missing:
@@ -225,14 +242,16 @@ def run_reassessment(forecasts: pd.DataFrame, *, method: str = "delphirf",
             earliest = min(dates) - pd.Timedelta(days=horizon)
             f = f[pd.to_datetime(f.report_date).ge(earliest) &
                   pd.to_datetime(f.report_date).le(max(dates))]
-    quantiles = [f"q{tau:g}_working" for tau in
-                 (.01, .025, .1, .25, .5, .75, .9, .975, .99)]
-    if all(column in f for column in quantiles):
-        values = f[quantiles].to_numpy(float)
-        ordered = np.where(np.isfinite(values).all(axis=1, keepdims=True),
-                           np.sort(values, axis=1), np.nan)
-        f[["q0.1_working", "q0.5_working", "q0.9_working"]] = ordered[:, [2, 4, 6]]
-    f = f.dropna(subset=["q0.1_working", "q0.5_working", "q0.9_working"])
+    # Non-crossing quantiles within each forecast, separately on each scale.
+    levels = (.01, .025, .1, .25, .5, .75, .9, .975, .99)
+    for suffix in ("_working", ""):
+        quantiles = [f"q{tau:g}{suffix}" for tau in levels]
+        if all(column in f for column in quantiles):
+            values = f[quantiles].to_numpy(float)
+            ordered = np.where(np.isfinite(values).all(axis=1, keepdims=True),
+                               np.sort(values, axis=1), np.nan)
+            f[[f"q0.1{suffix}", f"q0.5{suffix}", f"q0.9{suffix}"]] = ordered[:, [2, 4, 6]]
+    f = f.dropna(subset=["q0.1_working", "q0.5_working", "q0.9_working", "q0.1", "q0.5", "q0.9"])
     truth = pd.to_numeric(f.truth, errors="coerce").to_numpy(float)
     lower = pd.to_numeric(f["q0.1"], errors="coerce").to_numpy(float)
     upper = pd.to_numeric(f["q0.9"], errors="coerce").to_numpy(float)
@@ -240,7 +259,7 @@ def run_reassessment(forecasts: pd.DataFrame, *, method: str = "delphirf",
     f["miss"] = np.where(np.isfinite(truth) & np.isfinite(lower) & np.isfinite(upper),
                          ((truth < lower - tolerance) | (truth > upper + tolerance)).astype(float),
                          np.nan)
-    decisions = reassess(f, horizon=horizon)
+    decisions = reassess(f, horizon=horizon, flag_lower="q0.1", flag_median="q0.5", flag_upper="q0.9")
     if release_dates is not None:
         decisions = decisions[pd.to_datetime(decisions.release_date).isin(dates)].copy()
     decisions.insert(0, "method", method)

@@ -76,3 +76,17 @@ def test_evaluate_by_age_counts_and_rates():
     assert e.loc[1, "precision"] == 1.0 and e.loc[1, "false_omission"] == pytest.approx(.5)
     assert e.loc[1, "sensitivity"] == pytest.approx(.5) and e.loc[1, "specificity"] == 1.0
     assert e.loc[1, "lead"] == 58 - 1
+
+
+def test_flag_uses_reporting_scale_and_score_working_scale():
+    f = _forecasts()
+    # reporting scale y = exp(z) - 1, except the day-1 median sits exactly on the day-0 upper bound
+    for tau in ("0.1", "0.5", "0.9"):
+        f[f"q{tau}"] = np.exp(f[f"q{tau}_working"]) - 1
+    f.loc[1, "q0.5"] = f.loc[0, "q0.9"]                  # an exact reporting-scale tie: not flagged
+    f.loc[1, "q0.5_working"] = 1.0 + 1e-12               # the working value just over the bound
+    d = reassess(f, horizon=1, flag_lower="q0.1", flag_median="q0.5", flag_upper="q0.9")
+    first = d[d.issue_date == pd.Timestamp("2022-01-01")].iloc[0]
+    assert first.flag == 0
+    assert np.isclose(first.jump, (1.0 + 1e-12) / 2)     # J from the working-scale columns
+    assert reassess(f, horizon=1)[lambda x: x.issue_date == pd.Timestamp("2022-01-01")].flag.iloc[0] == 1

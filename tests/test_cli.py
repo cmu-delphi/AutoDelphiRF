@@ -338,7 +338,9 @@ def test_raw_config_sets_genuine_testing_for_the_run(tmp_path, archive_csv, monk
                                           "genuine_testing": genuine_testing,
                                           "revroute_min_pool_rows": 200,
                                           # New preparations default to the adaptive rule.
-                                          "revroute_pool_rule": "quantile_adaptive"}
+                                          "revroute_pool_rule": "quantile_adaptive",
+                                          # and to exact pooling.
+                                          "revroute_pool_resolution": 0.0}
 
 
 def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv, capsys):
@@ -630,3 +632,22 @@ def test_update_refuses_a_different_pool_rule(tmp_path):
     with pytest.raises(ValueError, match="revroute_pool_rule is frozen at min_rows"):
         cli._apply_frozen_update_settings(argparse.Namespace(
             out=str(tmp_path), name="sel", revroute_pool_rule="quantile_adaptive"))
+
+
+@pytest.mark.parametrize("case_selection, frozen", [
+    ({"revroute_pool_resolution": 0.001}, 0.001),
+    # A first run prepared before the option existed pooled exactly.
+    ({}, 0.0)])
+def test_update_inherits_the_first_runs_pool_resolution(tmp_path, case_selection, frozen):
+    import argparse
+    _frozen_run(tmp_path, case_selection)
+    arguments = cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
+    assert arguments.revroute_pool_resolution == frozen
+
+
+def test_update_refuses_a_different_pool_resolution(tmp_path):
+    import argparse
+    _frozen_run(tmp_path, {})
+    with pytest.raises(ValueError, match="revroute_pool_resolution is frozen at 0"):
+        cli._apply_frozen_update_settings(argparse.Namespace(
+            out=str(tmp_path), name="sel", revroute_pool_resolution=0.001))

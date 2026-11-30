@@ -77,7 +77,8 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     allowed = {"name", "archive", "work_dir", "columns", "value_type",
                "preprocessing", "retraining", "model_methods",
                "genuine_training", "genuine_testing", "revroute_min_pool_rows",
-               "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores"}
+               "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores",
+               "revroute_pool_resolution", "backtest_by_origin"}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -167,6 +168,16 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
             raise ValueError("raw dataset config revroute_pool_rule must be one of "
                              f"{list(REVROUTE_POOL_RULES)}")
         arguments.revroute_pool_rule = raw["revroute_pool_rule"]
+    if "revroute_pool_resolution" in raw:
+        from ..core.defaults import check_pool_resolution
+        try:
+            arguments.revroute_pool_resolution = check_pool_resolution(raw["revroute_pool_resolution"])
+        except ValueError as error:
+            raise ValueError(f"raw dataset config {error}") from None
+    if "backtest_by_origin" in raw:
+        if not isinstance(raw["backtest_by_origin"], bool):
+            raise ValueError("raw dataset config backtest_by_origin must be true or false")
+        arguments.backtest_by_origin = raw["backtest_by_origin"]
     # Compute settings: processes only, never results, so they are not frozen.
     for name in ("revroute_pool_workers", "revroute_fit_cores"):
         if name in raw:
@@ -306,7 +317,9 @@ def _spec_from_arguments(arguments: argparse.Namespace):
                                        DEFAULT_REVROUTE_MIN_POOL_ROWS),
         revroute_pool_rule=getattr(arguments, "revroute_pool_rule", DEFAULT_REVROUTE_POOL_RULE),
         revroute_pool_workers=getattr(arguments, "revroute_pool_workers", 1),
-        revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1))
+        revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
+        revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
+        backtest_by_origin=getattr(arguments, "backtest_by_origin", False))
 
 
 def _report_diagnosis(diagnosis: dict) -> None:
@@ -462,6 +475,13 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
         raise ValueError(f"revroute_pool_rule is frozen at {frozen_rule} by the first run; "
                          f"the update config says {given_rule}")
     arguments.revroute_pool_rule = frozen_rule
+    # The rounding step changes pools too; a preparation without it pooled exactly.
+    frozen_resolution = float(selection.get("revroute_pool_resolution", 0.0))
+    given_resolution = float(getattr(arguments, "revroute_pool_resolution", frozen_resolution))
+    if given_resolution != frozen_resolution:
+        raise ValueError(f"revroute_pool_resolution is frozen at {frozen_resolution:g} by the first "
+                         f"run; the update config says {given_resolution:g}")
+    arguments.revroute_pool_resolution = frozen_resolution
     return arguments
 
 

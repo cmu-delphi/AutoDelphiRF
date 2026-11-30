@@ -24,12 +24,42 @@ def _preparation_metadata(prepared_dir: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def warn_incomplete(provenance: dict, output: Path) -> None:
+    """Warn about failed fits and unforecast test rows recorded in a DelphiRF provenance."""
+    failure_count = int(provenance.get("fit_failure_count", 0))
+    if failure_count:
+        failure_file = provenance.get("fit_failures_file", str(output) + ".fit_failures.csv")
+        warnings.warn(
+            f"DelphiRF completed with {failure_count} failed fit(s); "
+            f"predictions are incomplete. Details: {failure_file}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    dropped_count = int(provenance.get("dropped_test_row_count", 0))
+    if dropped_count:
+        dropped_file = provenance.get("dropped_test_rows_file",
+                                      str(output) + ".dropped_test_rows.csv")
+        warnings.warn(
+            f"DelphiRF left {dropped_count} test row(s) unforecast because a predictor is "
+            f"missing; they are reported as unavailable. Details: {dropped_file}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
 def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                     method_labels: dict[str, str], output: Path,
                     pools: Path | None = None, *, model_dir: Path | None = None,
                     model_mode: str = "train", issued_forecasts: Path | None = None,
-                    unresolved_only: bool = False) -> tuple[Path, float, dict]:
-    """Fit already-resolved method strategies with the installed DelphiRF package."""
+                    unresolved_only: bool = False, latest_fold: int | None = None,
+                    origin_dir: Path | None = None) -> tuple[Path, float, dict]:
+    """Fit already-resolved method strategies with the installed DelphiRF package.
+
+    Each origin's predictions are also written, as soon as its fits finish, to
+    ``origin_dir`` (default ``OUTPUT.by_origin``) as ``origin_NNN.csv.gz``. ``latest_fold``
+    names the origin whose train-only pool fits are kept (default: the last origin of this
+    call); a backtest run one origin at a time passes the schedule's last origin.
+    """
     if not method_labels:
         raise ValueError("at least one DelphiRF method is required")
     metadata = _preparation_metadata(config.prepared_dir)
@@ -86,6 +116,10 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
         if len(folds) != 1:
             raise ValueError("a selected update schedule must contain exactly one origin")
         command += ["--fold", str(int(folds[0]))]
+    if latest_fold is not None:
+        command += ["--latest-fold", str(int(latest_fold))]
+    if origin_dir is not None:
+        command += ["--origin-dir", str(origin_dir)]
     log_dir = Path(output).parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -103,26 +137,8 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     provenance["model_save_dir"] = str(model_dir)
     provenance["model_mode"] = model_mode
     provenance["training_log_file"] = str(log_path)
-    failure_count = int(provenance.get("fit_failure_count", 0))
-    if failure_count:
-        failure_file = provenance.get("fit_failures_file", str(output) + ".fit_failures.csv")
-        warnings.warn(
-            f"DelphiRF completed with {failure_count} failed fit(s); "
-            f"predictions are incomplete. Details: {failure_file}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    dropped_count = int(provenance.get("dropped_test_row_count", 0))
-    if dropped_count:
-        dropped_file = provenance.get("dropped_test_rows_file",
-                                      str(output) + ".dropped_test_rows.csv")
-        warnings.warn(
-            f"DelphiRF left {dropped_count} test row(s) unforecast because a predictor is "
-            f"missing; they are reported as unavailable. Details: {dropped_file}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    warn_incomplete(provenance, output)
     return Path(output), seconds, provenance
 
 
-__all__ = ["train_delphirf"]
+__all__ = ["train_delphirf", "warn_incomplete"]

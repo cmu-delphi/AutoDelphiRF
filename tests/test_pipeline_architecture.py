@@ -52,8 +52,8 @@ def test_primary_dispatch_builds_revroute_pools_without_comparator_adapter(tmp_p
     captured = {}
     rules = {}
 
-    def fake_pools(prepared, schedule, output, min_pool_rows, pool_rule, pool_workers):
-        rules.update(pool_rule=pool_rule, pool_workers=pool_workers)
+    def fake_pools(prepared, schedule, output, min_pool_rows, pool_rule, pool_workers, pool_resolution):
+        rules.update(pool_rule=pool_rule, pool_workers=pool_workers, pool_resolution=pool_resolution)
         return pools
 
     monkeypatch.setattr(dispatcher, "prepare_revroute_delphirf", fake_pools)
@@ -69,7 +69,7 @@ def test_primary_dispatch_builds_revroute_pools_without_comparator_adapter(tmp_p
     assert captured == {"labels": {"delphirf": "RevRoute DelphiRF"}, "pools": pools}
     assert provenance["primary_method_id"] == "revroute_delphirf"
     # A config without the pooling options keeps the minimum pool size.
-    assert rules == {"pool_rule": "min_rows", "pool_workers": 1}
+    assert rules == {"pool_rule": "min_rows", "pool_workers": 1, "pool_resolution": 0.0}
 
 
 def test_revroute_backend_does_not_enter_delphirf_lag_band_loop():

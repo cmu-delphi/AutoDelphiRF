@@ -21,6 +21,7 @@ suppressPackageStartupMessages({
 script_argument <- commandArgs(trailingOnly = FALSE)
 script_path <- sub("^--file=", "", script_argument[grepl("^--file=", script_argument)][1])
 source(file.path(dirname(normalizePath(script_path)), "similarity_pooling.R"), local = TRUE)
+source(file.path(dirname(normalizePath(script_path)), "prediction_quantiles.R"), local = TRUE)
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 4L) {
@@ -125,6 +126,11 @@ if (!any(abs(experiment_taus - 0.5) < 1e-10)) {
   stop("--taus must include 0.5 (comparators are reported at the median).")
 }
 only_fold <- suppressWarnings(as.integer(get_flag("fold", NA_character_)))
+# The origin whose train-only pool fits are kept (later updates reuse them). Default: the last
+# origin run here. A backtest run one origin at a time passes the schedule's last origin.
+latest_fold <- suppressWarnings(as.integer(get_flag("latest-fold", NA_character_)))
+# Folder for the per-origin prediction files (default OUTPUT.by_origin).
+origin_dir_flag <- get_flag("origin-dir", NA_character_)
 # A location is a label, never a number: "01" and "1" are different locations.
 read_with_text_geo <- function(path, column = "geo_value") {
   # fread needs R.utils for gzipped files; base R reads them without it.
@@ -669,12 +675,52 @@ close_fold <- function() {
     fold = if ("fold_id" %in% names(schedule)) schedule$fold_id[[open_fold$fold]] else open_fold$fold,
     cutoff = as.Date(schedule$test_date[[open_fold$fold]]),
     seconds = proc.time()[["elapsed"]] - open_fold$started)
+  write_origin_predictions(open_fold$fold, open_fold$first)  # after the timing: not fitting time
   open_fold <<- NULL
+}
+
+# Rows of one or more origins as written: with per-quantile pools, one row per case whose
+# quantiles come from each quantile's pool, sorted per case. Rows are grouped within an origin
+# (the keys include fold), so the origins' files together hold the same rows as the full file.
+assemble_predictions <- function(parts) {
+  result <- rbindlist(parts, fill = TRUE)
+  if (quantile_pools) {
+    # One row per case: each quantile comes from that quantile's pool. Then
+    # sort the quantiles per case (DelphiRF's within-fit sorting is off).
+    keys <- c("method", "fold", "cutoff", "geo_value", "reference_date", "report_date", "lag",
+              "target_date")
+    first_value <- function(x) { x <- x[!is.na(x)]; if (length(x)) x[[1L]] else NA_real_ }
+    result <- result[, lapply(.SD, first_value), by = keys]
+    qn <- paste0("q", vapply(all_taus, format, "", trim = TRUE, scientific = FALSE))
+    for (cols in list(qn, paste0(qn, "_working"))) {
+      cols <- intersect(cols, names(result))
+      if (!length(cols)) next
+      m <- sort_case_quantiles(result[, ..cols])
+      result[, (cols) := as.data.table(m)]
+    }
+    result[, prediction := q0.5]
+    if ("q0.5_working" %in% names(result)) result[, prediction_working := q0.5_working]
+  }
+  result
+}
+
+# Each origin's predictions are written as soon as its fits finish, to
+# OUTPUT.by_origin/origin_NNN.csv.gz, so a long backtest can be checked (and its finished
+# origins kept) while it runs. The combined OUTPUT is written at the end as before.
+origin_dir <- if (is.na(origin_dir_flag)) paste0(output_path, ".by_origin") else origin_dir_flag
+write_origin_predictions <- function(fold, first) {
+  if (length(out) < first) return(invisible())
+  label <- if ("fold_id" %in% names(schedule)) schedule$fold_id[[fold]] else fold
+  dir.create(origin_dir, showWarnings = FALSE, recursive = TRUE)
+  part <- file.path(origin_dir, sprintf("origin_%03d.csv.gz", as.integer(label)))
+  fwrite(assemble_predictions(out[first:length(out)]), paste0(part, ".tmp"), compress = "gzip")
+  file.rename(paste0(part, ".tmp"), part)
+  invisible()
 }
 
 for (fold in fold_ids) {
   close_fold()
-  open_fold <- list(fold = fold, started = proc.time()[["elapsed"]])
+  open_fold <- list(fold = fold, started = proc.time()[["elapsed"]], first = length(out) + 1L)
   cutoff <- schedule$test_date[[fold]]
   next_cutoff <- if ("testing_days" %in% names(schedule) &&
                      is.finite(schedule$testing_days[[fold]])) {
@@ -804,6 +850,9 @@ for (fold in fold_ids) {
     origin_key <- format(as.Date(schedule$test_date[[fold]]), "%Y%m%d")
     method <- "RevRoute DelphiRF"; group <- "pool"
     jobs <- list(); fit_specs <- list()
+    latest_origin <- identical(as.integer(fold),
+                               as.integer(if (is.na(latest_fold)) max(fold_ids) else latest_fold))
+    n_skipped_train_only <- 0L
     for (sp in specs) {
       fit_taus <- sort(unique(c(sp$taus, 0.5)))
       members <- unique(sp$learned)
@@ -814,9 +863,12 @@ for (fold in fold_ids) {
       test_rows <- t_key[assigned, on = c("geo_value", "lag"), nomatch = NULL]$.row_t
       pool_test <- testing[test_rows]
       setcolorder(pool_test, c("geo_value", "lag"))
-      # A pool with no test rows still saves its model, so a later release at
-      # this origin can be forecast without refitting (see below).
       train_only <- !nrow(pool_test)
+      # A pool with no test rows forecasts nothing here. Its model is needed only
+      # if a later release can still be forecast from this origin, which is true
+      # only of the latest origin of the run (the deployed one; an update runs
+      # just that origin). Earlier origins skip these fits.
+      if (train_only && !latest_origin) { n_skipped_train_only <- n_skipped_train_only + 1L; next }
       fallback_lags <- if (train_only) unique(sp$assigned$lag) else unique(pool_test$lag)
       if (length(train_rows) < 10L) train_rows <- pos_in_key[which(w_orig$lag %in% fallback_lags)]
       if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_len(nrow(w_orig))]
@@ -879,6 +931,10 @@ for (fold in fold_ids) {
         error = function(e) record_failure(method, fold, group, jb$pool_id, jb$n_test,
                                            conditionMessage(e), FALSE))
       if (!is.null(z)) out[[length(out) + 1L]] <- keep_tau(z, jb$taus)
+    }
+    if (n_skipped_train_only) {
+      message("  fold ", fold, ": skipped ", n_skipped_train_only,
+              " pool fit(s) without test rows (only the latest origin keeps them)")
     }
     experiment_taus <- all_taus
   } else if ("RevRoute DelphiRF" %in% requested_methods) {
@@ -996,31 +1052,18 @@ if (!length(out)) {
     result[[paste0("q", format(tau, trim = TRUE, scientific = FALSE))]] <- numeric()
   }
 } else {
-  result <- rbindlist(out, fill = TRUE)
-  if (quantile_pools) {
-    # One row per case: each quantile comes from that quantile's pool. Then
-    # sort the quantiles per case (DelphiRF's within-fit sorting is off).
-    keys <- c("method", "fold", "cutoff", "geo_value", "reference_date", "report_date", "lag",
-              "target_date")
-    first_value <- function(x) { x <- x[!is.na(x)]; if (length(x)) x[[1L]] else NA_real_ }
-    result <- result[, lapply(.SD, first_value), by = keys]
-    qn <- paste0("q", vapply(all_taus, format, "", trim = TRUE, scientific = FALSE))
-    for (cols in list(qn, paste0(qn, "_working"))) {
-      cols <- intersect(cols, names(result))
-      if (!length(cols)) next
-      m <- as.matrix(result[, ..cols]); ok <- stats::complete.cases(m)
-      if (any(ok)) m[ok, ] <- t(apply(m[ok, , drop = FALSE], 1L, sort))
-      result[, (cols) := as.data.table(m)]
-    }
-    result[, prediction := q0.5]
-    if ("q0.5_working" %in% names(result)) result[, prediction_working := q0.5_working]
-  }
+  result <- assemble_predictions(out)
 }
+# Written to a temporary file and renamed, so a reader never sees a partial file. In one-origin-at-
+# a-time mode the main output is the same path as the origin file write_origin_predictions has already
+# written; a non-atomic rewrite here let a concurrent reader score a truncated file.
+output_tmp <- paste0(output_path, ".tmp")
 if (grepl("\\.gz$", output_path)) {
-  fwrite(result, output_path, compress = "gzip")
+  fwrite(result, output_tmp, compress = "gzip")
 } else {
-  fwrite(result, output_path)
+  fwrite(result, output_tmp)
 }
+if (!file.rename(output_tmp, output_path)) stop("could not move ", output_tmp, " to ", output_path)
 message("Wrote ", nrow(result), " comparator rows to ", output_path)
 failure_table <- if (length(fit_failures)) rbindlist(fit_failures, fill = TRUE) else
   data.table(method = character(), fold = integer(), group = character(),

@@ -54,6 +54,35 @@ def revision_targets(training: pd.DataFrame, target_lag: int, prototypes, *, tar
     return [y[rows] for rows in prototypes.rows]
 
 
+def round_targets(ys, resolution: float = 0.0):
+    """Round every task's revision targets to a common step, for pool selection only.
+
+    The step is ``delta = resolution * (P90 - P10)`` of all targets of the origin, or
+    ``resolution * (max - min)`` when the 10th and 90th percentiles coincide. Each target moves to
+    ``delta * round(y / delta)``. ``resolution = 0`` (the default) returns ``ys`` unchanged, so
+    pooling stays exact.
+
+    The cost of the exact pinball risk and of the credibility integrals grows with the number of
+    distinct targets, which for continuous (e.g. smoothed ratio) signals is close to the number of
+    rows. Rounding bounds that number by about ``range / delta``. Every target moves by at most
+    ``delta / 2``, and the pinball loss is 1-Lipschitz in its argument, so every pool's expected
+    risk moves by at most ``delta / 2``. Only merges whose risk change is that close to zero can
+    change. DelphiRF still trains on the unrounded data.
+
+    Returns ``(ys, delta)``; ``delta`` is 0 when nothing was rounded.
+    """
+    resolution = float(resolution)
+    if resolution == 0 or not any(len(y) for y in ys):
+        return ys, 0.0
+    allrows = np.concatenate([y for y in ys if len(y)])
+    p10, p90 = np.quantile(allrows, [0.1, 0.9])
+    spread = p90 - p10 if p90 > p10 else allrows.max() - allrows.min()
+    delta = float(resolution * spread)
+    if not delta > 0:
+        return ys, 0.0
+    return [np.round(y / delta) * delta for y in ys], delta
+
+
 # ------------------------------------------------------------------------------- credibility kappa
 def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
     """Within-task and between-task CDF variability of one origin.
@@ -64,7 +93,13 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
     neighbours' rows, minus its sampling noise (not truncated per threshold). Integrals are exact for the
     step CDFs over the origin's grid of distinct revision values. The grid is processed in column blocks,
     so memory is bounded by tasks x block; the result does not depend on the block size.
-    Returns ``(kappa, info)`` with ``kappa = W / max(0, H_raw)`` for this origin alone.
+
+    Estimability (missing is not zero): ``W`` needs within-task degrees of freedom,
+    ``sum_{n_u >= 2} (n_u - 1) > 0``; ``H_raw`` needs ``W`` and at least one task with rows and
+    neighbour rows (``sum_u w_u > 0``). A component that cannot be estimated is NaN, which
+    :func:`pooled_kappa` treats as "no information from this origin".
+    Returns ``(kappa, info)`` with ``kappa = W / max(0, H_raw)`` for this origin alone (``inf``,
+    full borrowing, when it is not estimable or ``H_raw <= 0``).
     """
     from scipy import sparse
     n = np.array([len(y) for y in ys], float)
@@ -96,11 +131,15 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
     two = n >= 2; ok = (n >= 1) & (N >= 1)
     n_two = n[two][:, None]; den_two = (n[two] - 1).sum()
     v = 1 / n[ok] + 1 / N[ok]; w = 1 / v; wsum = w.sum()
+    w_estimable = bool(den_two > 0)
+    h_estimable = w_estimable and bool(wsum > 0)
     sigma2 = np.empty(G); H2raw = np.empty(G)
+    counted = np.zeros(U, np.int64); done = 0  # rows before the current block, per task (exact integers)
     for c0, c1 in bounds:
         g = grid[c0:c1]
         lo = np.searchsorted(pos, c0, side="left"); hi = np.searchsorted(pos, c0 + len(g), side="left")
-        base = np.bincount(task_of[:lo], minlength=U).astype(float)
+        counted += np.bincount(task_of[done:lo], minlength=U); done = lo
+        base = counted.astype(float)
         hist = np.zeros((U, len(g)))
         np.add.at(hist, (task_of[lo:hi], pos[lo:hi] - c0), 1.0)
         C = base[:, None] + np.cumsum(hist, axis=1)
@@ -108,37 +147,65 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
         with np.errstate(invalid="ignore", divide="ignore"):
             F = C / n[:, None]
             Fref = Cref / N[:, None]
-        if two.any():
-            sigma2[c0:c0 + len(g)] = (n_two * F[two] * (1 - F[two])).sum(axis=0) / den_two
-        else:
-            sigma2[c0:c0 + len(g)] = np.nan
-        d2 = (F[ok] - Fref[ok]) ** 2
-        H2raw[c0:c0 + len(g)] = (w[:, None] * (d2 - sigma2[c0:c0 + len(g)][None, :] * v[:, None])
-                                 ).sum(axis=0) / wsum
-    W = float((sigma2[:-1] * dy).sum()); H_raw = float((H2raw[:-1] * dy).sum())
-    H = max(0.0, H_raw)
-    kappa = W / H if H > 0 and np.isfinite(W) else np.inf
+        if not w_estimable:
+            break  # nothing below is estimable; both components are reported as NaN
+        sigma2[c0:c0 + len(g)] = (n_two * F[two] * (1 - F[two])).sum(axis=0) / den_two
+        if h_estimable:
+            d2 = (F[ok] - Fref[ok]) ** 2
+            H2raw[c0:c0 + len(g)] = (w[:, None] * (d2 - sigma2[c0:c0 + len(g)][None, :] * v[:, None])
+                                     ).sum(axis=0) / wsum
+    W = float((sigma2[:-1] * dy).sum()) if w_estimable else np.nan
+    H_raw = float((H2raw[:-1] * dy).sum()) if h_estimable else np.nan
+    H = max(0.0, H_raw) if h_estimable else np.nan
+    kappa = W / H if h_estimable and H > 0 else np.inf
     return kappa, {"W": W, "H_raw": H_raw, "H": H, "kappa": float(kappa), "grid": G,
-                   "tasks_used": int(ok.sum())}
+                   "tasks_used": int(ok.sum()), "within_df": float(den_two),
+                   "estimable": h_estimable}
 
 
 def pooled_kappa(history):
-    """``kappa`` from ``[(W, H_raw), ...]`` of the origins in the window, in calendar order: both sums,
-    then one truncation. ``inf`` (full borrowing) when the pooled heterogeneity is not positive."""
-    Wsum, Hsum = sum(x for x, _ in history), max(0.0, sum(y for _, y in history))
-    return Wsum / Hsum if Hsum > 0 else np.inf
+    """``kappa`` from ``[(W, H_raw), ...]`` of the origins in the window, in calendar order.
+
+    Each component is averaged over the origins where it is estimable (not NaN), then the
+    heterogeneity is truncated once: ``kappa = mean(W) / max(0, mean(H_raw))``. A degenerate origin
+    therefore contributes no information instead of making every later window infinite. When both
+    components come from the same origins this is ``sum(W) / max(0, sum(H_raw))``, computed in that
+    form. ``inf`` (full borrowing) when the pooled heterogeneity is not positive, or when no origin
+    in the window has an estimable ``W`` or ``H_raw``.
+    """
+    Ws = [x for x, _ in history if np.isfinite(x)]
+    Hs = [y for _, y in history if np.isfinite(y)]
+    if not Ws or not Hs:
+        return np.inf
+    Wsum, Hsum = sum(Ws), sum(Hs)
+    if len(Ws) == len(Hs):
+        Hsum = max(0.0, Hsum)
+        return Wsum / Hsum if Hsum > 0 else np.inf
+    Wbar, Hbar = Wsum / len(Ws), max(0.0, Hsum / len(Hs))
+    return Wbar / Hbar if Hbar > 0 else np.inf
 
 
 # --------------------------------------------------------------------------------- exact-risk model
 class ExactPinballRisk:
     """Shrunk task references on one grid, and the exact expected pinball risk of pool quantiles.
 
-    References are weight vectors on the sorted distinct revision values of the origin. A pool's
-    reference is the row-weighted sum of its tasks' vectors, so merging is a vector addition and the CDF
-    and pinball risk come from cumulative sums. Pool state: ``(n_P, weights, cumsum w, cumsum w x, cache)``.
+    The grid is the sorted distinct revision values of the origin. A pool's reference is the
+    row-weighted mixture of its tasks' references, held in one of two representations:
+
+    * dense, ``(n_P, w, cw, cwx, cache)`` on the full grid: candidates are scored in one vectorized
+      batch, fastest when the grid is small (NHSN, NSSP, dengue);
+    * sparse, ``(n_P, idx, w, cw, cwx, cache)`` on the grid points where the pool has mass, with
+      ``cw``, ``cwx`` the running sums of ``w`` and ``w x``: memory and work scale with a pool's own
+      support, needed when the grid is large (CHNG fraction has ~5e5 grid points).
+
+    Both give bit-identical values. A dense running sum only adds exact zeros between support points,
+    so its value at any grid point is the sparse running sum at the last support point at or before
+    it; merged weights use the same products and sums; and each order-statistic window, mass and risk
+    term is computed with the same operations in the same order. ``representation="auto"`` uses dense
+    while one worker's pool arrays (tasks x grid x 3 doubles) fit in ``dense_bytes``.
     """
 
-    def __init__(self, ys, nbrs, kappa, tail=1e-12):
+    def __init__(self, ys, nbrs, kappa, tail=1e-12, representation="auto", dense_bytes=512e6):
         from scipy.special import betainc, betaincinv
         self._betainc, self._betaincinv, self.tail = betainc, betaincinv, tail
         self._bound_cache = {}
@@ -165,22 +232,45 @@ class ExactPinballRisk:
             else:
                 self.task_w.append((np.zeros(0, int), np.zeros(0)))
         self.G = G
+        if representation == "auto":
+            representation = "dense" if len(ys) * G * 24 <= dense_bytes else "sparse"
+        if representation not in ("dense", "sparse"):
+            raise ValueError(f"representation must be 'auto', 'dense' or 'sparse', got {representation!r}")
+        self.dense = representation == "dense"
 
-    def _finish(self, nP, w):
+    def _finish(self, nP, idx, w):
+        cw = np.cumsum(w); cwx = np.cumsum(w * self.grid[idx])
+        return (nP, idx, w, cw, cwx, {})
+
+    def _finish_dense(self, nP, w):
         cw = np.cumsum(w); cwx = np.cumsum(w * self.grid)
         return (nP, w, cw, cwx, {})
 
     def init_state(self, members):
         nP = int(self.n[members].sum())
-        w = np.zeros(self.G)
-        for i in members:
-            if self.n[i]:
-                ui, wt = self.task_w[i]; np.add.at(w, ui, wt * self.n[i] / nP)
-        return self._finish(nP, w)
+        if self.dense:
+            w = np.zeros(self.G)
+            for i in members:
+                if self.n[i]:
+                    ui, wt = self.task_w[i]; np.add.at(w, ui, wt * self.n[i] / nP)
+            return self._finish_dense(nP, w)
+        parts = [(self.task_w[i][0], self.task_w[i][1] * self.n[i] / nP) for i in members if self.n[i]]
+        if not parts:
+            return self._finish(nP, np.zeros(0, np.int64), np.zeros(0))
+        all_idx = np.concatenate([p[0] for p in parts]); all_w = np.concatenate([p[1] for p in parts])
+        idx, inv = np.unique(all_idx, return_inverse=True)
+        w = np.zeros(len(idx))
+        np.add.at(w, inv, all_w)  # in input order: the dense per-member np.add.at sequence
+        return self._finish(nP, idx, w)
 
     def merge_state(self, sa, sb):
         nP = sa[0] + sb[0]
-        return self._finish(nP, sa[1] * (sa[0] / nP) + sb[1] * (sb[0] / nP))
+        if self.dense:
+            return self._finish_dense(nP, sa[1] * (sa[0] / nP) + sb[1] * (sb[0] / nP))
+        idx = np.union1d(sa[1], sb[1])
+        wa = np.zeros(len(idx)); wa[np.searchsorted(idx, sa[1])] = sa[2]
+        wb = np.zeros(len(idx)); wb[np.searchsorted(idx, sb[1])] = sb[2]
+        return self._finish(nP, idx, wa * (sa[0] / nP) + wb * (sb[0] / nP))
 
     def _bounds(self, a, b):
         """CDF levels holding all but 2 * tail of the order statistic's mass; cached per (a, b)."""
@@ -191,12 +281,14 @@ class ExactPinballRisk:
         return self._bound_cache[key]
 
 
-def _support(st):
-    """Grid indices where a pool's reference has mass (cached in the state's dict)."""
-    d = st[4]
-    if "_supp" not in d:
-        d["_supp"] = np.flatnonzero(st[1] > 0)
-    return d["_supp"]
+def _running(st, j):
+    """Dense running sums of ``w`` and ``w x`` at grid indices ``j`` (0 before the first support)."""
+    p = np.searchsorted(st[1], j, side="right") - 1
+    has = p >= 0
+    pc = np.maximum(p, 0)
+    if not len(st[1]):
+        z = np.zeros(np.shape(j)); return z, z
+    return np.where(has, st[3][pc], 0.0), np.where(has, st[4][pc], 0.0)
 
 
 def _law_on(model, F, n, tau):
@@ -212,25 +304,103 @@ def _law_on(model, F, n, tau):
 
 def _risk_at(model, st, j, tau):
     """Pinball risk of the pool reference at grid points j."""
+    x = model.grid[j]
+    below_w, below_wx = _running(st, j - 1)
+    below_w = np.where(j > 0, below_w, 0.0); below_wx = np.where(j > 0, below_wx, 0.0)
+    return tau * (st[4][-1] - x * st[3][-1]) - (below_wx - x * below_w)
+
+
+def exact_own_risk(model, st, tau):
+    """Expected risk of a pool's own quantile estimate, ``R^_P(P)`` (cached in the state)."""
+    if model.dense:
+        return _own_risk_dense(model, st, tau)
+    key = ("own", tau)
+    if key not in st[5]:
+        F = st[3] / st[3][-1]
+        i0, i1, mass = _law_on(model, F, st[0], tau)
+        j = st[1][i0:i1]
+        st[5][key] = float((_risk_at(model, st, j, tau) / st[3][-1] * mass).sum())
+    return st[5][key]
+
+
+def exact_delta_batch(model, sa, scs, tau):
+    """``Delta_tau(A, C)`` for every candidate state in ``scs``.
+
+    For each candidate, on the union of the two supports (where the merged CDF can rise): the merged
+    CDF; the order statistic's window from the first union points whose CDF reaches the bounds (the
+    dense CDF is flat between them, so these are the dense window ends); its mass from one
+    ``betainc`` call; and the risks of ``A`` and ``C`` at the window points. Values are bit-identical
+    to the dense full-grid computation.
+    """
+    if model.dense:
+        return _delta_batch_dense(model, sa, scs, tau)
+    out = np.zeros(len(scs))
+    if sa[0] == 0:
+        return out
+    nA = sa[0]; twA = sa[3][-1]; ownA = None
+    for c, sc in enumerate(scs):
+        if sc[0] == 0:
+            continue
+        n = nA + sc[0]; pa = nA / n; pb = sc[0] / n; twC = sc[3][-1]
+        denom = pa * twA + pb * twC
+        U = np.union1d(sa[1], sc[1])
+        cwA_U, _ = _running(sa, U); cwC_U, _ = _running(sc, U)
+        F = (pa * cwA_U + pb * cwC_U) / denom
+        k = max(int(np.ceil(n * tau - 1e-9)), 1); a_, b_ = k, n - k + 1
+        lo, hi = model._bounds(int(a_), int(b_))
+        p0 = int(np.searchsorted(F >= lo, True)) if (F >= lo).any() else len(U)
+        p1 = int(np.argmax(F >= hi)) if (F >= hi).any() else len(U) - 1
+        sel = np.arange(p0, p1 + 1)
+        if not len(sel):
+            ra = rb = 0.0
+        else:
+            cols = U[sel]
+            Fprev = F[p0 - 1] if p0 > 0 else 0.0
+            Bprev = model._betainc(float(a_), float(b_), np.clip(Fprev, 0, 1))
+            B = model._betainc(float(a_), float(b_), np.clip(F[sel], 0, 1))
+            prevB = np.r_[Bprev, B[:-1]]
+            mass = B - prevB
+            x = model.grid[cols]; hp = cols > 0
+            bA_w, bA_wx = _running(sa, cols - 1); bC_w, bC_wx = _running(sc, cols - 1)
+            rA = tau * (sa[4][-1] - x * twA) - (np.where(hp, bA_wx, 0.0) - x * np.where(hp, bA_w, 0.0))
+            rC = tau * (sc[4][-1] - x * twC) - (np.where(hp, bC_wx, 0.0) - x * np.where(hp, bC_w, 0.0))
+            ra = float((rA / twA * mass).sum()); rb = float((rC / twC * mass).sum())
+        if ownA is None:
+            ownA = exact_own_risk(model, sa, tau)
+        out[c] = pa * (ra - ownA) + pb * (rb - exact_own_risk(model, sc, tau))
+    return out
+
+
+# ----------------------------------------------------- dense representation (small grids)
+def _support_dense(st):
+    """Grid indices where a pool's reference has mass (cached in the state's dict)."""
+    d = st[4]
+    if "_supp" not in d:
+        d["_supp"] = np.flatnonzero(st[1] > 0)
+    return d["_supp"]
+
+
+def _risk_at_dense(model, st, j, tau):
+    """Pinball risk of the pool reference at grid points j."""
     x = model.grid[j]; cw, cwx = st[2], st[3]
     below_w = np.where(j > 0, cw[np.maximum(j - 1, 0)], 0.0)
     below_wx = np.where(j > 0, cwx[np.maximum(j - 1, 0)], 0.0)
     return tau * (cwx[-1] - x * cw[-1]) - (below_wx - x * below_w)
 
 
-def exact_own_risk(model, st, tau):
+def _own_risk_dense(model, st, tau):
     """Expected risk of a pool's own quantile estimate, ``R^_P(P)`` (cached in the state)."""
     key = ("own", tau)
     if key not in st[4]:
-        supp = _support(st)
+        supp = _support_dense(st)
         F = st[2][supp] / st[2][-1]
         i0, i1, mass = _law_on(model, F, st[0], tau)
         j = supp[i0:i1]
-        st[4][key] = float((_risk_at(model, st, j, tau) / st[2][-1] * mass).sum())
+        st[4][key] = float((_risk_at_dense(model, st, j, tau) / st[2][-1] * mass).sum())
     return st[4][key]
 
 
-def exact_delta_batch(model, sa, scs, tau):
+def _delta_batch_dense(model, sa, scs, tau):
     """``Delta_tau(A, C)`` for every candidate state in ``scs``, computed together.
 
     Merged CDFs of all candidates form one matrix on the grid; each candidate's window comes from counts
@@ -272,13 +442,13 @@ def exact_delta_batch(model, sa, scs, tau):
     termA = rA / twA * mass; termC = rC / twC[r_idx] * mass
     starts = np.searchsorted(r_idx, np.arange(len(idx)), side="left")
     ends = np.searchsorted(r_idx, np.arange(len(idx)), side="right")
-    ownA = exact_own_risk(model, sa, tau)
+    ownA = _own_risk_dense(model, sa, tau)
     for r, c in enumerate(idx):
         if ends[r] == starts[r]:
             ra = rb = 0.0
         else:
             ra = float(termA[starts[r]:ends[r]].sum()); rb = float(termC[starts[r]:ends[r]].sum())
-        out[c] = pa[r] * (ra - ownA) + pb[r] * (rb - exact_own_risk(model, scs[c], tau))
+        out[c] = pa[r] * (ra - ownA) + pb[r] * (rb - _own_risk_dense(model, scs[c], tau))
     return out
 
 
@@ -365,5 +535,5 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     return {float(t): r for t, r in zip(taus, results)}
 
 
-__all__ = ["QUANTILE_LEVELS", "ExactPinballRisk", "quantile_adaptive_partitions", "cdf_credibility",
+__all__ = ["QUANTILE_LEVELS", "ExactPinballRisk", "quantile_adaptive_partitions", "cdf_credibility", "round_targets",
            "exact_delta_batch", "greedy_merge", "pooled_kappa", "revision_targets"]

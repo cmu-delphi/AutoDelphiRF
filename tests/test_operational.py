@@ -128,7 +128,7 @@ def test_operational_pooling_preserves_issued_origins(tmp_path, monkeypatch):
     monkeypatch.setattr(pooling_plan, "sparse_task_pooling",
                         lambda *args, **kwargs: (Geometry(), [3], .4, None, None))
     pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=0,
-                                  preserve_existing=True)
+                                  preserve_existing=True, pool_rule="min_rows")
     saved = pd.read_csv(output)
     assert calls == [pd.Timestamp("2026-01-09")]
     assert saved[["cutoff", "pool"]].to_dict("records") == [

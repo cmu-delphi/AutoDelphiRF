@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import os
 
-from .defaults import REVROUTE_POOL_RULES as POOL_RULES
+from .defaults import (DEFAULT_REVROUTE_POOL_RULE, LEGACY_REVROUTE_POOL_RULE, check_pool_resolution,
+                       REVROUTE_POOL_RULES as POOL_RULES)
 
 
 
@@ -67,14 +68,20 @@ class DatasetConfig:
     # Second-stage pooling rule: "quantile_adaptive" (one partition per quantile
     # by the bias--variance pinball rule; revroute_min_pool_rows is then not
     # used) or "min_rows" (RevRoute's minimum pool size, revroute_min_pool_rows).
-    # Preparation always writes it; a dataset file without it predates the
-    # option and used "min_rows".
-    revroute_pool_rule: str = "min_rows"
+    # Preparation always writes it. A dataset file without it predates the
+    # option and ran "min_rows", which load_dataset_config keeps.
+    revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE
     # Processes for the nine per-quantile pooling runs of one origin, and for
     # the per-quantile DelphiRF fits of one origin (quantile_adaptive only). They
     # change runtime, never results.
     revroute_pool_workers: int = 1
     revroute_fit_cores: int = 1
+    # Rounding step of the quantile_adaptive targets as a fraction of their
+    # spread (0: exact). It changes results, so updates keep the first run's.
+    revroute_pool_resolution: float = 0.0
+    # Run a backtest one origin at a time (pools, DelphiRF fits, predictions), writing each
+    # origin's predictions as it finishes. Runtime only: the results are the same.
+    backtest_by_origin: bool = False
 
 
 def load_dataset_config(path: Path) -> DatasetConfig:
@@ -108,15 +115,19 @@ def load_dataset_config(path: Path) -> DatasetConfig:
     min_pool_rows = raw.get("revroute_min_pool_rows", 0)
     if isinstance(min_pool_rows, bool) or not isinstance(min_pool_rows, int) or min_pool_rows < 0:
         raise ValueError("revroute_min_pool_rows must be a nonnegative integer")
-    pool_rule = raw.get("revroute_pool_rule", "min_rows")
+    # Backward compatibility: a file without the field ran the minimum pool size.
+    pool_rule = raw.get("revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE)
     if pool_rule not in POOL_RULES:
         raise ValueError(f"revroute_pool_rule must be one of {list(POOL_RULES)}")
-    compute = {}
+    compute = {"revroute_pool_resolution": check_pool_resolution(raw.get("revroute_pool_resolution", 0.0))}
     for name in ("revroute_pool_workers", "revroute_fit_cores"):
         value = raw.get(name, 1)
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must be a positive integer")
         compute[name] = value
+    backtest_by_origin = raw.get("backtest_by_origin", False)
+    if not isinstance(backtest_by_origin, bool):
+        raise ValueError("backtest_by_origin must be true or false")
     return DatasetConfig(
         name=raw["name"], prepared_dir=resolve(raw["prepared_dir"]),
         output_dir=resolve(raw["output_dir"]), schedule_file=raw.get("schedule_file", "test_dates.csv"),
@@ -133,7 +144,7 @@ def load_dataset_config(path: Path) -> DatasetConfig:
         method_params=dict(raw.get("method_params", {})),
         revision_profile=(dict(raw["revision_profile"]) if raw.get("revision_profile") else None),
         uncertainty_layer=bool(raw.get("uncertainty_layer", True)),
-        revroute_pool_rule=pool_rule, **compute)
+        revroute_pool_rule=pool_rule, backtest_by_origin=backtest_by_origin, **compute)
 
 
 def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
@@ -179,6 +190,8 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "revroute_pool_rule": config.revroute_pool_rule,
         "revroute_pool_workers": config.revroute_pool_workers,
         "revroute_fit_cores": config.revroute_fit_cores,
+        "revroute_pool_resolution": config.revroute_pool_resolution,
+        "backtest_by_origin": config.backtest_by_origin,
     }
     path.write_text(json.dumps(payload, indent=2) + "\n")
     return path

@@ -8,14 +8,16 @@ it impossible to accidentally label a Python quantile regression as DelphiRF.
 from __future__ import annotations
 
 from pathlib import Path
+from time import perf_counter
 import numpy as np
 import pandas as pd
 
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility, pooled_kappa,
-                         revision_targets)
+                         revision_targets, round_targets)
 from .clustering import enforce_minimum_pool_rows, sparse_task_pooling, structural_candidates
 from ...core.history import rolling_completed_training
-from ...core.defaults import REVROUTE_POOL_RULES, provisional_column
+from ...core.defaults import (DEFAULT_REVROUTE_POOL_RESOLUTION, DEFAULT_REVROUTE_POOL_RULE, REVROUTE_POOL_RULES,
+                              check_pool_resolution, provisional_column)
 from ...core.io import read_csv
 
 #: Second-stage pooling rules. ``min_rows`` is RevRoute's minimum pool size (``min_pool_rows``);
@@ -25,10 +27,16 @@ POOL_RULES = REVROUTE_POOL_RULES
 #: Per-quantile pool file written next to ``revroute_pools.csv`` by the ``quantile_adaptive`` rule.
 QUANTILE_POOLS_FILE = "revroute_pools_by_quantile.csv"
 
+#: Seconds between progress lines, and between checkpoint writes of the pool files, during a backtest.
+PROGRESS_SECONDS = 10.0
+CHECKPOINT_SECONDS = 60.0
+
 
 def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Path,
                      *, min_pool_rows: int, preserve_existing: bool = False,
-                     pool_rule: str = "min_rows", pool_workers: int = 1) -> Path:
+                     pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, pool_workers: int = 1,
+                     pool_resolution: float = DEFAULT_REVROUTE_POOL_RESOLUTION,
+                     progress_total: int | None = None) -> Path:
     """Learn RevRoute pools independently at every scheduled origin.
 
     Operational updates must retain the routing decision issued at an earlier
@@ -40,8 +48,10 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
     nearest neighbouring pool (``enforce_minimum_pool_rows``); 0 keeps the
     similarity pools unchanged.
 
-    ``pool_rule="quantile_adaptive"`` replaces that step with BV-Pinball-Q
-    (:mod:`.bv_pinball`; ``min_pool_rows`` is then not used): one partition per
+    ``min_pool_rows`` applies only with ``pool_rule="min_rows"``.
+
+    ``pool_rule="quantile_adaptive"`` (the default) replaces that step with
+    BV-Pinball-Q (:mod:`.bv_pinball`; ``min_pool_rows`` is then not used): one partition per
     quantile level, written to ``revroute_pools_by_quantile.csv`` (one row per
     task and quantile, column ``tau``), whose path is returned for DelphiRF
     training. ``revroute_pools.csv`` then holds the median (tau = 0.5)
@@ -50,29 +60,77 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
     (``kappa_W``, ``kappa_H_raw``) so that a later single-origin update pools
     them over the same training window. ``pool_workers`` runs the quantiles in
     that many processes; the pools do not depend on it.
+
+    ``pool_resolution`` > 0 rounds the revision targets that choose the quantile_adaptive pools
+    (and kappa) to a step of that fraction of their 10th-90th percentile spread
+    (:func:`.bv_pinball.round_targets`); 0 keeps them exact. It changes results, so an update
+    must use the value recorded in the pool summary.
     """
     if pool_rule not in POOL_RULES:
         raise ValueError(f"pool_rule must be one of {POOL_RULES}, got {pool_rule!r}")
     quantile_rule = pool_rule == "quantile_adaptive"
+    pool_resolution = check_pool_resolution(pool_resolution)
     output = Path(output)
     quantile_path = output.with_name(QUANTILE_POOLS_FILE)
-    old_quantile = (read_csv(quantile_path, parse_dates=["cutoff"])
+    old_quantile = (read_csv(quantile_path, parse_dates=["cutoff"], float_precision="round_trip")
                     if quantile_rule and preserve_existing and quantile_path.exists()
                     else pd.DataFrame())
-    old = (read_csv(output, parse_dates=["cutoff"]) if preserve_existing and output.exists()
+    old = (read_csv(output, parse_dates=["cutoff"], float_precision="round_trip") if preserve_existing and output.exists()
            else pd.DataFrame())
     summary_path = output.with_name("revroute_pool_summary.csv")
-    old_summary = (read_csv(summary_path, parse_dates=["cutoff"])
+    old_summary = (read_csv(summary_path, parse_dates=["cutoff"], float_precision="round_trip")
                    if preserve_existing and summary_path.exists() else pd.DataFrame())
+    if quantile_rule and not old_summary.empty:
+        # W and H are pooled across origins, so every origin must use the same targets.
+        recorded = set(old_summary.get("pool_resolution", pd.Series(0.0, index=old_summary.index))
+                       .fillna(0.0).astype(float))
+        if recorded and recorded != {pool_resolution}:
+            raise ValueError(f"pool_resolution {pool_resolution:g} differs from the "
+                             f"{sorted(recorded)} recorded by earlier origins")
     retained_cutoffs = set(pd.to_datetime(old.get("cutoff", pd.Series(dtype="datetime64[ns]"))))
     rows, summaries, quantile_rows = [], [], []
     # (cutoff, W, H_raw) of every origin with credibility statistics, for the pooled kappa.
     kappa_history = []
     if quantile_rule and not old_summary.empty and {"kappa_W", "kappa_H_raw"}.issubset(old_summary):
-        kept = old_summary.dropna(subset=["kappa_W", "kappa_H_raw"])
+        # NaN marks a component the origin could not estimate; keep it as such (pooled_kappa
+        # skips it), so an update pools exactly what a full run pools.
         kappa_history = [(pd.Timestamp(c), float(w), float(h)) for c, w, h in
-                         zip(kept.cutoff, kept.kappa_W, kept.kappa_H_raw)]
+                         zip(old_summary.cutoff, old_summary.kappa_W, old_summary.kappa_H_raw)]
+    def write(final: bool):
+        """Write the pools learned so far: checkpoints during the loop, then the final files."""
+        frame = pd.DataFrame(rows)
+        if not old.empty:
+            frame = pd.concat([old, frame], ignore_index=True)
+        if frame.empty:
+            if final:
+                raise ValueError("RevRoute could not learn any location-lag task pools")
+            return None
+        output.parent.mkdir(parents=True, exist_ok=True)
+        frame.sort_values(["fold", "geo_value", "lag"]).to_csv(output, index=False)
+        summary_frame = pd.DataFrame(summaries)
+        if not old_summary.empty:
+            summary_frame = pd.concat([old_summary, summary_frame], ignore_index=True)
+        summary_frame.sort_values("fold").to_csv(summary_path, index=False)
+        if not quantile_rule:
+            return output
+        quantile_frame = pd.DataFrame(quantile_rows)
+        if not old_quantile.empty:
+            quantile_frame = pd.concat([old_quantile, quantile_frame], ignore_index=True)
+        if quantile_frame.empty:
+            if final:
+                raise ValueError("BV-Pinball-Q could not learn any per-quantile task pools")
+            return None
+        quantile_frame.sort_values(["fold", "tau", "geo_value", "lag"]).to_csv(quantile_path, index=False)
+        return quantile_path
+
+    # Progress: one line per origin (at most every PROGRESS_SECONDS), and the pool files learned so
+    # far (at most every CHECKPOINT_SECONDS), so a long backtest can be inspected while it runs.
+    # Neither changes the final files.
+    total = len(schedule)
+    shown_total = int(progress_total or total)  # a backtest run one origin at a time
+    started = last_line = last_checkpoint = perf_counter()
     for position, item in enumerate(schedule.itertuples(index=False), start=1):
+        origin_started = perf_counter()
         cutoff = pd.Timestamp(item.test_date)
         fold_id = int(getattr(item, "fold_id", position))
         if cutoff in retained_cutoffs:
@@ -92,6 +150,8 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             ys = revision_targets(training, int(item.target_lag), prototypes,
                                   target_column=str(item.target_column),
                                   value_column=provisional_column(item.target_column))
+            distinct_exact = int(np.unique(np.concatenate(ys)).size) if len(ys) else 0
+            ys, delta = round_targets(ys, pool_resolution)
             nbrs = [np.asarray(structural_candidates(geometry, i), int)
                     for i in range(len(geometry.tasks))]
             kappa_origin, info = cdf_credibility(ys, nbrs)
@@ -109,7 +169,13 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
                 "kappa": float(kappa), "kappa_origin": float(kappa_origin),
                 "kappa_W": info["W"], "kappa_H_raw": info["H_raw"],
                 "kappa_window_days": window_days, "kappa_origins_pooled": len(window),
+                "kappa_origins_with_W": int(sum(np.isfinite(w) for _, w, _ in window)),
+                "kappa_origins_with_H": int(sum(np.isfinite(h) for _, _, h in window)),
+                "kappa_estimable_at_origin": bool(info["estimable"]),
                 "kappa_full_borrowing": bool(not np.isfinite(kappa)),
+                "pool_resolution": pool_resolution, "pool_resolution_step": delta,
+                "pool_target_values_exact": distinct_exact,
+                "pool_target_values": int(np.unique(np.concatenate(ys)).size) if len(ys) else 0,
                 **{f"pools_q{tau:g}": int(part.max() + 1) for tau, part in quantile_labels.items()}}
         elif min_pool_rows > 0:
             # Training rows per task are the completed episodes behind its
@@ -149,26 +215,19 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             rows.append({"fold": fold_id, "cutoff": cutoff, "geo_value": str(geo),
                          "lag": int(lag), "pool": int(label),
                          "threshold": float(threshold)})
-    frame = pd.DataFrame(rows)
-    if not old.empty:
-        frame = pd.concat([old, frame], ignore_index=True)
-    if frame.empty:
-        raise ValueError("RevRoute could not learn any location-lag task pools")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    frame.sort_values(["fold", "geo_value", "lag"]).to_csv(output, index=False)
-    summary_frame = pd.DataFrame(summaries)
-    if not old_summary.empty:
-        summary_frame = pd.concat([old_summary, summary_frame], ignore_index=True)
-    summary_frame.sort_values("fold").to_csv(summary_path, index=False)
-    if not quantile_rule:
-        return output
-    quantile_frame = pd.DataFrame(quantile_rows)
-    if not old_quantile.empty:
-        quantile_frame = pd.concat([old_quantile, quantile_frame], ignore_index=True)
-    if quantile_frame.empty:
-        raise ValueError("BV-Pinball-Q could not learn any per-quantile task pools")
-    quantile_frame.sort_values(["fold", "tau", "geo_value", "lag"]).to_csv(quantile_path, index=False)
-    return quantile_path
+        now = perf_counter()
+        if now - last_line >= PROGRESS_SECONDS or position == total:
+            last_line = now
+            detail = (f"; pools at the median {pool_count}, kappa {kappa_record['kappa']:.3g}, "
+                      f"distinct targets {kappa_record['pool_target_values']}"
+                      if quantile_rule else f"; pools {pool_count}")
+            print(f"RevRoute pools: origin {position} of {shown_total} ({cutoff.date()}): "
+                  f"{represented_tasks} tasks{detail}; {now - origin_started:.0f} s "
+                  f"(total {(now - started) / 60:.1f} min)", flush=True)
+        if now - last_checkpoint >= CHECKPOINT_SECONDS and position < total:
+            last_checkpoint = now
+            write(final=False)
+    return write(final=True)
 
 
 __all__ = ["POOL_RULES", "QUANTILE_LEVELS", "QUANTILE_POOLS_FILE", "learn_task_pools"]

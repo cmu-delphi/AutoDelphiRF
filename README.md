@@ -362,8 +362,9 @@ file used for its first run. AutoDelphiRF then:
 5. fits one new pooling plan and model set only when a new retraining origin is
    due; otherwise it loads only the latest applicable models;
 6. forecasts only newly received records whose target is not yet observable;
-7. writes prospective calibration and PIT diagnostics for those new
-   forecasts; and
+7. re-assesses earlier forecasts against the new ones (and, only with
+   `--calibration` or `--pit`, writes prospective calibration or PIT
+   diagnostics for the new forecasts); and
 8. atomically appends the new forecasts to the cumulative ledger.
 
 Update cadence and retraining cadence are deliberately different. Invoke
@@ -381,8 +382,8 @@ raw-data ingestion job and schedule the quiet-date command separately.
 
 Realized accuracy and coverage assessments cannot be calculated for an
 unresolved forecast. They are filled in by a later update after its target
-becomes observable. The update-specific `calibration.csv.gz` and
-`forecast_assessment_status.json` therefore describe
+becomes observable. `forecast_assessment_status.json`, and the
+`calibration.csv.gz` of an update run with `--calibration`, therefore describe
 only forecasts issued by the latest update.
 
 If the archive has not changed, the command exits without rebuilding the data
@@ -440,6 +441,15 @@ shows only aggregate warnings with paths to those files in the console.
 The saved prediction and assessment tables support comparisons over reporting
 lags, locations, and historical forecast origins.
 
+A run's post-forecast assessment always writes the forecast-to-forecast
+reassessment (below) and `bootstrap_pairwise_comparisons.csv`, the
+episode-clustered bootstrap comparison of DelphiRF with the baseline.
+Interval calibration and PIT diagnostics are optional and off by default; add
+`--calibration` or `--pit` to `autodelphirf run` or `autodelphirf update`, or
+compute them later from the saved forecasts with `autodelphirf assess` (below).
+Prospective calibration re-derives every location-lag stratum on every issue
+date, so on long daily archives it can take hours.
+
 Calibration is model-free post-processing. The existing asymmetric endpoint
 correction remains the `endpoint` baseline; AutoDelphiRF also evaluates
 prospective monotone quantile mapping using the location/lag hierarchy and,
@@ -496,7 +506,7 @@ Selecting `genuine` or `carried` requires the saved predictions to contain the
 `genuine_event` column; AutoDelphiRF fails explicitly if that provenance is
 unavailable.
 
-`quantile_reliability.csv` and `pit_diagnostics.csv.gz` are diagnostic add-ons.
+`quantile_reliability.csv` and `pit_diagnostics.csv.gz` are optional diagnostic add-ons.
 Because DelphiRF exports nine quantiles rather than a continuous predictive
 CDF, PIT is reported as the probability bin containing the observation and
 its midpoint. When the truth ties one or more forecast quantiles within the

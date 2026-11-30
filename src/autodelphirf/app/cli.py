@@ -394,6 +394,9 @@ def command_run(arguments: argparse.Namespace) -> int:
     # should not pay for the pipeline's model import chain.
     from ..workflow.run import run_pipeline
 
+    if arguments.no_post_assessment and (arguments.calibration or arguments.pit):
+        raise ValueError("--calibration and --pit are part of the post-assessment; "
+                         "they cannot be combined with --no-post-assessment")
     if arguments.raw_config is not None:
         arguments = _load_raw_config(arguments)
     if arguments.archive is not None:
@@ -411,7 +414,8 @@ def command_run(arguments: argparse.Namespace) -> int:
     config = load_dataset_config(config_file)
     print(f"\nRunning {config.name}: layers {list(config.prediction_layers)}\n")
     summary = run_pipeline(config, diagnosis_only=arguments.diagnosis_only,
-                           post_assessment=not arguments.no_post_assessment)
+                           post_assessment=not arguments.no_post_assessment,
+                           calibration=arguments.calibration, pit=arguments.pit)
     if arguments.diagnosis_only:
         print(json.dumps(summary, indent=2, default=str))
         print(f"\nInput diagnosis written to {config.output_dir / 'diagnostics'}")
@@ -520,10 +524,19 @@ def command_update(arguments: argparse.Namespace) -> int:
     action = "Updating" if initialized else "Initializing real-time deployment for"
     print(f"\n{action} {config.name} from {arguments.archive}\n")
     summary = run_pipeline(config, model_mode=arguments.model_mode,
-                           incremental_update=True)
+                           incremental_update=True, calibration=arguments.calibration,
+                           pit=arguments.pit)
     print(f"\nUpdate complete. Forecast ledger: "
           f"{summary['forecast_ledger']['path']}")
     return 0
+
+
+def _optional_assessment_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--calibration", action="store_true",
+                        help="also run prospective interval calibration (endpoint correction and "
+                             "quantile mapping); off by default, slow on long daily archives")
+    parser.add_argument("--pit", action="store_true",
+                        help="also write quantile reliability and PIT diagnostics; off by default")
 
 
 def command_assess(arguments: argparse.Namespace) -> int:
@@ -613,8 +626,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--diagnosis-only", action="store_true",
                      help="validate the input and stop before fitting anything")
     run.add_argument("--no-post-assessment", action="store_true",
-                     help="fit, predict and evaluate, then stop before calibration, "
-                          "PIT diagnostics, bootstrap and reassessment")
+                     help="fit, predict and evaluate, then stop before the post-forecast "
+                          "assessment (reassessment and method comparison)")
+    _optional_assessment_options(run)
     run.set_defaults(handler=command_run)
 
     update = subparsers.add_parser(
@@ -630,6 +644,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="calendar date of this operational update; use it for a scheduled "
                              "retraining date with no new raw release (ordinary release-driven "
                              "updates infer the current horizon from the archive)")
+    _optional_assessment_options(update)
     update.set_defaults(model_mode="auto")
     update.set_defaults(handler=command_update, layers=DEFAULT_LAYERS)
 

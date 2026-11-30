@@ -451,21 +451,59 @@ def run_reliability_and_calibration(long: pd.DataFrame, config: DatasetConfig,
                 "calibration_comparison": calibration_comparison,
                 "quantile_reliability": quantile_reliability, "pit_diagnostics": pit,
                 "interval_calibration": interval_calibration, "bootstrap": empty}
-    methods_present = {role: name for name, role in BOOTSTRAP_ROLE_BY_METHOD.items()
-                       if name in config.prediction_layers}
-    point_pairs, distribution_pairs = primary_comparison_pairs(methods_present)
-    early_max = EVALUATION_DEFAULTS.get("early_lag_max", 14)
-    bootstrap_rows = pd.concat([
-        bootstrap(long, "overall", point_pairs, distribution_pairs),
-        bootstrap(long[long.lag <= early_max], "early", point_pairs, distribution_pairs),
-    ], ignore_index=True) if (point_pairs or distribution_pairs) else pd.DataFrame(
-        columns=["subset", "comparison", "metric", "estimate", "ci_low", "ci_high",
-                 "improvement_probability", "episodes"])
+    bootstrap_rows = method_comparison_bootstrap(long, config)
     return {"calibration": calibration, "calibration_variants": calibration_variants,
             "calibration_comparison": calibration_comparison,
             "quantile_reliability": quantile_reliability, "pit_diagnostics": pit,
             "interval_calibration": interval_calibration,
             "bootstrap": bootstrap_rows}
+
+
+def method_comparison_bootstrap(long: pd.DataFrame, config: DatasetConfig) -> pd.DataFrame:
+    """Episode-clustered bootstrap comparisons of the prediction layers (overall and early lags)."""
+    methods_present = {role: name for name, role in BOOTSTRAP_ROLE_BY_METHOD.items()
+                       if name in config.prediction_layers}
+    point_pairs, distribution_pairs = primary_comparison_pairs(methods_present)
+    early_max = EVALUATION_DEFAULTS.get("early_lag_max", 14)
+    if not (point_pairs or distribution_pairs):
+        return pd.DataFrame(columns=["subset", "comparison", "metric", "estimate", "ci_low",
+                                     "ci_high", "improvement_probability", "episodes"])
+    return pd.concat([
+        bootstrap(long, "overall", point_pairs, distribution_pairs),
+        bootstrap(long[long.lag <= early_max], "early", point_pairs, distribution_pairs),
+    ], ignore_index=True)
+
+
+CALIBRATION_OUTPUTS = ("calibration", "calibration_variants", "calibration_comparison",
+                       "interval_calibration")
+PIT_OUTPUTS = ("quantile_reliability", "pit_diagnostics")
+
+
+def run_post_assessment(long: pd.DataFrame, config: DatasetConfig, *,
+                        wide: pd.DataFrame | None = None,
+                        pool_assignments: pd.DataFrame | None = None,
+                        calibration: bool = False, pit: bool = False) -> dict[str, pd.DataFrame]:
+    """Post-assessment tables of a full run; calibration and PIT only when requested.
+
+    The method comparison bootstrap is always computed. Prospective calibration
+    (endpoint and quantile mapping) and the PIT diagnostics are optional and off
+    by default: on long daily archives the prospective calibration re-derives
+    every location-lag stratum on every issue date and dominates the run time.
+    Outputs that were not requested are returned empty and not written.
+    """
+    empty = pd.DataFrame()
+    if calibration:
+        outputs = run_reliability_and_calibration(long, config, wide=wide,
+                                                  pool_assignments=pool_assignments)
+    else:
+        outputs = {name: empty for name in CALIBRATION_OUTPUTS + PIT_OUTPUTS}
+        if pit:
+            pit_only = run_reliability_and_calibration(long, config, mode="pit")
+            outputs.update({name: pit_only[name] for name in PIT_OUTPUTS})
+        outputs["bootstrap"] = method_comparison_bootstrap(long, config)
+    if not pit:
+        outputs.update({name: empty for name in PIT_OUTPUTS})
+    return outputs
 
 
 def forecast_time_assessment(history: pd.DataFrame, newly_issued: pd.DataFrame,
@@ -553,7 +591,8 @@ def write_runtime_tables(output: Path, timing: pd.DataFrame, params: dict, confi
 
 def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_stop=None,
                  *, model_mode: str = "train", incremental_update: bool = False,
-                 post_assessment: bool = True) -> dict:
+                 post_assessment: bool = True, calibration: bool = False,
+                 pit: bool = False) -> dict:
     started = perf_counter()
     pipeline_timings = []
     def record_stage(name, began):
@@ -875,16 +914,20 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
         pool_path = output / "revroute_pools.csv"
         pool_assignments = (read_csv(pool_path, parse_dates=["cutoff"])
                             if pool_path.is_file() else None)
-        forecast_outputs = forecast_time_assessment(
-            combined_ledger, long, config, pool_assignments=pool_assignments)
-        reliability_outputs = {
-            "calibration": forecast_outputs["calibration"],
-            "calibration_variants": forecast_outputs["calibration_variants"],
-            "quantile_reliability": forecast_outputs["quantile_reliability"],
-            "pit_diagnostics": forecast_outputs["pit_diagnostics"],
-            "calibration_comparison": pd.DataFrame(),
-            "interval_calibration": pd.DataFrame(), "bootstrap": pd.DataFrame(),
-        }
+        # Prospective calibration and PIT of the new forecasts are optional (off by
+        # default); the reassessment below always runs.
+        empty = pd.DataFrame()
+        reliability_outputs = {name: empty for name in
+                               CALIBRATION_OUTPUTS + PIT_OUTPUTS + ("bootstrap",)}
+        if calibration or pit:
+            forecast_outputs = forecast_time_assessment(
+                combined_ledger, long, config, pool_assignments=pool_assignments)
+            if calibration:
+                reliability_outputs["calibration"] = forecast_outputs["calibration"]
+                reliability_outputs["calibration_variants"] = forecast_outputs["calibration_variants"]
+            if pit:
+                reliability_outputs["quantile_reliability"] = forecast_outputs["quantile_reliability"]
+                reliability_outputs["pit_diagnostics"] = forecast_outputs["pit_diagnostics"]
     else:
         pool_path = output / "revroute_pools.csv"
         pool_assignments = (read_csv(pool_path, parse_dates=["cutoff"])
@@ -894,9 +937,9 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
         # scored population below.
         assessment_long = _genuine_event_rows(scored_long)
         assessment_wide = _genuine_event_rows(scored_wide)
-        reliability_outputs = run_reliability_and_calibration(
+        reliability_outputs = run_post_assessment(
             assessment_long, config, wide=assessment_wide,
-            pool_assignments=pool_assignments)
+            pool_assignments=pool_assignments, calibration=calibration, pit=pit)
     record_stage("calibration_and_reliability", stage)
     wide.to_csv(output / "predictions_wide.csv.gz", index=False, compression="gzip")
     long.to_csv(output / "predictions.csv.gz", index=False, compression="gzip")
@@ -910,22 +953,38 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
     # never rereads the raw archive.
     raw_update = (raw_archive_state(config.prepared_dir, output) if incremental_update
                   else recorded_archive_state(config.prepared_dir, output))
-    reliability_outputs["calibration"].to_csv(output / "calibration.csv.gz", index=False, compression="gzip")
-    reliability_outputs["interval_calibration"].to_csv(output / "interval_calibration.csv", index=False)
-    reliability_outputs["bootstrap"].to_csv(output / "bootstrap_pairwise_comparisons.csv", index=False)
-    reliability_outputs["calibration_variants"].to_csv(
-        output / "calibration_variants.csv.gz", index=False, compression="gzip")
-    reliability_outputs["calibration_comparison"].to_csv(
-        output / "calibration_strategy_comparison.csv", index=False)
-    reliability_outputs["quantile_reliability"].to_csv(
-        output / "quantile_reliability.csv", index=False)
-    reliability_outputs["pit_diagnostics"].to_csv(
-        output / "pit_diagnostics.csv.gz", index=False, compression="gzip")
+    # A table that was not requested this time is removed rather than left over
+    # from an earlier run, as the earlier behaviour of always rewriting them did.
+    stale = ((() if calibration else ("calibration.csv.gz", "calibration_variants.csv.gz"))
+             + (() if calibration or incremental_update else
+                ("interval_calibration.csv", "calibration_strategy_comparison.csv"))
+             + (() if pit else ("quantile_reliability.csv", "pit_diagnostics.csv.gz")))
+    for name in stale:
+        (output / name).unlink(missing_ok=True)
+    if not incremental_update:
+        reliability_outputs["bootstrap"].to_csv(output / "bootstrap_pairwise_comparisons.csv",
+                                                index=False)
+    if calibration:
+        reliability_outputs["calibration"].to_csv(output / "calibration.csv.gz", index=False,
+                                                  compression="gzip")
+        reliability_outputs["calibration_variants"].to_csv(
+            output / "calibration_variants.csv.gz", index=False, compression="gzip")
+        if not incremental_update:
+            reliability_outputs["interval_calibration"].to_csv(
+                output / "interval_calibration.csv", index=False)
+            reliability_outputs["calibration_comparison"].to_csv(
+                output / "calibration_strategy_comparison.csv", index=False)
+    if pit:
+        reliability_outputs["quantile_reliability"].to_csv(
+            output / "quantile_reliability.csv", index=False)
+        reliability_outputs["pit_diagnostics"].to_csv(
+            output / "pit_diagnostics.csv.gz", index=False, compression="gzip")
     if incremental_update:
         (output / "forecast_assessment_status.json").write_text(json.dumps({
             "scope": "newly issued unresolved forecasts only",
             "new_forecast_rows": len(long),
-            "calibrated_forecast_rows": len(reliability_outputs["calibration"]),
+            "calibrated_forecast_rows": (len(reliability_outputs["calibration"])
+                                         if calibration else None),
             "realized_scores": "pending until target values become observable",
             "truth_rows_resolved_this_update": truth_update["resolved_rows"],
             "truth_rows_corrected_this_update": truth_update["corrected_rows"],

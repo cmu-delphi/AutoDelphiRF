@@ -554,7 +554,7 @@ def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatc
             "model_methods": list(prediction_layers)}))
         return config_path
 
-    def fake_run(config, diagnosis_only=False, post_assessment=True):
+    def fake_run(config, diagnosis_only=False, post_assessment=True, calibration=False, pit=False):
         called["run_config"] = config
         called["post_assessment"] = post_assessment
         return {}

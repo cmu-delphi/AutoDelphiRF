@@ -13,9 +13,10 @@ REQUIRED = {"geo_value", "reference_date", "report_date", "target_date", "lag",
             "target_lag", "log_value_7dav"}
 
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thurs", "Fri", "Sat", "Sun")
-# Share of genuine revisions a weekday needs before it is treated as a
-# scheduled release day rather than noise.
-ACTIVE_WEEKDAY_SHARE = 0.08
+# A weekday is a scheduled release day when its share of report dates is at
+# least half the share it would have if releases were spread evenly over the
+# week: 1/2 x 1/7 = 1/14.
+ACTIVE_WEEKDAY_SHARE = 1 / 14
 # Minimum support the dropped {others} baseline must retain. At zero the
 # retained indicators are identically one and collinear with the intercept.
 MIN_BASELINE_SHARE = 1e-9

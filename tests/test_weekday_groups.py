@@ -170,7 +170,7 @@ def test_training_receives_the_recorded_groups(tmp_path, monkeypatch):
                                    "weekday_groups_source": "manual"}}))
     captured = {}
 
-    def fake_run(command, check=False):
+    def fake_run(command, **kwargs):
         captured["command"] = command
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr("autodelphirf.models.delphirf_backend.rscript_executable", lambda: "Rscript")

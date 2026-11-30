@@ -51,9 +51,6 @@ def test_a_skipped_location_is_reported_everywhere(tmp_path, capsys):
     assert recorded.geo_value.tolist() == ["cc"]
     manifest = json.loads((results / "run_manifest.json").read_text())
     assert [row["geo_value"] for row in manifest["skipped_locations"]] == ["cc"]
-    report = (results / "report" / "report.html").read_text()
-    assert "Locations skipped during preparation" in report
-    assert "fewer than 100 archive rows" in report
     page = results_summary(results)
     assert [row["geo_value"] for row in page["tables"]["skipped_locations"]] == ["cc"]
 

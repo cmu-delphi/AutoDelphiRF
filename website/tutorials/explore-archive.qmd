@@ -1,5 +1,6 @@
 ---
-title: "Exploring a revision archive and choosing a target lag"
+title: "Pre-forecast diagnosis"
+subtitle: "Exploring a revision archive and choosing a target lag"
 description: "Load the example revision archive, visualize its reporting triangle and revision trajectories, and use AutoDelphiRF's diagnosis to inform the choice of target lag."
 execute:
   echo: true
@@ -24,6 +25,7 @@ docfigs.use_style()
 ```{python}
 from pathlib import Path
 import pandas as pd
+from IPython.display import Markdown
 
 repo = docfigs.repository_root()
 archive = pd.read_csv(repo / "examples" / "my_archive.csv",
@@ -44,7 +46,7 @@ summary = pd.DataFrame({
     "last report": archive.groupby("geo_value").issue_date.max().dt.date,
     "max lag": archive.groupby("geo_value").lag.max(),
 })
-summary
+Markdown(summary.to_markdown())
 ```
 
 All three locations report every day, and the archive keeps reports up to lag 60 for each
@@ -53,46 +55,58 @@ latest value ever observed.
 
 ## The reporting triangle
 
-Dividing each reported value by the reference date's value at lag 60 shows how complete the
-value was at each lag:
+To see how much values change, each reported value is compared with a *target*: a later value
+of the same reference date. This page uses a **fixed target lag of 60 days**: the target of a
+reference date is the value reported 60 days after it. Because this archive stops at lag 60,
+that is also the most recent release of every reference date. (The other common choice, the
+most recent release, gives each reference date a different lag and changes as new releases
+arrive.)
+
+The indicator is a fraction, so revisions are shown as the **deviation from the target**, in
+percent: (reported value − target) / target. For count data, which only grow as reports
+arrive, the reported value as a percentage of the target is more natural.
 
 ```{python}
 #| label: fig-example-triangle
-#| fig-cap: "Example data. Reporting triangle for location AB: reported fraction divided by the value at lag 60, by reference date and lag. Values below 1 were later revised upward."
+#| fig-cap: "Example data. Reporting triangle for location AB: deviation of each reported value from its target (the value reported 60 days after the same reference date), by reference date and lag. Blue: below the target, later revised upward; red: above it, later revised downward. Colours are capped at ±30%."
 import matplotlib.pyplot as plt
 import numpy as np
 
 ab = archive[archive.geo_value == "AB"]
-final = ab[ab.lag == 60].set_index("time_value").fraction
-ab = ab.assign(relative=ab.fraction / ab.time_value.map(final))
-grid = ab.pivot_table(index="lag", columns="time_value", values="relative")
+target = ab[ab.lag == 60].set_index("time_value").fraction   # value at lag 60
+ab = ab.assign(deviation=100 * (ab.fraction / ab.time_value.map(target) - 1))
+grid = ab.pivot_table(index="lag", columns="time_value", values="deviation")
 
 fig, ax = plt.subplots(figsize=(8.2, 3.6))
 mesh = ax.pcolormesh(grid.columns, grid.index, grid.to_numpy(), cmap="RdBu_r",
-                     vmin=0.7, vmax=1.3, shading="nearest", rasterized=True)
-fig.colorbar(mesh, ax=ax, pad=0.015, label="Reported / value at lag 60")
+                     vmin=-30, vmax=30, shading="nearest", rasterized=True)
+percent = lambda v, _: f"{v:+.0f}%" if round(v) else "0%"
+colorbar = fig.colorbar(mesh, ax=ax, pad=0.015, format=percent)
+colorbar.set_label("Deviation from target", rotation=270, va="bottom")
 ax.set_xlabel("Reference date")
 ax.set_ylabel("Reporting lag (days)")
 ax.grid(False)
 fig.autofmt_xdate()
 ```
 
-Revisions here go in both directions. Summarizing the ratio across all three locations:
+Revisions here go in both directions. Summarizing the deviation across all three locations
+(in percent; `below_target` and `within_10pct` are shares of reported values):
 
 ```{python}
-final_all = archive[archive.lag == 60].set_index(["geo_value", "time_value"]).fraction
-ratio = archive.fraction / archive.set_index(["geo_value", "time_value"]).index.map(final_all)
-by_lag = (archive.assign(ratio=ratio.to_numpy())
-          .groupby("lag").ratio
-          .agg(median="median", below_final=lambda r: (r < 1).mean(),
-               within_10pct=lambda r: (abs(r - 1) <= 0.1).mean()))
-by_lag.loc[[0, 1, 3, 7, 14, 28, 42]].round(3)
+target_all = archive[archive.lag == 60].set_index(["geo_value", "time_value"]).fraction
+target_of_row = archive.set_index(["geo_value", "time_value"]).index.map(target_all)
+deviation = 100 * (archive.fraction.to_numpy() / target_of_row.to_numpy() - 1)
+by_lag = (archive.assign(deviation=deviation)
+          .groupby("lag").deviation
+          .agg(median_deviation="median", below_target=lambda d: (d < 0).mean(),
+               within_10pct=lambda d: (abs(d) <= 10).mean()))
+Markdown(by_lag.loc[[0, 1, 3, 7, 14, 28, 42]].round({"median_deviation": 1, "below_target": 3, "within_10pct": 3}).to_markdown())
 ```
 
-At lag 0 the median ratio is `{python} f"{by_lag.loc[0, 'median']:.2f}"`, yet only
-`{python} f"{by_lag.loc[0, 'below_final']:.0%}"` of first reports are below their lag-60 value: early
+At lag 0 the median deviation is `{python} f"{by_lag.loc[0, 'median_deviation']:+.0f}%"`, yet only
+`{python} f"{by_lag.loc[0, 'below_target']:.0%}"` of first reports are below their target: early
 values are revised heavily, upward for some reference dates and downward for others (for a fraction,
-numerator and denominator are revised separately). From about lag 7 the median ratio is close to 1,
+numerator and denominator are revised separately). From about lag 7 the median deviation is close to 0,
 but individual values continue to move in both directions for weeks.
 
 ## Revision trajectories
@@ -101,16 +115,17 @@ Following individual reference dates across lags shows the shape of their revisi
 
 ```{python}
 #| label: fig-trajectories
-#| fig-cap: "Example data. Revision trajectories of six reference dates for location AB, relative to their value at lag 60."
+#| fig-cap: "Example data. Revision trajectories of six reference dates for location AB, deviation of each reported value from its target, the value reported 60 days after the reference date."
 fig, ax = plt.subplots(figsize=(8.2, 3.2))
 dates = sorted(ab.time_value.unique())[40::45][:6]
 for date in dates:
     series = ab[ab.time_value == date].sort_values("lag")
-    ax.plot(series.lag, series.relative, lw=1.6,
+    ax.plot(series.lag, series.deviation, lw=1.6,
             label=pd.Timestamp(date).strftime("%Y-%m-%d"))
-ax.axhline(1, color=docfigs.FG, lw=0.8)
+ax.axhline(0, color=docfigs.FG, lw=0.8)
+ax.yaxis.set_major_formatter(percent)
 ax.set_xlabel("Reporting lag (days)")
-ax.set_ylabel("Reported / value at lag 60")
+ax.set_ylabel("Deviation from target")
 ax.legend(ncol=3, fontsize=8.5)
 ```
 
@@ -140,6 +155,12 @@ The archive is daily on both axes, so the default revision-feature lags are the 
 spacing and twice it, $\{1, 2\}$ days (the checked-in configuration instead uses $\{1, 7\}$;
 both are valid choices). The target lag is unresolved (`awaiting_user_choice`): diagnosis never
 selects it.
+
+`autodelphirf diagnose` writes nothing and does not need R; the
+[web application](web-app.qmd) shows the same evidence step by step. Preparation
+(`autodelphirf prepare`, or the first step of `autodelphirf run`) records every resolved setting,
+the settings you supplied, and the cleaning audit in `preparation.json`, which later updates
+reuse unchanged; see [Understanding the outputs](../get-started/outputs.qmd).
 
 ## Choosing a target lag {#choosing-a-target-lag}
 
@@ -182,14 +203,14 @@ and within 1% by lag `{python} high`. At lag 28, only `{python} f"{share_1_at_28
   lag 60*. With a longer archive, the latest values would sit at longer lags and the range could
   move. In general, the evidence can only describe revisions the archive contains.
 - **A shorter target lag** uses more recent training examples (targets mature sooner), so the
-  model adapts faster, but the target itself is less final.
+  model adapts faster, but the target itself is less settled.
 - **A longer target lag** gives more stable targets but delays training data by $L$ days and
   removes the most recent $L$ days of reference dates from every training window.
 
 The checked-in configuration uses $L = 60$, the full revision horizon available in the file,
 so the forecasts target the most complete value the archive records. Supply the decision with
-`--target-lag` or `preprocessing.target_lag`; the [end-to-end tutorial](end-to-end.qmd) uses it.
+`--target-lag` or `preprocessing.target_lag`; the [revision forecasting tutorial](end-to-end.qmd) uses it.
 
 ## Next steps
 
-- Run the complete analysis in the [end-to-end tutorial](end-to-end.qmd).
+- Run the complete analysis in the [revision forecasting tutorial](end-to-end.qmd).

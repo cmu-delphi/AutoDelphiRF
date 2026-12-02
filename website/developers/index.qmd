@@ -66,7 +66,7 @@ few minutes. `website/_site/` and `website/.quarto/` are build outputs and are n
 |---|---|
 | `_quarto.yml` | Site configuration: navigation, sidebars, footer, theme, pre- and post-render steps. |
 | `styles.scss` | Theme. Colours, fonts, and navbar/footer rules follow Delphi's documentation template [`cmu-delphi/delphidocs`](https://github.com/cmu-delphi/delphidocs). |
-| `index.qmd`, `get-started/`, `tutorials/`, `reference/`, `web-app/`, `research/`, `about/`, `developers/` | Pages. |
+| `index.qmd`, `get-started/`, `tutorials/`, `reference/`, `research/`, `about/`, `developers/` | Pages. |
 | `references.bib` | Bibliography used with `[@key]` citations. |
 | `scripts/docfigs.py` | Shared plotting style and figure functions. |
 | `scripts/gen_cli_reference.py` | Pre-render: writes `reference/cli.qmd` from `build_parser()`. |
@@ -76,7 +76,7 @@ few minutes. `website/_site/` and `website/.quarto/` are build outputs and are n
 | `scripts/copy_demo.py` | Post-render: copies `docs/demo.html` to `_site/demo.html`. |
 | `scripts/check_links.py` | Checks internal links and anchors in `_site/`. |
 | `data/tutorial/` | Committed summary tables of the end-to-end tutorial run. |
-| `data/explorer/` | Interactive homepage figure: `run_config.json` (the run) and `forecast_explorer.json` (its forecasts), drawn by Observable JavaScript (`{ojs}` cells) in `index.qmd`. |
+| `data/explorer/` | Interactive homepage figure: `run_config.json` (the run) and `forecast_explorer.json` (its forecasts and reassessment summary), drawn by Observable JavaScript (`{ojs}` cells) in `index.qmd`. |
 | `scripts/make_synthetic_archive.py`, `scripts/build_forecast_explorer.py` | Run manually: generate the synthetic archive for the homepage figure, and reduce its run to `data/explorer/forecast_explorer.json`. |
 
 `reference/cli.qmd` and `reference/python-api.qmd` are regenerated on every render and are not

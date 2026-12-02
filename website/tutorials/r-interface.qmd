@@ -137,5 +137,5 @@ This call returns 14 forecast rows, for lags 0–13 of the snapshot released on 
 | Predictor list | `create_params_list()` | weekday groups replace the canonical weekday columns; constant calendar indicators removed |
 | Fit and predict, per pool | `revision_forecast()` | `taus` = nine levels; `lambda` = `gamma` = 0.1; `model_backend = "quantreg"`; persistent `model_save_dir` |
 
-The full arguments are in the [R reference](../reference/r-delphirf.qmd). Cross-validation of
+The full arguments are in the [DelphiRF R functions](../reference/r-delphirf.qmd). Cross-validation of
 $\lambda$, $\gamma$, and lag padding (`cv_revision_forecast()`) is available only in R.

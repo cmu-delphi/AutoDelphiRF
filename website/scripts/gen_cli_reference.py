@@ -40,7 +40,7 @@ COMMAND_NOTES = {
     "init": "Writes the raw-archive configuration template documented in "
             "[Configuration](configuration.qmd#raw-archive-configuration).",
     "web": "Starts the local browser application described in the "
-           "[Web Application guide](../web-app/index.qmd).",
+           "[Web Application guide](../tutorials/web-app.qmd).",
 }
 
 
@@ -139,7 +139,7 @@ def main() -> None:
     commands = subparsers(parser)
     lines = [
         "---",
-        'title: "Command-line interface"',
+        'title: "Commands and options"',
         'description: "Every autodelphirf subcommand, option, and default, generated from the '
         'installed argument parser."',
         "---",

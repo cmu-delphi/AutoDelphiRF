@@ -52,10 +52,10 @@ website:
         href: get-started/index.qmd
       - text: "Tutorials"
         href: tutorials/index.qmd
-      - text: "Reference"
+      - text: "Settings & Outputs"
         href: reference/index.qmd
       - text: "Web Application"
-        href: web-app/index.qmd
+        href: tutorials/web-app.qmd
       - text: "Research"
         href: research/index.qmd
       - text: "About"
@@ -87,11 +87,13 @@ website:
       style: docked
       contents:
         - tutorials/index.qmd
+        - tutorials/web-app.qmd
         - tutorials/explore-archive.qmd
         - tutorials/end-to-end.qmd
+        - tutorials/reassessment.qmd
         - tutorials/r-interface.qmd
     - id: reference
-      title: "Reference"
+      title: "Settings & Outputs"
       style: docked
       contents:
         - reference/index.qmd
@@ -100,6 +102,7 @@ website:
         - reference/outputs.qmd
         - reference/python-api.qmd
         - reference/r-delphirf.qmd
+        - reference/development.qmd
     - id: about
       title: "About"
       style: docked

@@ -1,6 +1,6 @@
 ---
 title: "Research"
-description: "Scientific motivation, the DelphiRF methodology and publication, AutoDelphiRF's contributions, citation, history, related literature, and limitations."
+description: "Scientific motivation, AutoDelphiRF's contributions, citation, history, related literature, and limitations."
 ---
 
 ## Scientific motivation
@@ -12,26 +12,9 @@ when incidence is changing quickly. Revision forecasting quantifies how much eac
 value is still expected to change, so that recent data can be used with an explicit statement of
 their uncertainty.
 
-## DelphiRF {#delphirf}
-
-DelphiRF (Delphi Revision Forecast, written Delphi-RF in the publication) is the statistical
-framework underlying AutoDelphiRF. It was developed in the Delphi Research Group at Carnegie Mellon
-University and published as
-
-> Tang, J., Rumack, A., Wilder, B., and Rosenfeld, R. (2025). Real-time forecasting of data
-> revisions in epidemic surveillance streams. *PLOS Computational Biology*, 21(11), e1013709.
-> <https://doi.org/10.1371/journal.pcbi.1013709>
-
-DelphiRF models the revision process with nonparametric quantile regression on features of the
-revision history, without assuming an explicit generative model of reporting, and applies to both
-counts and fractions. The article evaluates it on daily COVID-19 indicators and on weekly dengue
-and influenza-like-illness data. The data and code used in the article are available at
-<https://github.com/cmu-delphi/data-revisions-forecasting-paper>, and the R implementation at
-<https://github.com/cmu-delphi/DelphiRF>.
-
 ## AutoDelphiRF's contributions
 
-AutoDelphiRF incorporates DelphiRF as its modeling backend and contributes the methodology and
+AutoDelphiRF incorporates [DelphiRF](https://doi.org/10.1371/journal.pcbi.1013709) (Tang et al., 2025) as its modeling backend and contributes the methodology and
 software needed to apply it to a new indicator without manual configuration and to evaluate it
 reproducibly:
 

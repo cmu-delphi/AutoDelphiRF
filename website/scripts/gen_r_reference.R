@@ -188,7 +188,7 @@ render_topic <- function(file, access, caller) {
 description <- read.dcf(file.path(checkout, "DESCRIPTION"))
 lines <- c(
   "---",
-  'title: "DelphiRF R reference"',
+  'title: "DelphiRF R functions"',
   'description: "The R functions of the DelphiRF modeling framework that underpin AutoDelphiRF, generated from the package documentation."',
   "---",
   "",

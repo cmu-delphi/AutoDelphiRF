@@ -12,7 +12,7 @@ quarto render website                               # build into website/_site/
 python website/scripts/check_links.py website/_site # internal links and anchors
 ```
 
-- Pages: `index.qmd`, `get-started/`, `tutorials/`, `reference/`, `web-app/`,
+- Pages: `index.qmd`, `get-started/`, `tutorials/`, `reference/`,
   `research/`, `about/`, `developers/`.
 - `reference/cli.qmd` and `reference/python-api.qmd` are generated at every render from the
   installed package (`scripts/gen_cli_reference.py`, `scripts/gen_python_reference.py`) and are

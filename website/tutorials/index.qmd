@@ -3,7 +3,13 @@ title: "Tutorials"
 description: "Reproducible, worked examples of AutoDelphiRF analyses."
 ---
 
-The tutorials use public example data shipped with AutoDelphiRF and DelphiRF. Each states how
+::: {.callout-tip}
+## New to AutoDelphiRF, or not a programmer?
+Start with [Try it in the web application](web-app.qmd): four screens take you from a data file
+to forecasts and their accuracy, without writing code, and your data never leave your computer.
+:::
+
+The other tutorials use public example data shipped with AutoDelphiRF and DelphiRF. Each states how
 its results were produced:
 
 - <span class="fig-kind empirical">Executed at build</span> results are computed from the
@@ -11,10 +17,12 @@ its results were produced:
 - <span class="fig-kind schematic">Recorded run</span> results come from a documented run of the
   stated command, saved as small tables or text, because the website build does not install R.
 
-| Tutorial | What it covers | Results |
+| Workflow step | Tutorial and what it covers | Results |
 |---|---|---|
-| [Exploring a revision archive and choosing a target lag](explore-archive.qmd) | Loading an archive, the reporting triangle, revision trajectories, diagnosis, and target-lag evidence. | Executed at build |
-| [End-to-end revision forecasting](end-to-end.qmd) | A complete retrospective analysis: configuration, run, forecasts, accuracy by lag and origin, calibration, pooling, and updates. | Recorded run |
+| [Try it in the web application](web-app.qmd) | *No code needed.* The whole workflow in four screens of the local web application, with your own data or the example file. | Guide |
+| [Pre-forecast diagnosis](explore-archive.qmd) | *Exploring a revision archive and choosing a target lag.* Loading an archive, the reporting triangle, revision trajectories, diagnosis, and target-lag evidence. | Executed at build |
+| [Revision forecasting](end-to-end.qmd) | *End-to-end revision forecasting.* A complete retrospective analysis: configuration, run, forecasts, accuracy by lag and origin, calibration, pooling, and updates. | Recorded run |
+| [Post-forecast assessment](reassessment.qmd) | *Reassessing issued forecasts.* What reassessment computes, the files it writes, and how to read flag precision and false omission by age, on the synthetic example from the homepage. | Recorded run |
 | [Advanced: the DelphiRF R interface](r-interface.qmd) | Using DelphiRF's backtest, preprocessing, and model functions directly in R. | Recorded run |
 
 The example archive (`examples/my_archive.csv`) is a compact outpatient-fraction archive with

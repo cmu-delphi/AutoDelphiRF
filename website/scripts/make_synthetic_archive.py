@@ -15,12 +15,12 @@ is taken from real data.
   reported at each lag to the value at lag 60:
 
   - a completeness curve: the median ratio at each lag, made non-decreasing
-    (about 72% of the final value in the first days, 96% after a week);
+    (about 72% of the target value in the first days, 96% after a week);
   - a reference-weekday effect on early releases: the median deviation of each
     weekday's early ratios (Sunday reference dates, for example, are first
     reported much less completely);
   - a dependence on the epidemic trend: for each lag, the slope of the log
-    ratio on the 7-day log growth of the final values (within each real
+    ratio on the 7-day log growth of the target values (within each real
     location). Early releases are less complete while values rise and more
     complete while they fall, so provisional values lag behind turning points;
   - a slow drift of the whole pattern over time: on each calendar date, the
@@ -71,7 +71,7 @@ def real_revision_ratios(path: Path) -> tuple[pd.DataFrame, pd.Series]:
     return ratios[keep], wide.loc[keep, TARGET_LAG]
 
 
-def revision_pattern(ratios: pd.DataFrame, final: pd.Series
+def revision_pattern(ratios: pd.DataFrame, target: pd.Series
                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, pd.DataFrame]:
     """Completeness curve, robust log spread by lag, weekday effect on early
     releases, slope of the log ratio on 7-day log growth by lag, and the drift
@@ -83,7 +83,7 @@ def revision_pattern(ratios: pd.DataFrame, final: pd.Series
     early = log_ratios.iloc[:, :4]
     weekday = pd.to_datetime(early.index.get_level_values("time_value")).dayofweek
     effect = early.sub(early.median(), axis=1).groupby(weekday).median().mean(axis=1)
-    growth = np.log(final).groupby(level="geo_value").diff(7).clip(-1, 1)
+    growth = np.log(target).groupby(level="geo_value").diff(7).clip(-1, 1)
     known = growth.notna()
     x = growth[known]
     y = log_ratios[known]
@@ -139,10 +139,10 @@ def main() -> None:
     arguments = parser.parse_args()
 
     rng = np.random.default_rng(SEED)
-    ratios, real_final = real_revision_ratios(arguments.source)
-    completeness, spread, weekday_effect, growth_slope, drift = revision_pattern(ratios, real_final)
+    ratios, real_target = real_revision_ratios(arguments.source)
+    completeness, spread, weekday_effect, growth_slope, drift = revision_pattern(ratios, real_target)
     references = pd.date_range(FIRST_REFERENCE, LAST_REPORT, freq="D")
-    final, level = mature_values(references, rng)
+    target, level = mature_values(references, rng)
     log_level = np.log(level)
     growth = np.concatenate([np.zeros(7), log_level[7:] - log_level[:-7]])
 
@@ -173,7 +173,7 @@ def main() -> None:
             report = reference + pd.Timedelta(days=int(lag))
             if report > LAST_REPORT:
                 break
-            rows.append((reference, report, round(float(final[i] * np.exp(log_factor[i, lag])), 4)))
+            rows.append((reference, report, round(float(target[i] * np.exp(log_factor[i, lag])), 4)))
     frame = pd.DataFrame(rows, columns=["reference_date", "report_date", "value"])
     frame.insert(0, "geo_value", "synthetic")
     frame["reference_date"] = frame.reference_date.dt.strftime("%Y-%m-%d")

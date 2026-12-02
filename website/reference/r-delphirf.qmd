@@ -1,5 +1,5 @@
 ---
-title: "DelphiRF R reference"
+title: "DelphiRF R functions"
 description: "The R functions of the DelphiRF modeling framework that underpin AutoDelphiRF, generated from the package documentation."
 ---
 

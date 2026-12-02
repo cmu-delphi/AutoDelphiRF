@@ -153,53 +153,143 @@ figure.figure, .quarto-figure {
   padding-left: 0.75rem;
   margin: 1.25rem 0 1.75rem 0;
 }
-.quick-links {
+// Homepage workflow: four selectable stages with a details panel.
+// Homepage workflow. Follows delphidocs: white ground, 2px Berkeley-blue rules
+// (as under the navbar, above the footer, and beside the table of contents),
+// serif headings, skibo-red accents, and the template's 10% skibo-red hover.
+.wf { margin: 1rem 0 2rem 0; }
+.wf-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 2px solid $delphi-berkeley-blue;
+  border-bottom: 1px solid $table-border-color;
+}
+.wf-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  text-align: left;
+  margin-top: -2px;
+  padding: 0.85rem 1.4rem 0.9rem 1rem;
+  background: transparent;
+  border: 0;
+  border-top: 4px solid transparent;
+  border-radius: 0;
+  color: $delphi-fg;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.wf-step + .wf-step { border-left: 1px solid $table-border-color; }
+.wf-step:hover { background: rgba($delphi-skibo-red, 0.1); }
+.wf-step:focus-visible { outline: 2px solid $delphi-highlands-blue; outline-offset: -2px; }
+.wf-step .wf-num {
+  font-family: $headings-font-family;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #6b7280;
+}
+.wf-step .wf-name {
+  font-family: $headings-font-family;
+  font-weight: 600;
+  font-size: 1.12rem;
+  line-height: 1.2;
+  color: $delphi-berkeley-blue;
+}
+.wf-step .wf-sub { font-size: 0.82rem; line-height: 1.35; color: #4a5563; }
+// Chevrons between the steps.
+.wf-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  right: 0.55rem;
+  top: 50%;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-top: 1.5px solid $delphi-berkeley-blue;
+  border-right: 1.5px solid $delphi-berkeley-blue;
+  transform: translateY(-50%) rotate(45deg);
+  opacity: 0.55;
+}
+.wf-step[aria-selected="true"] { border-top-color: $delphi-skibo-red; }
+.wf-step[aria-selected="true"] .wf-num,
+.wf-step[aria-selected="true"] .wf-name { color: $delphi-skibo-red; }
+.wf-panel {
+  border-left: 2px solid $delphi-berkeley-blue;
+  padding: 0.2rem 0 0.1rem 1.25rem;
+  margin-top: 1.25rem;
+}
+.wf-panel[hidden] { display: none; }
+.wf-figure { margin: 0.5rem 0 1rem 0; max-width: 640px; }
+.wf-figure svg { max-width: 100%; height: auto; }
+.wf-figure figcaption { font-size: 0.85rem; color: #4a5563; margin-top: 0.35rem; }
+.wf-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 1rem 0 2rem 0;
-  padding-left: 0;
-  list-style: none;
+  gap: 0.3rem 1.1rem;
+  font-size: 0.84rem;
+  margin-top: 0.3rem;
 }
-.quick-links a {
+.wf-legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.wf-legend .sw {
   display: inline-block;
-  padding: 0.4rem 0.85rem;
-  border: 1px solid $delphi-skibo-red;
-  border-radius: $border-radius;
-  font-weight: 600;
-  font-size: 0.93rem;
+  width: 0.95rem;
+  height: 0.95rem;
+  border-radius: 2px;
 }
-.quick-links a.primary {
-  background: $delphi-skibo-red;
-  color: #fff;
-}
-.quick-links a:hover { text-decoration: none; background: rgba(148, 17, 32, 0.1); }
-.quick-links a.primary:hover { background: #7a0e1a; }
-
-.workflow-steps {
-  counter-reset: step;
-  list-style: none;
-  padding-left: 0;
-}
-.workflow-steps > li {
-  counter-increment: step;
-  position: relative;
-  padding: 0.2rem 0 0.9rem 2.6rem;
-}
-.workflow-steps > li::before {
-  content: counter(step);
-  position: absolute;
-  left: 0;
-  top: 0.15rem;
-  width: 1.8rem;
-  height: 1.8rem;
-  border-radius: 50%;
-  background: $delphi-berkeley-blue;
-  color: #fff;
-  font-weight: 700;
-  text-align: center;
-  line-height: 1.8rem;
+.wf-legend .sw.ra-dot { width: 0.7rem; height: 0.7rem; border-radius: 50%; }
+// Lag-choice figure in the Diagnosis step (after the web application's).
+.lag-choice {
+  max-width: 680px;
+  margin: 0.5rem 0;
   font-size: 0.9rem;
+  .lag-slider { width: 100%; margin: 0.5rem 0; }
+  .lag-cells {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-top: 2px solid $delphi-berkeley-blue;
+    border-bottom: 1px solid $table-border-color;
+  }
+  .lag-cell {
+    display: flex; flex-direction: column; gap: 0.15rem;
+    padding: 0.55rem 0.6rem;
+    border-left: 1px solid $table-border-color;
+    span { font-size: 0.8rem; font-weight: 600; line-height: 1.25; }
+    strong { font-size: 1.25rem; color: $delphi-highlands-blue; line-height: 1.2; }
+    small { font-size: 0.76rem; font-weight: 600; }
+  }
+  .lag-cell:first-child { border-left: 0; }
+  .lag-pick strong { color: $delphi-berkeley-blue; }
+  .lag-pick small { font-weight: 400; color: #4a5563; }
+  .within-one { background: rgba($delphi-highlands-blue, 0.14); small { color: #2c6e2f; } }
+  .within-ten { background: rgba($delphi-highlands-blue, 0.06); small { color: #2c6e2f; } }
+  .above-ten small { color: $delphi-skibo-red; }
+}
+@media (max-width: 767.98px) {
+  .lag-choice .lag-cells { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lag-choice .lag-cell:nth-child(4) { border-left: 0; }
+  .lag-choice .lag-cell:nth-child(n+4) { border-top: 1px solid $table-border-color; }
+}
+.forecast-explorer.ra {
+  margin: 0.75rem 0 0.5rem 0;
+  max-width: 680px;
+  text-align: left;
+  .ra-slider { width: 100%; margin: 0.3rem 0 0.4rem 0; }
+  .wf-legend { justify-content: flex-start; }
+  select { font: inherit; padding: 0.1rem 0.3rem; border: 1px solid #c9d3e0;
+           border-radius: $border-radius; color: $delphi-fg; background: #fff; }
+  .ra-summary { margin: 0.5rem 0 0 0; font-size: 0.9rem; }
+}
+.wf-legend .sw.future { background: #fff; border: 1px dashed #b9c1cc; }
+.wf-legend .sw.future-target { background: #fff; border: 1.5px dashed #941120; }
+@media (max-width: 767.98px) {
+  .wf-steps { grid-template-columns: minmax(0, 1fr); }
+  .wf-step { margin-top: 0; border-top: 0; border-left: 4px solid transparent; padding: 0.65rem 1rem; }
+  .wf-step + .wf-step { border-left: 4px solid transparent; border-top: 1px solid $table-border-color; }
+  .wf-step[aria-selected="true"] { border-left-color: $delphi-skibo-red; }
+  .wf-step:not(:last-child)::after { display: none; }
+  .wf-panel { padding-left: 0.9rem; }
 }
 .status-table td:first-child { white-space: nowrap; font-weight: 600; }
 
@@ -246,7 +336,6 @@ mjx-container[display="true"] {
 
 // Mermaid diagrams: keep labels legible rather than shrinking wide graphs.
 pre.mermaid, .mermaid-js { text-align: center; }
-.home-pipeline-figure svg, #fig-home-pipeline svg { max-width: 760px !important; }
 
 // The homepage shows its own lede; its front-matter description is metadata only.
 body.home .quarto-title-block .description, body.home #title-block-header .description {

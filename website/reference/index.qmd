@@ -1,15 +1,19 @@
 ---
-title: "Reference"
-description: "Technical reference for AutoDelphiRF's command line, configuration files, outputs, Python API, and the DelphiRF R functions it uses."
+title: "Settings and outputs"
+description: "Look up AutoDelphiRF's commands and their options, configuration files, output files, Python API, and the DelphiRF R functions it uses."
 ---
 
-| Reference | Contents | How it is maintained |
+Look up the exact commands, options, settings, and output files here. To learn the workflow,
+start with [Get Started](../get-started/index.qmd) and the [tutorials](../tutorials/index.qmd).
+
+| Page | What you find there | How it is kept up to date |
 |---|---|---|
-| [Command-line interface](cli.qmd) | Every `autodelphirf` subcommand, option, and default. | Generated from `autodelphirf.app.cli.build_parser()` at every website build. |
+| [Commands and options](cli.qmd) | Every `autodelphirf` subcommand, option, and default. | Generated from `autodelphirf.app.cli.build_parser()` at every website build. |
 | [Configuration](configuration.qmd) | The raw-archive configuration (`--raw-config`), the dataset configuration written by preparation, and the resolved configuration. | Written from the validation code in `app/cli.py`, `core/config.py`, and `pre_diagnosis/preparation.py`. |
 | [Output files](outputs.qmd) | Every file a run writes and the columns of the prediction table. | Written from `workflow/run.py` and the run outputs. |
 | [Python API](python-api.qmd) | Functions, classes, and constants exported by `autodelphirf`. | Generated from signatures and docstrings at every website build. |
-| [DelphiRF R reference](r-delphirf.qmd) | The R functions that underpin AutoDelphiRF, marked by how AutoDelphiRF uses them. | Generated from DelphiRF's Rd files by `scripts/gen_r_reference.R`. |
+| [DelphiRF R functions](r-delphirf.qmd) | The R functions that underpin AutoDelphiRF, marked by how AutoDelphiRF uses them. | Generated from DelphiRF's Rd files by `scripts/gen_r_reference.R`. |
+| [In development: quantile-adaptive pooling](development.qmd) | Settings and behaviour on the unmerged `quantile-adaptive-pooling` branch. | Written from that branch's code and commit history; removed or merged into the pages above when the branch is merged. |
 
 ## Stability of interfaces
 

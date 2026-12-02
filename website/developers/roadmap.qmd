@@ -14,10 +14,9 @@ or omits because they could not be verified from the code, tests, or public sour
 | Priority | Item | Where | What is needed |
 |---|---|---|---|
 | High | Software citation | [Research](../research/index.qmd#citation) | Confirm the author list of the software citation and consider adding a `CITATION.cff` to the repository. |
-| Medium | Summary of the DelphiRF article | [Research](../research/index.qmd#delphirf) | Confirm the one-paragraph summary of the article's scope and datasets. |
 | Medium | Docstrings that cite internal documents | [Python API](../reference/python-api.qmd) | Several docstrings refer to thesis chapters, equation numbers, or a "model-free spec" (for example "Sec. 3.2.5", "Ch. 2"). These appear verbatim in the generated reference; reword them or link the cited documents once public. |
 | Low | Command help text | [CLI](../reference/cli.qmd#diagnose) | `autodelphirf diagnose --help` mentions a "genuine-revision rate" and a "recommended target lag", while the diagnosis reports a suggested range and never recommends a lag. Updating `app/cli.py` would correct the generated page. |
-| Low | Web application text | [Web application](../web-app/index.qmd) | The method-selection step says the non-default methods "fit forests"; no forest model exists. Update `resources/web/index.html`. |
+| Low | Web application text | [Web application](../tutorials/web-app.qmd) | The method-selection step says the non-default methods "fit forests"; no forest model exists. Update `resources/web/index.html`. |
 | Low | Deprecated option | [Configuration](../reference/configuration.qmd#preprocessing) | `--confirm-target-lag` / `confirm_target_lag` is documented as a deprecated compatibility flag; decide whether to remove it. |
 | Medium | DelphiRF README | DelphiRF repository | A proposed section relating DelphiRF to AutoDelphiRF and pointing to this website is in `website/developers/proposals/delphirf-readme.patch` (applies to `README.Rmd` and `README.md` on `refactor-clean`; no existing content is removed). Review and apply in the DelphiRF repository. |
 | Low | Institutional branding | site theme | The site uses Delphi's documentation colours and fonts and a text affiliation, with no CMU or Delphi logo. Add a logo only with approval for its use. |

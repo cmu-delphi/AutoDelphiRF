@@ -1,5 +1,6 @@
 ---
-title: "End-to-end revision forecasting"
+title: "Revision forecasting"
+subtitle: "End-to-end revision forecasting"
 description: "A complete, verified AutoDelphiRF analysis of the example outpatient-fraction archive: configuration, run, forecasts, accuracy, calibration, pooling, and operational updates."
 ---
 
@@ -29,7 +30,7 @@ over = boot[(boot.subset == "overall") & (boot.metric == "mean AE")].iloc[0]
 ```
 
 This tutorial runs AutoDelphiRF on the example archive from start to finish and interprets the
-results. It continues [Exploring a revision archive](explore-archive.qmd).
+results. It continues [Pre-forecast diagnosis](explore-archive.qmd).
 
 ::: {.callout-note}
 ## How the results on this page were produced

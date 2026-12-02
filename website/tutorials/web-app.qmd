@@ -1,0 +1,125 @@
+---
+title: "Try it in the web application"
+subtitle: "AutoDelphiRF step by step, without writing code"
+description: "A plain-language guide to the AutoDelphiRF web application: your data stays on your computer, and four screens take you from a data file to forecasts and their accuracy."
+aliases:
+  - ../web-app/index.html
+---
+
+::: {.callout-important}
+## Your data stays on your computer
+
+- The web application runs **only on your own computer**. It opens in your web browser, but it
+  is not a website: nothing you load into it is uploaded or sent anywhere.
+- Your file is copied into a folder on your computer, and all results are saved in that same
+  folder (`autodelphirf_work`, in the folder where you started the application).
+- Only your own browser, on the same computer, can use it while it is open.
+- This documentation website never sees your data either. The
+  [interface demonstration](../demo.html) shows what the screens look like, using no data at
+  all.
+:::
+
+The web application is the easiest way to try AutoDelphiRF. It guides you through four screens,
+explains each choice in plain words with a figure, and runs the same analysis as the command
+line. You do not need to write any code.
+
+## What you need
+
+- **AutoDelphiRF installed on your computer.** This is done once, following
+  [Installation](../get-started/installation.qmd). If you are not comfortable with installing
+  software from a terminal, ask a colleague who is; after that, using the application needs no
+  technical knowledge.
+- **A data file** with the history of your indicator: every time a value was reported or
+  revised, one row recording the date the value is about, the date it was reported, the place,
+  and the value. CSV, compressed CSV, and Parquet files work. To try the application without your
+  own data, use the example file `examples/my_archive.csv` that comes with AutoDelphiRF.
+
+## Start the application
+
+Open a terminal and type:
+
+```bash
+autodelphirf web
+```
+
+Your browser opens the application. Keep the terminal open while you use it; close it (or press
+`Ctrl+C` in it) when you are done.
+
+## The four screens
+
+A progress bar at the top shows where you are; click a screen you have already completed to go back to it.
+
+### 1. Your data
+
+Drop your file onto the page. The application guesses which column holds which information (the
+date a value is about, the date it was reported, the place, and the value) and shows its guess;
+correct anything it got wrong. If your value is a share, such as COVID visits out of all visits,
+you can give the two counts and the application divides them for you. Then click
+**Diagnose this archive**.
+
+### 2. How long values take to settle
+
+The application describes how your data are reported: how much early values change, and on
+which days reports arrive. It then asks the one question only you can answer: **how long after
+a date should we wait before treating its value as settled?** That value is what will be
+forecast. A figure shows how close values were to their settled value after each number of
+days, and a shaded range suggests sensible waiting times. Pick a waiting time from the table and
+click **Use this target lag**. The choice is always yours; the application never picks one for
+you.
+
+### 3. Recreate past forecasts
+
+To show how well forecasting would have worked, the application goes back in time and makes the
+forecasts it could have made on each past day, using only the data available then. It proposes
+how much history to learn from and how often to update the model; the defaults are a good
+start (**Use this schedule**). It compares AutoDelphiRF with a simple baseline, "trust the latest report". Click
+**Run the experiment**; progress appears on the page, and a run can be stopped and resumed. A run can take from
+minutes to hours, depending on the size of your data.
+
+### 4. See the results
+
+Figures show how far the forecasts were from the settled values, for each number of days after
+the date, for each place, and over time, next to the simple baseline. Where AutoDelphiRF's line
+is lower, its forecasts were closer. Errors can be shown in the units of your data or as
+percentages, which makes large and small places comparable.
+
+All results are also saved in the `autodelphirf_work` folder, so you can open them later or
+share them with a colleague.
+
+## When to ask for the command line
+
+The application covers a first analysis of one indicator. For regular updates as new data
+arrive, scheduled or scripted runs, or files larger than 2 GB, a technical user can continue
+from the same results with the [command line](../get-started/first-forecast.qmd).
+
+::: {.callout-note collapse="true"}
+## For technical users: options and security
+
+`autodelphirf web` starts a server at <http://127.0.0.1:8765>.
+
+| Option | Default | Effect |
+|---|---|---|
+| `--port` | `8765` | Port to listen on; `0` picks a free port. |
+| `--out` | `./autodelphirf_work` | Working directory for uploads, prepared data, and results. |
+| `--no-browser` | off | Do not open a browser automatically. |
+| `--host` | `127.0.0.1` | Address to bind. Change only on a network you control. |
+| `--verbose` | off | Log every HTTP request. |
+
+The application is a single-session tool for one person at one computer (`app/web.py`):
+
+- it binds `127.0.0.1` unless another host is given explicitly, and warns if one is;
+- every API request must carry a session token generated at start-up and embedded in the page,
+  so other programs on the machine cannot drive it by knowing the port;
+- the `Host` header is checked against the bound address, which blocks DNS-rebinding attacks
+  from web pages in the same browser;
+- uploads are limited to 2 GB and file names reduced to a safe form;
+- the page talks only to the local process.
+
+Because the server runs programs and writes files on behalf of whoever can reach it, do not
+expose it on a shared or public network. Diagnosis works without R; preparation and runs need
+R and DelphiRF, which the first screen checks for. The results figures are drawn from
+`results/web_tables/`; the other outputs are those of a command-line run
+([outputs](../get-started/outputs.qmd)). Configuration files give access to settings the
+application does not show, such as explicit weekday groups and retraining calendars
+([configuration](../reference/configuration.qmd)).
+:::

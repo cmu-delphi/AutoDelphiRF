@@ -51,8 +51,8 @@ Practical requirements:
 
 | Interface | Use it when | Guide |
 |---|---|---|
-| Local web application (`autodelphirf web`) | You want each decision presented with its evidence, step by step. | [Web Application](../web-app/index.qmd) |
-| Command line (`autodelphirf …`) | You want reproducible runs, scripting, or operational updates. | [CLI reference](../reference/cli.qmd) |
+| Local web application (`autodelphirf web`) | You want each decision presented with its evidence, step by step. | [Web Application](../tutorials/web-app.qmd) |
+| Command line (`autodelphirf …`) | You want reproducible runs, scripting, or operational updates. | [Commands and options](../reference/cli.qmd) |
 | Configuration file (`--raw-config`) | You want the complete analysis recorded in one JSON file. | [Configuration](../reference/configuration.qmd) |
 
 All three call the same Python pipeline, which in turn calls the installed DelphiRF R package

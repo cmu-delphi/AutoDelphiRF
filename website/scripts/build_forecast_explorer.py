@@ -8,6 +8,9 @@ This script reduces that run's ``predictions.csv.gz`` to a compact JSON file:
   provisional value and the forecast quantiles;
 * ``eventual``: the value at the target lag of each reference date, stored once
   (it does not depend on the issue date);
+* ``reassessment_by_age``: the run's ``reassessment_by_age.csv`` (flag
+  precision, false omission rate, and sensitivity by days since issue, with
+  bootstrap intervals);
 * provenance fields recorded with the run.
 
 Values of a fraction are written in percent, counts in reporting units, rounded
@@ -70,6 +73,10 @@ def main() -> None:
         })
     eventual = (rows.dropna(subset=["truth"]).drop_duplicates("reference_date")
                 .sort_values("reference_date"))
+    by_age = pd.read_csv(arguments.results / "reassessment_by_age.csv")
+    by_age_fields = ["age", "n", "base", "flag_rate", "precision", "prec_lo", "prec_hi",
+                     "false_omission", "for_lo", "for_hi", "sensitivity", "sens_lo", "sens_hi",
+                     "lead"]
     payload = {
         "geo": arguments.geo,
         "method": arguments.method,
@@ -79,6 +86,10 @@ def main() -> None:
         "issues": issues,
         "eventual": [[d.strftime("%Y-%m-%d"), v]
                      for d, v in zip(eventual.reference_date, eventual.truth)],
+        "reassessment_by_age": {
+            "fields": by_age_fields,
+            "rows": by_age[by_age_fields].round(4).values.tolist(),
+        },
         "provenance": {
             "generated_on": str(date.today()),
             "autodelphirf_version": __import__("autodelphirf").__version__,

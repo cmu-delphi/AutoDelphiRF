@@ -11,7 +11,7 @@ labels were replaced; dates, denominators, and revision timing are retained. The
 assume a [development installation](installation.qmd#development-installation) and are run
 from the repository root.
 
-The [end-to-end tutorial](../tutorials/end-to-end.qmd) runs the same analysis and interprets
+The [revision forecasting tutorial](../tutorials/end-to-end.qmd) runs the same analysis and interprets
 its results in detail.
 
 ## Step 1: inspect the archive
@@ -156,7 +156,7 @@ autodelphirf web
 
 opens <http://127.0.0.1:8765>. Load `examples/my_archive.csv`, map `time_value`,
 `issue_date`, `geo_value`, and the two value columns, then follow the steps described in the
-[Web Application guide](../web-app/index.qmd).
+[Web Application guide](../tutorials/web-app.qmd).
 
 :::
 

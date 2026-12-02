@@ -37,8 +37,8 @@ description: "Every file written by autodelphirf prepare, run, update, and asses
 | `calibration_strategy_comparison.csv` | Coverage, width, miss direction, and WIS for base, endpoint, and mapping strategies. |
 | `quantile_reliability.csv` | Empirical share of targets at or below each quantile, per strategy and method. |
 | `pit_diagnostics.csv.gz` | Interval-censored PIT per forecast: `pit_lower`, `pit_upper`, `pit_midpoint`, `pit_bin`, `pit_tied`, `pit_tied_quantiles`. |
-| `reassessment_decisions.csv.gz` | One row per pair of forecasts of the same target 1–14 days apart: flag, normalized jump, and the earlier forecast's interval miss. |
-| `reassessment_by_age.csv` | Reassessment performance by days since issue, with bootstrap intervals. |
+| `reassessment_decisions.csv.gz` | One row per pair of forecasts of the same target 1–14 days apart: flag and its direction, the newest forecast's probability that the value falls below or above the earlier 80% interval (`p_below`, `p_above`, `p_out`), and the earlier forecast's interval miss. |
+| `reassessment_by_age.csv` | Reassessment performance by days since issue, overall and by direction, with bootstrap intervals. |
 | `web_tables/web_metrics_by_lag.csv`, `web_metrics_by_origin_lag.csv`, `web_metrics_by_location.csv` | Location-balanced score summaries used by the web application. |
 | `forecast_assessment_status.json` | Updates only: scope of the update's assessment and counts of targets resolved, corrected, and still withheld. |
 

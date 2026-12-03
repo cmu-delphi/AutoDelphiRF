@@ -292,6 +292,9 @@ These top-level fields control RevRoute training and forecasting:
   and not penalized; the forecasts add `Z_l` back. It needs a DelphiRF with
   `revision_offset`. On NHSN it changed the weighted interval score by less
   than 0.1%.
+- `"prepare_workers"` (default `1`) prepares that many locations in parallel
+  (forked processes; not on Windows). It changes only the runtime: every
+  location's triangle is the same as when the locations are prepared in turn.
 - `"revroute_pool_workers"` and `"revroute_fit_cores"` set how many processes
   are used within one origin for the nine pooling runs and for the DelphiRF
   fits. Both default to `1`. They change only the runtime, never the results.

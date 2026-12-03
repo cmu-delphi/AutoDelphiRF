@@ -192,6 +192,8 @@ class PreparationSpec:
     backtest_by_origin: bool = False
     #: DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset (changes results).
     delphirf_revision_offset: bool = False
+    #: Processes preparing locations in parallel (runtime only; not part of the R spec).
+    prepare_workers: int = 1
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -390,7 +392,8 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, revroute_pool_workers: int = 1,
                revroute_fit_cores: int = 1, revroute_pool_resolution: float = 0.0,
                backtest_by_origin: bool = False,
-               delphirf_revision_offset: bool = False) -> PreparationSpec:
+               delphirf_revision_offset: bool = False,
+               prepare_workers: int = 1) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -411,7 +414,8 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         raise PreparationError(f"revroute_pool_rule must be one of {list(REVROUTE_POOL_RULES)}, "
                                f"got {revroute_pool_rule!r}")
     for setting, value in (("revroute_pool_workers", revroute_pool_workers),
-                           ("revroute_fit_cores", revroute_fit_cores)):
+                           ("revroute_fit_cores", revroute_fit_cores),
+                           ("prepare_workers", prepare_workers)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise PreparationError(f"{setting} must be a positive integer, got {value!r}")
     if not isinstance(backtest_by_origin, bool):
@@ -571,6 +575,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         revroute_fit_cores=revroute_fit_cores, revroute_pool_resolution=revroute_pool_resolution,
         backtest_by_origin=backtest_by_origin,
         delphirf_revision_offset=delphirf_revision_offset,
+        prepare_workers=prepare_workers,
         overrides=tuple(dict.fromkeys(overrides)),
         diagnosis={**diagnosis, "user_confirmed_target_lag": bool(confirm_target_lag),
                    "final_target_lag": resolved_lag})
@@ -607,6 +612,8 @@ def run_r_bridge(spec: PreparationSpec, on_output=None, should_stop=None) -> Non
         json.dump(spec.to_r_spec(), handle, indent=2)
         spec_path = Path(handle.name)
     command = [executable, str(script), str(spec_path)]
+    if getattr(spec, "prepare_workers", 1) > 1:
+        command.append(str(int(spec.prepare_workers)))
     try:
         if on_output is None:
             returncode = subprocess.run(command, check=False).returncode

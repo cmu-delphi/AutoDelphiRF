@@ -78,7 +78,8 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
                "preprocessing", "retraining", "model_methods",
                "genuine_training", "genuine_testing", "revroute_min_pool_rows",
                "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores",
-               "revroute_pool_resolution", "backtest_by_origin", "delphirf_revision_offset"}
+               "revroute_pool_resolution", "backtest_by_origin", "delphirf_revision_offset",
+               "prepare_workers"}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -183,7 +184,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
             raise ValueError("raw dataset config delphirf_revision_offset must be true or false")
         arguments.delphirf_revision_offset = raw["delphirf_revision_offset"]
     # Compute settings: processes only, never results, so they are not frozen.
-    for name in ("revroute_pool_workers", "revroute_fit_cores"):
+    for name in ("revroute_pool_workers", "revroute_fit_cores", "prepare_workers"):
         if name in raw:
             value = raw[name]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -325,7 +326,8 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
         revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
         backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
-        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", False))
+        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", False),
+        prepare_workers=getattr(arguments, "prepare_workers", 1))
 
 
 def _report_diagnosis(diagnosis: dict) -> None:

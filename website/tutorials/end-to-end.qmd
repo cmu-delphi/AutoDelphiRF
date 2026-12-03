@@ -61,6 +61,51 @@ configuration `examples/my_archive.json` (shown in full in
 | Origins | 29 Oct, 28 Nov, and 28 Dec 2021, every 30 days | A short calendar that keeps the example fast. |
 | Methods | `delphirf` and `baseline_null` | RevRoute–DelphiRF and the carry-forward reference. |
 
+### Recreating past forecasts: rolling training and evaluation
+
+To measure how well forecasting would have worked, `autodelphirf run` recreates the forecasts
+that could have been made in the past. It does not fit one model to the whole archive: at each
+*retraining origin*, a report date, it trains only on the reports available on that date and
+then forecasts the reports that follow, until the next origin. Retraining then moves forward and
+repeats. Because no forecast uses information from after its report date, the errors measured
+this way are those a real-time user would have seen.
+
+```{python}
+#| label: fig-e2e-rolling
+#| fig-cap: "How rolling training and evaluation work in this example (configuration `examples/my_archive.json`). At each retraining origin (a report date, red), the model is trained on the reference dates whose target value (at lag 60) was reported in the preceding 180 days (blue), using only reports available on the origin, and then forecasts the reports of the next 30 days (grey), until the next origin."
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+
+origins = pd.to_datetime(["2021-10-29", "2021-11-28", "2021-12-28"])
+W, R, L = 180, 30, 60
+fig, ax = plt.subplots(figsize=(8.2, 2.6))
+for i, origin in enumerate(origins):
+    yrow = len(origins) - 1 - i
+    ax.barh(yrow, W, left=origin - pd.Timedelta(days=W), height=0.5,
+            color=docfigs.HIGHLANDS_BLUE, alpha=0.35, label="Training window: targets reported in these 180 days" if i == 0 else None)
+    ax.barh(yrow, R, left=origin, height=0.5, color=docfigs.GREY, alpha=0.45,
+            label="Forecast and evaluated" if i == 0 else None)
+    ax.plot([origin, origin], [yrow - 0.32, yrow + 0.32], color=docfigs.SKIBO_RED, lw=2.5,
+            label="Retraining origin" if i == 0 else None)
+    ax.text(origin - pd.Timedelta(days=W + 4), yrow, origin.strftime("%-d %b %Y"),
+            ha="right", va="center", fontsize=9)
+ax.set_yticks([])
+ax.set_ylim(-0.6, len(origins) - 0.2)
+ax.set_xlim(origins[0] - pd.Timedelta(days=W + 75), origins[-1] + pd.Timedelta(days=R + 8))
+ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2))
+ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+ax.set_xlabel("Report date")
+ax.grid(False)
+for side in ("left", "right", "top"):
+    ax.spines[side].set_visible(False)
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 0.98), ncol=3, frameon=False, fontsize=8.5, handlelength=1.4, columnspacing=1.2)
+```
+
+The training window $W$ and the retraining interval are the two settings of this schedule.
+Revision patterns usually do not change every day, so retraining less often than new reports
+arrive saves computation; retraining more often adapts faster when reporting changes. The
+forecasts of every origin are scored once their target values are reported.
+
 ## 2. Run it
 
 From the repository root, with AutoDelphiRF and DelphiRF [installed](../get-started/installation.qmd):

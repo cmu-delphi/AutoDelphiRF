@@ -488,8 +488,7 @@ over time. The [pre-forecast diagnosis tutorial](tutorials/explore-archive.qmd) 
 
 ::: {#wf-forecast .wf-panel role="tabpanel" aria-labelledby="wf-tab-forecast" hidden="hidden"}
 
-**What happens.** At each retraining origin, and using only the reports available on that date,
-AutoDelphiRF:
+**What happens.** Using only the reports available on a report date, AutoDelphiRF:
 
 1. builds revision features with [DelphiRF](https://doi.org/10.1371/journal.pcbi.1013709), the revision
    forecasting framework developed at Delphi [@tang2025realtime];
@@ -498,21 +497,108 @@ AutoDelphiRF:
 4. forecasts, for every recent provisional value, its *target value*: the value that will be
    reported at the *target lag* $L$ you chose, at nine quantile levels.
 
-The models are refitted on a rolling calendar, so a retrospective run replays history exactly as
-forecasts would have been issued in real time, and `autodelphirf update` continues the same
-analysis as new reports arrive.
+A reference date is forecast again on every report date until its target is reported. As
+reports accumulate, the forecasts move toward the target and their intervals narrow
+(@fig-forecast-by-lag).
 
-**Evaluation belongs to this stage.** A forecast can be scored only once its target value is
-reported, $L$ days after its reference date. As targets become available, each forecast is scored by
-absolute error and weighted interval score, and compared with carrying the provisional value
-forward.
+```{ojs}
+//| echo: false
+//| label: fig-forecast-by-lag
+//| fig-cap: "Forecasts of one reference date (vertical line) made on three report dates, at lags 0, 3, and 7, in the synthetic archive of @fig-home-forecast. Dashed blue: values reported by that report date; black: target values (reported 60 days after each reference date); red bars: the forecast of the selected reference date's target (median, with 50%, 80%, and 95% intervals). Drag the slider to choose another reference date. Genuine AutoDelphiRF forecasts; illustration only."
+{
+  const day = 864e5;
+  const utc = s => new Date(s + "T00:00:00Z");
+  const iso = d => d.toISOString().slice(0, 10);
+  const fmt = d3.utcFormat("%-d %b");   // synthetic data: never show a year
+  const unit = explorerData.unit === "percent" ? "%" : "";
+  const lags = [0, 3, 7];
+  const byIssue = new Map(explorerData.issues.map(d => [d.date, d.rows]));
+  const target = new Map(explorerData.eventual);
+  const at = (ref, lag) => {
+    const rows = byIssue.get(iso(new Date(+ref + lag * day)));
+    if (!rows) return null;
+    return rows.map(([l, provisional, q025, q10, q25, q50, q75, q90, q975]) =>
+      ({lag: l, date: new Date(+ref + (lag - l) * day), provisional, q025, q10, q25, q50, q75, q90, q975}));
+  };
+  // Reference dates that have forecasts at every lag shown.
+  const refs = explorerData.issues.map(d => utc(d.date))
+    .filter(r => lags.every(l => byIssue.has(iso(new Date(+r + l * day)))));
+  // Start on the rise of the first wave, where early reports are furthest from their targets.
+  const firstHalf = refs.slice(0, Math.floor(refs.length / 2));
+  const peak = d3.greatest(firstHalf, r => target.get(iso(r)) ?? -Infinity);
+  const start = refs.findIndex(r => +r === +new Date(+peak - 12 * day));
+  const previous = this && this.state;
+  const state = previous ?? {index: start >= 0 ? start : 0};
 
-**What you get.** For every recent value, a forecast of the value it will reach, with
-prediction intervals, as in @fig-home-forecast. As target values are reported, each forecast's
-error is filled in and compared with simply trusting the latest report, so you can see at which
-lags the forecasts help. Every forecast issued is kept unchanged, and the fitted models are saved,
-so the values in the next report are forecast with the same settings. The
-[revision forecasting tutorial](tutorials/end-to-end.qmd) shows a complete run and its output files.
+  const root = html`<div class="forecast-explorer lag-panels">
+    <div class="fe-row"><span class="fe-date-label">Reference date</span><span class="fe-date"></span></div>
+    <input type="range" class="fe-slider" min="0" max=${refs.length - 1} step="1" aria-label="Reference date">
+    <div class="lag-panel-row"></div>
+    <div class="wf-legend">
+      <span><i class="sw" style="height:0;border-top:2px dashed #007BC0;border-radius:0"></i>Reported by the report date</span>
+      <span><i class="sw" style="height:0;border-top:2px solid #172431;border-radius:0"></i>Target values</span>
+      <span><i class="sw" style="background:rgba(148,17,32,0.55)"></i>Forecast: 50%, 80%, 95% intervals and median</span>
+    </div>
+  </div>`;
+  root.state = state;
+  const slider = root.querySelector(".fe-slider");
+  const row = root.querySelector(".lag-panel-row");
+
+  function render() {
+    const ref = refs[state.index];
+    slider.value = state.index;
+    root.querySelector(".fe-date").textContent = fmt(ref);
+    const x0 = new Date(+ref - 35 * day), x1 = new Date(+ref + 4 * day);
+    const panels = lags.map(lag => {
+      const rows = (at(ref, lag) ?? []).filter(d => d.date >= x0 && d.date <= ref);
+      return {lag, rows, f: rows.find(d => d.lag === lag)};
+    });
+    const truth = [...target].map(([d, v]) => ({date: utc(d), value: v}))
+      .filter(d => d.date >= x0 && d.date <= ref);
+    const ys = [...truth.map(d => d.value), ...panels.flatMap(p => [...p.rows.map(d => d.provisional), p.f?.q025, p.f?.q975])]
+      .filter(Number.isFinite);
+    const pad = 0.06 * (d3.max(ys) - d3.min(ys));
+    const y = [d3.min(ys) - pad, d3.max(ys) + pad];
+    const narrow = width < 640;
+    const w = narrow ? Math.min(width, 420) : Math.floor((Math.min(width, 900) - 24) / 3);
+    row.replaceChildren(...panels.map(({lag, rows, f}) => {
+      const band = (lo, hi, o) => Plot.rect(f ? [f] : [], {x1: () => new Date(+ref - 1.1 * day), x2: () => new Date(+ref + 1.1 * day),
+                                                           y1: lo, y2: hi, fill: "#941120", fillOpacity: o});
+      const plot = Plot.plot({
+        width: w, height: 230, marginLeft: 40, marginRight: 8, marginTop: 10, marginBottom: 28,
+        style: {fontFamily: "inherit", fontSize: "11px", color: "#172431"},
+        x: {type: "utc", domain: [x0, x1], ticks: 3, tickFormat: fmt, label: null},
+        y: {domain: y, grid: true, ticks: 4, label: null, tickFormat: v => `${+v.toFixed(2)}${unit}`},
+        marks: [
+          Plot.ruleX([ref], {stroke: "#002676", strokeWidth: 1, strokeDasharray: "2,3"}),
+          Plot.line(truth, {x: "date", y: "value", stroke: "#172431", strokeWidth: 1.6}),
+          Plot.line(rows, {x: "date", y: "provisional", stroke: "#007BC0", strokeWidth: 1.6, strokeDasharray: "5,3"}),
+          band("q025", "q975", 0.18), band("q10", "q90", 0.28), band("q25", "q75", 0.45),
+          Plot.ruleY(f ? [f] : [], {x1: () => new Date(+ref - 1.4 * day), x2: () => new Date(+ref + 1.4 * day),
+                                    y: "q50", stroke: "#941120", strokeWidth: 2.5}),
+        ],
+      });
+      return html`<figure class="lag-panel">
+        <div class="lag-panel-title">Report date <strong>${fmt(new Date(+ref + lag * day))}</strong> (lag ${lag})</div>
+        ${plot}</figure>`;
+    }));
+  }
+  slider.addEventListener("input", () => { state.index = +slider.value; render(); });
+  render();
+  return root;
+}
+```
+
+**Evaluating the forecasts.** Once a target value is reported, $L$ days after its reference
+date, you can see how good its forecasts were. AutoDelphiRF fills in each forecast's absolute
+error and weighted interval score, and compares them with simply trusting the latest report, so
+you can see at which lags, for which locations, and over which periods the forecasts help.
+
+**What you get.** For every recent value, a forecast of its target value with prediction
+intervals, as in @fig-home-forecast, and its error once the target is reported. Every forecast
+issued is kept unchanged, and the fitted models are saved, so `autodelphirf update` forecasts new
+reports with the same settings. The [revision forecasting tutorial](tutorials/end-to-end.qmd)
+shows a complete run, how past forecasts are recreated for evaluation, and the output files.
 
 :::
 

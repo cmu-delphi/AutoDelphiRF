@@ -413,3 +413,11 @@ svg.big-axis-labels [aria-label$="-axis label"] {
   font-size: 16px;
   font-weight: 600;
 }
+
+// Homepage: forecasts of one reference date at several lags.
+.lag-panels { max-width: 900px; text-align: left; }
+.lag-panels .fe-slider { width: 100%; }
+.lag-panels .lag-panel-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 0.4rem; }
+.lag-panels .lag-panel { margin: 0; }
+.lag-panels .lag-panel-title { font-size: 0.85rem; color: #4a5563; margin-bottom: 0.15rem; }
+.lag-panels .lag-panel-title strong { color: $delphi-berkeley-blue; }

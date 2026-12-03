@@ -47,7 +47,7 @@ archive only and are not evidence of performance on other data.
 ## 1. The analysis
 
 The example archive is an outpatient fraction (numerator `value_covid`, denominator
-`value_total`) for three pseudonymized locations, with daily reports up to lag 60. The
+`value_total`) for three locations, with daily reports up to lag 60. The
 configuration `examples/my_archive.json` (shown in full in
 [Your first revision forecast](../get-started/first-forecast.qmd)) makes these choices:
 

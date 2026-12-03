@@ -4,10 +4,8 @@ description: "Run a complete retrospective revision-forecasting analysis on the 
 ---
 
 This page runs AutoDelphiRF on the example archive included in the repository,
-`examples/my_archive.csv`. It is a compact outpatient-fraction archive with three
-pseudonymized locations (`AB`, `CD`, `EF`), covering reference dates from 2 March 2021 to
-30 April 2022. Numerators were multiplied by fixed, location-specific factors, and location
-labels were replaced; dates, denominators, and revision timing are retained. The commands below
+`examples/my_archive.csv`. It is a compact outpatient-fraction archive with three locations
+(`AB`, `CD`, `EF`), covering reference dates from 2 March 2021 to 30 April 2022. The commands below
 assume a [development installation](installation.qmd#development-installation) and are run
 from the repository root.
 

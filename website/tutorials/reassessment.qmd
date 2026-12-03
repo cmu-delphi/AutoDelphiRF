@@ -7,9 +7,8 @@ description: "What forecast-to-forecast reassessment computes, the files it writ
 A forecast can be scored only once the value it forecasts is reported. Reassessment warns
 earlier: on every new release, AutoDelphiRF compares each forecast issued in the previous 14 days
 with the newest forecast of the same reference date. This page uses the synthetic archive and
-the AutoDelphiRF run behind the [homepage figures](../index.qmd), a
-<span class="fig-kind schematic">Recorded run</span>; its results illustrate the output and are
-not evidence of performance on real data.
+the AutoDelphiRF run behind the [homepage figures](../index.qmd); its results illustrate the
+output and are not evidence of performance on real data.
 
 ::: {.callout-note}
 The direction and probability columns described here are written by the

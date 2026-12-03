@@ -47,7 +47,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
 ```{ojs}
 //| echo: false
 //| label: fig-home-forecast
-//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from real data, and every forecast shown is genuine AutoDelphiRF output computed with only the data available on its issue date. Drag the slider, or click or drag on the chart, to move the issue date. On each issue date the values reported so far (dashed blue) still differ from the values each reference date reached 60 days later (black; light grey for reference dates after the issue date). The forecast quantiles (red) estimate those later values. Illustration only; not evidence of performance on real data."
+//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the data available on its issue date. Drag the slider, or click or drag on the chart, to move the issue date. On each issue date the values reported so far (dashed blue) still differ from the values each reference date reached 60 days later (black; light grey for reference dates after the issue date). The forecast quantiles (red) estimate those later values. Illustration only; not evidence of performance on real data."
 {
   const day = 864e5;
   const utc = s => new Date(s + "T00:00:00Z");
@@ -267,7 +267,7 @@ again on many report dates, so the data fill a triangle:
     : {target: "#941120", later: "#eceff3", future: "#ffffff", "future-target": "#ffffff"}[d.kind];
   const stroke = d => ({future: "#c3cad4", "future-target": "#941120"})[d.kind] ?? "none";
   const w = Math.min(width, 600);
-  const m = {left: 30, right: 10, top: 30, bottom: 34};
+  const m = {left: 30, right: 10, top: 36, bottom: 42};
   const cw = (w - m.left - m.right) / cols;
   const ch = Math.min(24, cw * 0.62);
   const h = Math.round(rows * ch + m.top + m.bottom);
@@ -275,9 +275,10 @@ again on many report dates, so the data fill a triangle:
   const plot = Plot.plot({
     width: w, height: h,
     marginLeft: m.left, marginRight: m.right, marginTop: m.top, marginBottom: m.bottom,
+    className: "big-axis-labels",
     style: {fontFamily: "Open Sans, sans-serif", fontSize: "12px", color: "#172431", overflow: "visible"},
-    x: {domain: [0, cols], ticks: [], label: "Reference date →", labelAnchor: "right", labelOffset: 26},
-    y: {domain: [0, rows], ticks: [], label: "↑ Report date", labelAnchor: "top", labelOffset: 22},
+    x: {domain: [0, cols], ticks: [], label: "Reference date →", labelAnchor: "right", labelOffset: 30},
+    y: {domain: [0, rows], ticks: [], label: "↑ Report date", labelAnchor: "top", labelOffset: 26},
     marks: [
       Plot.rect(cells, {
         x1: "t", x2: d => d.t + 1, y1: "s", y2: d => d.s + 1, inset: 1.5, rx: 2,
@@ -394,14 +395,15 @@ ojs_define(lagDiagnosis={
   const chart = root.querySelector(".lag-chart");
   const slider = root.querySelector(".lag-slider");
   const w = Math.min(width, 680);
-  const margin = {left: 48, right: 14, top: 34, bottom: 40};
+  const margin = {left: 48, right: 14, top: 44, bottom: 50};
   const band = (k, opacity) => Plot.areaY(rows, {x: "lag", y1: 0, y2: d => Math.min(d[k], yMax),
                                                  fill: "#007BC0", fillOpacity: opacity, curve: "step"});
   const plot = Plot.plot({
     width: w, height: Math.round(Math.max(240, Math.min(w * 0.5, 320))),
     marginLeft: margin.left, marginRight: margin.right, marginTop: margin.top, marginBottom: margin.bottom,
+    className: "big-axis-labels",
     style: {fontFamily: "Open Sans, sans-serif", fontSize: "12px", color: "#172431", overflow: "visible"},
-    x: {domain: [0, maxLag], label: "Days after the reference date (lag) →", labelAnchor: "right"},
+    x: {domain: [0, maxLag], label: "Days after the reference date (lag) →", labelAnchor: "right", labelOffset: 40},
     y: {domain: [0, yMax], tickFormat: "%", label: "↑ Relative error", grid: true, clamp: true},
     marks: [
       Plot.rect([range], {x1: "lower", x2: "upper", y1: 0, y2: yMax, fill: "#941120", fillOpacity: 0.07}),

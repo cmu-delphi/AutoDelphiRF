@@ -35,16 +35,6 @@ DelphiRF provides the arguments it needs (for example `revision_start_lag` in
 `data_preprocessing()` and `working_scale` in `revision_forecast()`) and stops with an
 explanation if it is too old.
 
-::: {.callout-tip}
-## If R `arrow` cannot be installed
-Omit `"arrow"` from the command above and add `--triangle-format csv` to `prepare` and `run`
-(or set `"triangle_format": "csv"` in a configuration file). Python `pyarrow` and R `arrow` are
-separate packages; the default Parquet workflow needs both.
-:::
-
-To use a specific R installation, set the environment variable `AUTODELPHIRF_RSCRIPT` to the
-path of its `Rscript` executable.
-
 ## 2. Install AutoDelphiRF
 
 Create a virtual environment with Python 3.10 or newer (replace `python3.10` with the name of
@@ -93,5 +83,19 @@ Rscript -e 'library(DelphiRF); packageVersion("DelphiRF")'
 The local web application also checks the environment when it starts and reports whether
 `Rscript` and DelphiRF were found (see [Web Application](../tutorials/web-app.qmd)).
 
-Next: [run your first revision forecast](first-forecast.qmd). If something fails, see
-[Troubleshooting](troubleshooting.qmd).
+Next: [run your first revision forecast](first-forecast.qmd).
+
+## If something goes wrong during installation {#installation-problems}
+
+**R `arrow` cannot be installed.** Leave `"arrow"` out of the R command in step 1, and add
+`--triangle-format csv` to `autodelphirf prepare` and `autodelphirf run` (or set
+`"triangle_format": "csv"` in a configuration file). Python `pyarrow` and R `arrow` are separate
+packages; the default Parquet format needs both.
+
+**AutoDelphiRF uses the wrong R installation.** Set the environment variable
+`AUTODELPHIRF_RSCRIPT` to the path of the `Rscript` executable you want it to use.
+
+**AutoDelphiRF says DelphiRF is too old.** Reinstall DelphiRF with the command in step 1; the
+required branch is `refactor-clean`.
+
+For problems when running analyses, see [Troubleshooting](troubleshooting.qmd).

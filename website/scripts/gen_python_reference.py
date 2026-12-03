@@ -124,7 +124,8 @@ def entry(qualified: str, name: str, obj) -> list[str]:
     location = f"Defined in `{module}`." if module and module.startswith("autodelphirf") else ""
     lines += [f"*{kind(obj).capitalize()}.* {location}".strip(), ""]
     if kind(obj) == "constant":
-        value = repr(obj)
+        # Drop memory addresses (" at 0x7f...") so the page is the same on every build.
+        value = re.sub(r" at 0x[0-9a-f]+", "", repr(obj))
         if len(value) > 600:
             value = value[:600] + " ..."
         lines += ["```python", f"{name} = {value}", "```", ""]

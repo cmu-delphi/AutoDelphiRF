@@ -125,21 +125,6 @@ figure.figure, .quarto-figure {
 }
 .callout { border-radius: $border-radius; }
 
-// Labels distinguishing schematic illustrations from empirical results.
-.fig-kind {
-  display: inline-block;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  padding: 0.05rem 0.45rem;
-  border-radius: $border-radius;
-  margin-right: 0.35rem;
-  vertical-align: 0.1em;
-}
-.fig-kind.schematic { background: #eef3fb; color: $delphi-berkeley-blue; }
-.fig-kind.empirical { background: #fbeef0; color: $delphi-skibo-red; }
-
 // Homepage.
 .home-lede {
   font-size: 1.15rem;
@@ -414,4 +399,11 @@ span.math.display { display: block; max-width: 100%; overflow-x: auto; overflow-
   .sw.provisional { border-top: 2px dashed $delphi-highlands-blue; }
   .sw.eventual { border-color: $delphi-fg; }
   .sw.later { border-color: #b9c1cc; }
+}
+
+// Larger axis titles on the homepage workflow figures (input and diagnosis).
+.big-axis-labels [aria-label$="-axis label"] text,
+svg.big-axis-labels [aria-label$="-axis label"] {
+  font-size: 16px;
+  font-weight: 600;
 }

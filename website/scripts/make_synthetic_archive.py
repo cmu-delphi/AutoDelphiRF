@@ -3,14 +3,14 @@
 The archive describes one synthetic location reporting a percentage (for
 example, the share of outpatient visits with a given diagnosis) daily from
 1 March 2021 to 30 June 2022, with two epidemic waves. It is synthetic: no value
-or date corresponds to a real surveillance system. Only its *revision pattern*
-is taken from real data.
+or date corresponds to a surveillance system. Only its *revision pattern* is
+taken from the example archive.
 
 * Values at the target lag (60 days) follow a low baseline with a modest spring
   rise and two epidemic waves (August 2021 and January 2022), smooth day-to-day
   noise, and a mild reference-weekday effect.
 * Earlier releases follow a revision pattern estimated from the checked-in
-  example archive (``examples/my_archive.csv``), using every real reference
+  example archive (``examples/my_archive.csv``), using every reference
   date with a complete set of releases at lags 0-60 and the ratio of the value
   reported at each lag to the value at lag 60:
 
@@ -20,20 +20,19 @@ is taken from real data.
     weekday's early ratios (Sunday reference dates, for example, are first
     reported much less completely);
   - a dependence on the epidemic trend: for each lag, the slope of the log
-    ratio on the 7-day log growth of the target values (within each real
+    ratio on the 7-day log growth of the target values (within each
     location). Early releases are less complete while values rise and more
     complete while they fall, so provisional values lag behind turning points;
   - a slow drift of the whole pattern over time: on each calendar date, the
-    31-day rolling median of the real residuals (after the effects above) at
-    each lag, averaged over the real locations. Real reporting completeness
-    changes over months (it was low during both real waves and high in the
-    autumn between them), so a model trained on recent history can be wrong
-    when reporting changes;
+    31-day rolling median of the residuals (after the effects above) at each
+    lag, averaged over the locations. Reporting completeness can change over
+    months, so a model trained on recent history can be wrong when reporting
+    changes;
   - random variation whose spread at each lag is a fixed fraction
-    (``NOISE_SCALE``) of the real data's robust spread, shared across the
+    (``NOISE_SCALE``) of the example archive's robust spread, shared across the
     releases of a reference date and correlated between neighbouring dates.
 
-  The pattern is therefore systematic, as in the real data, but less noisy.
+  The pattern is therefore systematic, as in the example archive, but less noisy.
 
 The output has columns ``geo_value``, ``reference_date``, ``report_date``, and
 ``value`` (percent). Usage, from the repository root:
@@ -52,12 +51,12 @@ TARGET_LAG = 60
 FIRST_REFERENCE = pd.Timestamp("2021-03-01")
 LAST_REPORT = pd.Timestamp("2022-06-30")
 SEED = 20210601
-# Fraction of the real data's spread of revision ratios kept in the synthetic data.
+# Fraction of the example archive's spread of revision ratios kept in the synthetic data.
 NOISE_SCALE = 0.5
 
 
-def real_revision_ratios(path: Path) -> tuple[pd.DataFrame, pd.Series]:
-    """Ratios (value at lag l) / (value at lag 60), l = 0..60, one row per real
+def example_revision_ratios(path: Path) -> tuple[pd.DataFrame, pd.Series]:
+    """Ratios (value at lag l) / (value at lag 60), l = 0..60, one row per
     reference date, and the values at lag 60."""
     archive = pd.read_csv(path)
     archive["fraction"] = archive.value_covid / archive.value_total
@@ -135,12 +134,12 @@ def main() -> None:
     parser.add_argument("output", type=Path, help="CSV file to write")
     parser.add_argument("--source", type=Path,
                         default=Path(__file__).resolve().parents[2] / "examples" / "my_archive.csv",
-                        help="real archive providing revision trajectories")
+                        help="archive providing revision trajectories")
     arguments = parser.parse_args()
 
     rng = np.random.default_rng(SEED)
-    ratios, real_target = real_revision_ratios(arguments.source)
-    completeness, spread, weekday_effect, growth_slope, drift = revision_pattern(ratios, real_target)
+    ratios, example_target = example_revision_ratios(arguments.source)
+    completeness, spread, weekday_effect, growth_slope, drift = revision_pattern(ratios, example_target)
     references = pd.date_range(FIRST_REFERENCE, LAST_REPORT, freq="D")
     target, level = mature_values(references, rng)
     log_level = np.log(level)
@@ -148,7 +147,7 @@ def main() -> None:
 
     # Log-scale revision factor for each (reference date, lag): the completeness
     # curve, a weekday effect that fades as releases complete, the trend effect,
-    # the drift of the real pattern on the same calendar dates (zero outside them),
+    # the drift of the example pattern on the same calendar dates (zero outside them),
     # and noise made of
     # a component shared across lags (correlated between neighbouring dates)
     # and a smaller lag-to-lag component.
@@ -181,7 +180,7 @@ def main() -> None:
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(arguments.output, index=False)
     print(f"Wrote {len(frame):,} rows ({len(references)} reference dates, "
-          f"revision pattern from {len(ratios)} real trajectories) to {arguments.output}")
+          f"revision pattern from {len(ratios)} example trajectories) to {arguments.output}")
 
 
 if __name__ == "__main__":

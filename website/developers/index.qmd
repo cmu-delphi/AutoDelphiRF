@@ -94,8 +94,8 @@ built-in Mermaid support.
 
 The interactive homepage figure shows genuine AutoDelphiRF forecasts for a *synthetic* archive
 whose revision pattern (completeness by lag, weekday, and epidemic trend, and its drift over
-time) is estimated from `examples/my_archive.csv`, with a fraction (`NOISE_SCALE`) of the real
-data's random variation. To regenerate it:
+time) is estimated from `examples/my_archive.csv`, with a fraction (`NOISE_SCALE`) of that
+archive's random variation. To regenerate it:
 
 ```bash
 python website/scripts/make_synthetic_archive.py autodelphirf_work/explorer/synthetic_archive.csv

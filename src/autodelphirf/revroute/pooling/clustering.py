@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import heapq
 import itertools
 
 import numpy as np
@@ -69,18 +70,29 @@ class SparseTaskGeometry:
         self.queried: set[tuple[int, int]] = set()
 
     # -- raw component blocks, vectorized per lag pair ---------------------
+    def _compute_raw_block(self, key: tuple[int, int]) -> np.ndarray:
+        """The three raw components for lag pair ``key`` (smaller lag first), uncached."""
+        a_index, b_index = self.by_lag[key[0]], self.by_lag[key[1]]
+        proc = cdist(self.profiles[a_index], self.profiles[b_index], metric="euclidean")
+        left = np.vstack([self.trajectories[i] for i in a_index])
+        right = np.vstack([self.trajectories[i] for i in b_index])
+        common_length = min(left.shape[1], right.shape[1])
+        curve = (cdist(left[:, :common_length], right[:, :common_length], metric="euclidean")
+                 / np.sqrt(common_length)) if common_length else np.zeros((len(a_index), len(b_index)))
+        stage = np.abs(self.stages[a_index][:, None] - self.stages[b_index][None, :])
+        return np.stack([proc, curve, stage])
+
+    @staticmethod
+    def _scaled_distances(block: np.ndarray, scales: tuple) -> np.ndarray:
+        """``sqrt(sum((raw / scales) ** 2))`` elementwise, components added first to last."""
+        scaled = block / np.array(scales, float)[:, None, None]
+        squared = scaled ** 2
+        return np.sqrt(squared[0] + squared[1] + squared[2])
+
     def _raw_blocks(self, left_lag: int, right_lag: int):
         key = (min(left_lag, right_lag), max(left_lag, right_lag))
         if key not in self._blocks:
-            a_index, b_index = self.by_lag[key[0]], self.by_lag[key[1]]
-            proc = cdist(self.profiles[a_index], self.profiles[b_index], metric="euclidean")
-            left = np.vstack([self.trajectories[i] for i in a_index])
-            right = np.vstack([self.trajectories[i] for i in b_index])
-            common_length = min(left.shape[1], right.shape[1])
-            curve = (cdist(left[:, :common_length], right[:, :common_length], metric="euclidean")
-                     / np.sqrt(common_length)) if common_length else np.zeros((len(a_index), len(b_index)))
-            stage = np.abs(self.stages[a_index][:, None] - self.stages[b_index][None, :])
-            self._blocks[key] = np.stack([proc, curve, stage])
+            self._blocks[key] = self._compute_raw_block(key)
         return key, self._blocks[key]
 
     def raw_components(self, i: int, j: int) -> np.ndarray:
@@ -105,9 +117,7 @@ class SparseTaskGeometry:
             self._distance_scales = scales
         key, block = self._raw_blocks(left_lag, right_lag)
         if key not in self._distance_blocks:
-            scaled = block / np.array(scales, float)[:, None, None]
-            squared = scaled ** 2
-            self._distance_blocks[key] = np.sqrt(squared[0] + squared[1] + squared[2])
+            self._distance_blocks[key] = self._scaled_distances(block, scales)
         return key, self._distance_blocks[key]
 
     def distance(self, i: int, j: int) -> float:
@@ -264,7 +274,9 @@ def cross_location_valley_search(geometry: SparseTaskGeometry, position: int,
                     previous_miss = miss
 
 
-def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float) -> np.ndarray:
+def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float,
+                               method: str = "auto", pairs: np.ndarray | None = None,
+                               values: np.ndarray | None = None) -> np.ndarray:
     """Thresholded COMPLETE-linkage agglomeration on the queried geometry.
 
     The spec prescribes GREEDY agglomeration: "Repeatedly merge the pair (A,B)
@@ -292,24 +304,62 @@ def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float) -
     matrix takes the lowest (a,b) index pair, and ``geometry.tasks`` is sorted
     by task identifier, so index order is the spec's lexicographic order.
 
-    Speed comes from two things that do not touch the merge rule:
-      * the pool-pair matrix is populated with one vectorized scatter rather
-        than a Python loop over the queried pairs (1.2M of them on chng);
-      * merges use the Lance-Williams update for complete linkage,
-        D_CL(A u B, C) = max(D_CL(A,C), D_CL(B,C)), so each step is one
-        vectorized row maximum instead of a re-scan over pool members.
-    ``+inf`` marks unqueried or unsupported pairs and propagates correctly
-    through the maximum, which is exactly the spec's admissibility rule.
+    Speed comes from working on the admissible pairs only, without changing the merge rule.
+    ``+inf`` marks unqueried or unsupported pairs, and the Lance-Williams update for
+    complete linkage, D_CL(A u B, C) = max(D_CL(A,C), D_CL(B,C)), propagates it: after
+    merging A and B, C stays admissible only if it was admissible to both. So each pool
+    keeps a map of its admissible neighbours (all values are at most ``T_NN``), a merge
+    only visits the neighbours of the two pools, and a heap keyed by
+    ``(D_CL, smaller pool id, larger pool id)`` yields the next merge. A pool's id is the
+    smaller id of the two pools it came from (its first task's index, as tasks are sorted
+    by identifier), so the heap order is the spec's tie rule: the lowest (a, b) index pair
+    among the smallest distances, which ``np.argmin`` over the full pool-pair matrix
+    selected. Entries made stale by a merge are skipped when popped. Time and memory grow
+    with the number of admissible pairs instead of the square of the number of tasks
+    (a 23,495-task origin needed a 4.4 GB matrix).
+
+    ``method``: ``"sparse"`` as above; ``"dense"`` runs the same merges on the full pool-pair
+    matrix with row minima (faster while the matrix is small); ``"auto"`` (default) uses dense
+    up to ``DENSE_LINKAGE_MAX_TASKS`` tasks and sparse above. Both give identical pools.
+
+    ``pairs`` (rows i, j) and ``values``: the queried pairs and their distances, as
+    ``search_admissible_pairs`` returns them; by default they are read from the geometry's
+    cache of queried pairs. Pairs above ``T_NN`` or not finite are ignored either way.
     """
-    n = len(geometry.tasks)
-    if n <= 1:
-        return np.zeros(max(n, 0), int)
+    if method == "auto":
+        method = "dense" if len(geometry.tasks) <= DENSE_LINKAGE_MAX_TASKS else "sparse"
+    if method == "dense":
+        return _dense_complete_linkage(geometry, threshold, pairs, values)
+    if method != "sparse":
+        raise ValueError(f"method must be 'auto', 'dense' or 'sparse', got {method!r}")
+    return _sparse_complete_linkage(geometry, threshold, pairs, values)
+
+
+def _queried_pairs(geometry: SparseTaskGeometry):
+    """The geometry's cache of queried pairs as arrays (i, j) and distances."""
     cache = geometry._cache
-    if not cache:
-        return np.arange(n)
     pairs = np.fromiter((x for key in cache for x in key), dtype=np.int64,
                         count=2 * len(cache)).reshape(-1, 2)
     values = np.fromiter(cache.values(), dtype=float, count=len(cache))
+    return pairs, values
+
+
+#: Up to this many tasks the stage-1 complete linkage uses the dense pool-pair matrix (200 MB at
+#: 5,000 tasks); above it, the sparse heap. Both give identical pools: dense was faster at 3,552
+#: tasks (3.7 s vs 4.4 s), sparse at 7,104 (21 s vs 26 s) and 23,495 (515 s vs 1,546 s).
+DENSE_LINKAGE_MAX_TASKS = 5000
+
+
+def _dense_complete_linkage(geometry: SparseTaskGeometry, threshold: float,
+                            pairs: np.ndarray | None = None, values: np.ndarray | None = None) -> np.ndarray:
+    """Greedy complete linkage on the full pool-pair matrix (see coherence_preserving_pools)."""
+    n = len(geometry.tasks)
+    if n <= 1:
+        return np.zeros(max(n, 0), int)
+    if pairs is None:
+        pairs, values = _queried_pairs(geometry)
+    if not len(pairs):
+        return np.arange(n)
     admissible = np.isfinite(values) & (values <= threshold)
     linkage_matrix = np.full((n, n), np.inf)
     rows, columns = pairs[admissible, 0], pairs[admissible, 1]
@@ -342,6 +392,62 @@ def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float) -
         stale = np.union1d(stale, [a, b])
         row_min[stale] = linkage_matrix[stale].min(axis=1)
         row_arg[stale] = linkage_matrix[stale].argmin(axis=1)
+    labels = np.zeros(n, int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
+            geometry.tasks[i] for i in members[k]))):
+        for member in members[key]:
+            labels[member] = new_label
+    return labels
+
+
+def _sparse_complete_linkage(geometry: SparseTaskGeometry, threshold: float,
+                            pairs: np.ndarray | None = None, values: np.ndarray | None = None) -> np.ndarray:
+    """Greedy complete linkage on the admissible pairs only (see coherence_preserving_pools)."""
+    n = len(geometry.tasks)
+    if n <= 1:
+        return np.zeros(max(n, 0), int)
+    if pairs is None:
+        pairs, values = _queried_pairs(geometry)
+    if not len(pairs):
+        return np.arange(n)
+    admissible = np.isfinite(values) & (values <= threshold) & (pairs[:, 0] != pairs[:, 1])
+    neighbours: dict[int, dict[int, float]] = {}
+    heap = []
+    for (i, j), value in zip(pairs[admissible].tolist(), values[admissible].tolist()):
+        if i > j:
+            i, j = j, i
+        neighbours.setdefault(i, {})[j] = value
+        neighbours.setdefault(j, {})[i] = value
+        heap.append((value, i, j))
+    heapq.heapify(heap)
+    members = {i: [i] for i in range(n)}
+    while heap:
+        value, a, b = heapq.heappop(heap)
+        # Stale: a pool merged away, or the pair's linkage has changed since it was pushed.
+        if a not in members or b not in members or neighbours.get(a, {}).get(b) != value:
+            continue
+        # a < b, so the merged pool keeps id a, as the matrix version kept row a.
+        row_a = neighbours.pop(a)
+        row_b = neighbours.pop(b)
+        merged = {}
+        for c, value_a in row_a.items():
+            if c == b:
+                continue
+            row_c = neighbours[c]
+            value_b = row_b.get(c)
+            if value_b is None:
+                del row_c[a]          # admissible to a only: max is +inf
+                continue
+            linkage = max(value_a, value_b)
+            merged[c] = linkage
+            row_c[a] = linkage
+            if linkage != value_a:
+                heapq.heappush(heap, (linkage, min(a, c), max(a, c)))
+        for c in row_b:
+            if c != a:
+                neighbours[c].pop(b, None)
+        neighbours[a] = merged
+        members[a] = members[a] + members.pop(b)
     labels = np.zeros(n, int)
     for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
             geometry.tasks[i] for i in members[k]))):
@@ -401,14 +507,267 @@ def enforce_minimum_pool_rows(geometry: SparseTaskGeometry, labels, task_rows,
     return out
 
 
-def sparse_task_pooling(training: pd.DataFrame, target_lag: int, **kwargs):
-    """Build prototypes, calibrate locally, search sparsely, pool coherently."""
+class _LocationStages:
+    """Each location's observed stages as padded arrays: task index and lag per stage position."""
+
+    def __init__(self, geometry: SparseTaskGeometry):
+        self.geos = list(geometry.by_location)
+        self.code = {geo: k for k, geo in enumerate(self.geos)}
+        width = max(len(geometry.stages_of[geo]) for geo in self.geos)
+        self.count = np.array([len(geometry.stages_of[geo]) for geo in self.geos], np.int64)
+        self.task = np.full((len(self.geos), width), -1, np.int64)
+        self.lag = np.full((len(self.geos), width), np.iinfo(np.int64).max, np.int64)
+        for k, geo in enumerate(self.geos):
+            stages = geometry.stages_of[geo]
+            self.lag[k, :len(stages)] = stages
+            self.task[k, :len(stages)] = [geometry.by_location[geo][stage] for stage in stages]
+        self.task_geo = np.array([self.code[geo] for geo, _ in geometry.tasks], np.int64)
+
+
+def _lag_rows(geometry: SparseTaskGeometry, lag: int, scales: tuple) -> np.ndarray:
+    """``D_task`` from every task at ``lag`` to every task: the values ``geometry.distance`` returns.
+
+    Each lag-pair block is computed as ``_distance_block`` computes it (smaller lag first, same
+    operations) and transposed when ``lag`` is the larger one, so every value is bit-identical.
+    Blocks are not cached: a full HSA geometry has ~1,200 lag pairs of 673 x 673 x 3 values.
+    """
+    rows = geometry.by_lag[lag]
+    out = np.empty((len(rows), len(geometry.tasks)))
+    for other, columns in geometry.by_lag.items():
+        key = (min(lag, other), max(lag, other))
+        block = geometry._scaled_distances(geometry._compute_raw_block(key), scales)
+        out[:, columns] = block if lag == key[0] else block.T
+    return out
+
+
+def _calibrate_and_threshold(geometry: SparseTaskGeometry):
+    """``calibrate_sparse_scales`` and ``T_NN`` computed per lag block, with the ``E_0`` pairs.
+
+    Same scales (positive medians of the same raw component values over ``E_0``), same ``m_u`` in
+    the same task order, so the same ``T_NN``. Returns (scales, nearest, members, threshold,
+    E_0 pairs as (i, j) arrays with their distances).
+    """
+    lags = sorted(geometry.by_lag)
+    raw_parts, edge_i, edge_j, edge_raw_keys = [], [], [], []
+    for lag in lags:
+        index = geometry.by_lag[lag]
+        block = geometry._compute_raw_block((lag, lag))
+        p, q = np.triu_indices(len(index), 1)
+        raw_parts.append(block[:, p, q].T)
+        edge_i.append(index[p]); edge_j.append(index[q])
+        following = geometry.adjacent[lag][1]
+        if following is not None:
+            same_geo = [(geometry.within_lag[a], geometry.within_lag[b], a, b)
+                        for geo, stage_map in geometry.by_location.items()
+                        if lag in stage_map and following in stage_map
+                        for a, b in [(stage_map[lag], stage_map[following])]]
+            if same_geo:
+                pa, pb, ta, tb = map(np.asarray, zip(*same_geo))
+                block = geometry._compute_raw_block((lag, following))
+                raw_parts.append(block[:, pa, pb].T)
+                edge_i.append(ta); edge_j.append(tb)
+    edge_i = np.concatenate(edge_i).astype(np.int64) if edge_i else np.zeros(0, np.int64)
+    edge_j = np.concatenate(edge_j).astype(np.int64) if edge_j else np.zeros(0, np.int64)
+    if not len(edge_i):
+        return {"proc": 1., "curve": 1., "stage": 1.}, np.array([]), [], 0., (edge_i, edge_j, np.zeros(0))
+    raw = np.vstack(raw_parts)
+    scales = {name: _positive_median(raw[:, column])
+              for column, name in enumerate(("proc", "curve", "stage"))}
+    geometry.scales = scales
+    scale_tuple = (scales["proc"], scales["curve"], scales["stage"])
+    # Distances of the E_0 pairs and m_u = min over N_0(u), per task in position order.
+    # m_u is Python's min() over N_0(u) in structural_candidates order (same-lag tasks, then
+    # the previous and the following lag of the same location): NaN when the FIRST of them is
+    # NaN (nothing compares below NaN), otherwise the smallest non-NaN value. So the minimum
+    # here ignores NaN (fmin), and the first candidate's value is kept to restore that case.
+    n = len(geometry.tasks)
+    edge_d = np.empty(len(edge_i))
+    nearest_by_task = np.full(n, np.inf)
+    has_neighbour = np.zeros(n, bool)
+    first_value = np.full(n, np.nan)
+    first_known = np.zeros(n, bool)   # the first candidate is a same-lag task
+    adjacent_seen = np.zeros(n, bool)  # an adjacent-lag candidate was met (lags ascending)
+    offset = 0
+    for lag in lags:
+        index = geometry.by_lag[lag]
+        block = geometry._scaled_distances(geometry._compute_raw_block((lag, lag)), scale_tuple)
+        p, q = np.triu_indices(len(index), 1)
+        edge_d[offset:offset + len(p)] = block[p, q]
+        offset += len(p)
+        if len(index) > 1:
+            masked = block.copy()
+            np.fill_diagonal(masked, np.nan)
+            # fmin, not assignment: the previous lag's adjacent pairs already reached these tasks.
+            nearest_by_task[index] = np.fmin(nearest_by_task[index], np.nanmin(
+                np.where(np.isnan(masked), np.inf, masked), axis=1))
+            has_neighbour[index] = True
+            # First same-lag candidate: the lag's first task, or its second for that task itself.
+            first_column = np.zeros(len(index), int); first_column[0] = 1
+            first_value[index] = block[np.arange(len(index)), first_column]
+            first_known[index] = True
+        following = geometry.adjacent[lag][1]
+        if following is not None:
+            pairs = [(geometry.within_lag[stage_map[lag]], geometry.within_lag[stage_map[following]],
+                      stage_map[lag], stage_map[following])
+                     for stage_map in geometry.by_location.values()
+                     if lag in stage_map and following in stage_map]
+            if pairs:
+                pa, pb, ta, tb = map(np.asarray, zip(*pairs))
+                block = geometry._scaled_distances(geometry._compute_raw_block((lag, following)), scale_tuple)
+                values = block[pa, pb]
+                edge_d[offset:offset + len(values)] = values
+                offset += len(values)
+                finite_or_inf = np.where(np.isnan(values), np.inf, values)
+                nearest_by_task[ta] = np.fmin(nearest_by_task[ta], finite_or_inf)
+                nearest_by_task[tb] = np.fmin(nearest_by_task[tb], finite_or_inf)
+                has_neighbour[ta] = True; has_neighbour[tb] = True
+                # Without same-lag candidates, ta's first is its following lag (it has no
+                # previous one here only if none exists), tb's first is its previous lag.
+                tb_first = ~first_known[tb] & np.isnan(first_value[tb]) & ~adjacent_seen[tb]
+                first_value[tb[tb_first]] = values[tb_first]
+                adjacent_seen[tb] = True
+                ta_first = ~first_known[ta] & ~adjacent_seen[ta]
+                first_value[ta[ta_first]] = values[ta_first]
+                adjacent_seen[ta] = True
+    # A task whose candidates are all NaN keeps +inf from the fmin; Python's min gives NaN then,
+    # as it does whenever the first candidate is NaN.
+    nearest_by_task[np.isnan(first_value) & has_neighbour] = np.nan
+    members = np.flatnonzero(has_neighbour).tolist()
+    nearest = nearest_by_task[has_neighbour]
+    return scales, nearest, members, nearest_neighbor_threshold(nearest), (edge_i, edge_j, edge_d)
+
+
+def _walk(rows, D, stages, start, step, threshold, valley, running=None, visited=None):
+    """Walk stage positions ``start, start + step, ...`` of each pair's location, in lockstep.
+
+    ``valley``: the cross-location rule (a miss is a value above ``T_NN`` that does not improve
+    the running minimum; two consecutive misses close the direction). Otherwise the
+    same-location rule (a miss is a value above ``T_NN``; two consecutive misses close it).
+    Every evaluated pair is appended to ``visited`` as (row, task, value).
+    """
+    geo, cursor = rows["geo"], start.copy()
+    active = np.ones(len(cursor), bool)
+    previous = np.zeros(len(cursor), bool)
+    misses = np.zeros(len(cursor), np.int64)
+    if running is None:
+        running = np.full(len(cursor), np.inf)
+    while True:
+        inside = active & (cursor >= 0) & (cursor < stages.count[geo])
+        if not inside.any():
+            break
+        idx = np.flatnonzero(inside)
+        task = stages.task[geo[idx], cursor[idx]]
+        value = D[rows["row"][idx], task]
+        visited.append((rows["row"][idx], task, value))
+        if valley:
+            miss = (value > threshold) & ~(value < running[idx])
+            running[idx] = np.where(value < running[idx], value, running[idx])
+            stop = miss & previous[idx]
+            previous[idx] = miss
+        else:
+            misses[idx] = np.where(value <= threshold, 0, misses[idx] + 1)
+            stop = misses[idx] >= CLOSE_AFTER_UNSUPPORTED
+        active[:] = False
+        active[idx[~stop]] = True
+        cursor = cursor + step
+
+
+def search_admissible_pairs(geometry: SparseTaskGeometry):
+    """Stage 1's calibration and searches, returning only what the pooling reads.
+
+    Equivalent to ``calibrate_sparse_scales`` followed by ``same_location_search`` and
+    ``cross_location_valley_search`` for every task: the same scales, ``T_NN``, and set of
+    queried pairs, but evaluated per lag with whole distance rows and the walks run in
+    lockstep. Complete linkage only reads queried pairs at most ``T_NN`` apart (all others
+    are +inf there), so only those are kept: arrays (i, j, D) with i < j, each pair once.
+    Returns (scales, nearest, members, threshold, pairs, values).
+    """
+    scales, nearest, members, threshold, (ei, ej, ed) = _calibrate_and_threshold(geometry)
+    if not len(nearest):
+        return scales, nearest, members, 0., np.zeros((0, 2), np.int64), np.zeros(0)
+    scale_tuple = (scales["proc"], scales["curve"], scales["stage"])
+    stages = _LocationStages(geometry)
+    keep = np.isfinite(ed) & (ed <= threshold)
+    found_i, found_j, found_d = [ei[keep]], [ej[keep]], [ed[keep]]
+    for lag in sorted(geometry.by_lag):
+        tasks = geometry.by_lag[lag]
+        D = _lag_rows(geometry, lag, scale_tuple)
+        visited = []
+        own = stages.task_geo[tasks]
+        # Same location: from the task's own stage, both directions.
+        origin = np.array([geometry.stages_of[geometry.tasks[t][0]].index(lag) for t in tasks], np.int64)
+        rows = {"row": np.arange(len(tasks)), "geo": own}
+        for step in (1, -1):
+            _walk(rows, D, stages, origin + step, step, threshold, valley=False, visited=visited)
+        # Other locations: every (task, location) pair.
+        n_geo = len(stages.geos)
+        row = np.repeat(np.arange(len(tasks)), n_geo)
+        geo = np.tile(np.arange(n_geo), len(tasks))
+        other = geo != own[row]
+        row, geo = row[other], geo[other]
+        anchor = np.array([np.searchsorted(stages.lag[g, :stages.count[g]], lag) for g in range(n_geo)])[geo]
+        centre_here = (anchor < stages.count[geo]) & (stages.lag[geo, np.minimum(anchor, stages.lag.shape[1] - 1)] == lag)
+        # With a centre: visit it, then each direction whose first step improves on it.
+        r, g, a = row[centre_here], geo[centre_here], anchor[centre_here]
+        if len(r):
+            centre_task = stages.task[g, a]
+            centre_value = D[r, centre_task]
+            visited.append((r, centre_task, centre_value))
+            for step in (1, -1):
+                first = a + step
+                inside = (first >= 0) & (first < stages.count[g])
+                idx = np.flatnonzero(inside)
+                first_task = stages.task[g[idx], first[idx]]
+                first_value = D[r[idx], first_task]
+                visited.append((r[idx], first_task, first_value))
+                go = first_value < centre_value[idx]
+                idx = idx[go]
+                if len(idx):
+                    _walk({"row": r[idx], "geo": g[idx]}, D, stages, first[idx] + step, step, threshold,
+                          valley=True, running=first_value[go].copy(), visited=visited)
+        # Without a centre: from the nearest stage on each side, running minimum from +inf.
+        r, g, a = row[~centre_here], geo[~centre_here], anchor[~centre_here]
+        if len(r):
+            for start, step in ((a - 1, -1), (a, 1)):
+                _walk({"row": r, "geo": g}, D, stages, start, step, threshold, valley=True,
+                      visited=visited)
+        if visited:
+            vr = np.concatenate([v[0] for v in visited]); vt = np.concatenate([v[1] for v in visited])
+            vd = np.concatenate([v[2] for v in visited])
+            ok = np.isfinite(vd) & (vd <= threshold)
+            found_i.append(tasks[vr[ok]]); found_j.append(vt[ok]); found_d.append(vd[ok])
+        del D, visited
+    i = np.concatenate(found_i).astype(np.int64); j = np.concatenate(found_j).astype(np.int64)
+    d = np.concatenate(found_d)
+    lo, hi = np.minimum(i, j), np.maximum(i, j)
+    key = lo * len(geometry.tasks) + hi
+    _, first = np.unique(key, return_index=True)
+    pairs = np.stack([lo[first], hi[first]], axis=1)
+    return scales, nearest, members, threshold, pairs, d[first]
+
+
+def sparse_task_pooling(training: pd.DataFrame, target_lag: int, search: str = "batched", **kwargs):
+    """Build prototypes, calibrate locally, search sparsely, pool coherently.
+
+    ``search="batched"`` (default) runs the calibration and searches per lag over whole
+    distance rows (``search_admissible_pairs``); ``"per_pair"`` runs them one distance at a
+    time through the geometry's cache. Both give the same scales, ``T_NN`` and pools.
+    """
+    if search not in ("batched", "per_pair"):
+        raise ValueError(f"search must be 'batched' or 'per_pair', got {search!r}")
     prototypes = build_task_geometry(training, target_lag, distance_backend="prototypes",
                                      **kwargs)
     if prototypes is None:
         return None
     geometry = SparseTaskGeometry(prototypes.tasks, prototypes.profiles,
                                   prototypes.trajectories, prototypes.stages)
+    if search == "batched":
+        scales, nearest, members, threshold, pairs, values = search_admissible_pairs(geometry)
+        if not len(nearest):
+            labels = np.arange(len(geometry.tasks))
+            return geometry, labels, 0., nearest, prototypes
+        labels = coherence_preserving_pools(geometry, threshold, pairs=pairs, values=values)
+        return geometry, labels, threshold, nearest, prototypes
     scales, nearest, members = calibrate_sparse_scales(geometry)
     if not len(nearest):
         # "RevRoute cannot empirically calibrate a similarity boundary and uses

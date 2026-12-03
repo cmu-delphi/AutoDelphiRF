@@ -1,0 +1,104 @@
+"""coherence_preserving_pools: the sparse heap and the dense matrix give the same pools; auto picks by size."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from autodelphirf.revroute.pooling import clustering
+from autodelphirf.revroute.pooling.clustering import coherence_preserving_pools
+
+
+def dense_reference(geometry, threshold):
+    """The previous implementation: greedy complete linkage on the full n x n matrix."""
+    n = len(geometry.tasks)
+    if n <= 1:
+        return np.zeros(max(n, 0), int)
+    cache = geometry._cache
+    if not cache:
+        return np.arange(n)
+    pairs = np.array(list(cache), dtype=np.int64).reshape(-1, 2)
+    values = np.array(list(cache.values()), dtype=float)
+    admissible = np.isfinite(values) & (values <= threshold)
+    matrix = np.full((n, n), np.inf)
+    rows, columns = pairs[admissible, 0], pairs[admissible, 1]
+    matrix[rows, columns] = values[admissible]
+    matrix[columns, rows] = values[admissible]
+    np.fill_diagonal(matrix, np.inf)
+    members = {i: [i] for i in range(n)}
+    while True:
+        a, b = np.unravel_index(int(np.argmin(matrix)), matrix.shape)
+        a, b = int(a), int(b)
+        best = matrix[a, b]
+        if not np.isfinite(best) or best > threshold:
+            break
+        if a > b:
+            a, b = b, a
+        np.maximum(matrix[a], matrix[b], out=matrix[a])
+        matrix[:, a] = matrix[a]
+        matrix[b, :] = np.inf
+        matrix[:, b] = np.inf
+        matrix[a, a] = np.inf
+        members[a] = members[a] + members.pop(b)
+    labels = np.zeros(n, int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
+            geometry.tasks[i] for i in members[k]))):
+        for member in members[key]:
+            labels[member] = new_label
+    return labels
+
+
+def random_geometry(seed, n, density, levels):
+    """Tasks sorted by identifier; queried pairs with heavily tied values, some +inf."""
+    rng = np.random.default_rng(seed)
+    tasks = sorted((f"g{rng.integers(0, max(2, n // 5)):03d}", int(lag)) for lag in rng.permutation(n))
+    tasks = sorted(set(tasks))
+    n = len(tasks)
+    cache = {}
+    for i in range(n):
+        for j in range(i + 1, n):
+            if rng.random() < density:
+                value = float(rng.integers(0, levels)) / levels  # few distinct values: many ties
+                if rng.random() < 0.05:
+                    value = np.inf
+                cache[(i, j)] = value
+    return SimpleNamespace(tasks=tasks, _cache=cache)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_sparse_and_dense_complete_linkage_give_the_same_pools(seed):
+    rng = np.random.default_rng(1000 + seed)
+    geometry = random_geometry(seed, n=int(rng.integers(2, 80)), density=float(rng.uniform(0.05, 0.9)),
+                               levels=int(rng.integers(1, 6)))
+    threshold = float(rng.uniform(0.0, 1.0))
+    expected = dense_reference(geometry, threshold)
+    for method in ("sparse", "dense", "auto"):
+        assert np.array_equal(coherence_preserving_pools(geometry, threshold, method=method), expected)
+
+
+def test_auto_uses_dense_up_to_the_task_limit(monkeypatch):
+    used = []
+    monkeypatch.setattr(clustering, "_dense_complete_linkage", lambda g, t, *rest: used.append("dense") or np.arange(len(g.tasks)))
+    monkeypatch.setattr(clustering, "_sparse_complete_linkage", lambda g, t, *rest: used.append("sparse") or np.arange(len(g.tasks)))
+    monkeypatch.setattr(clustering, "DENSE_LINKAGE_MAX_TASKS", 3)
+    for n in (3, 4):
+        coherence_preserving_pools(SimpleNamespace(tasks=[("a", i) for i in range(n)], _cache={(0, 1): 0.0}), 1.0)
+    assert used == ["dense", "sparse"]
+    with pytest.raises(ValueError, match="method must be"):
+        coherence_preserving_pools(SimpleNamespace(tasks=[("a", 1), ("a", 2)], _cache={}), 1.0, method="x")
+
+
+def test_merges_follow_the_lowest_index_pair_among_ties():
+    # All pairs at distance 0, except 0-2 unqueried: complete linkage can join 0 with 1 or
+    # 1 with 2 but never all three; the lowest pair (0, 1) goes first.
+    geometry = SimpleNamespace(tasks=[("a", 1), ("a", 2), ("a", 3)], _cache={(0, 1): 0.0, (1, 2): 0.0})
+    for method in ("sparse", "dense"):
+        assert coherence_preserving_pools(geometry, 1.0, method=method).tolist() == [0, 0, 1]
+    assert dense_reference(geometry, 1.0).tolist() == [0, 0, 1]
+
+
+@pytest.mark.parametrize("method", ["sparse", "dense"])
+def test_degenerate_inputs(method):
+    pools = lambda g: coherence_preserving_pools(g, 1.0, method=method).tolist()  # noqa: E731
+    assert pools(SimpleNamespace(tasks=[("a", 1)], _cache={})) == [0]
+    assert pools(SimpleNamespace(tasks=[("a", 1), ("b", 1)], _cache={})) == [0, 1]
+    assert pools(SimpleNamespace(tasks=[("a", 1), ("b", 1)], _cache={(0, 1): 2.0})) == [0, 1]

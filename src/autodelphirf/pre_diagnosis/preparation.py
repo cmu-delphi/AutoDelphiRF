@@ -190,6 +190,8 @@ class PreparationSpec:
     revroute_pool_resolution: float = 0.0
     #: Backtest one origin at a time, writing each origin's predictions as it finishes (runtime only).
     backtest_by_origin: bool = False
+    #: DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset (changes results).
+    delphirf_revision_offset: bool = False
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -387,7 +389,8 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS,
                revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, revroute_pool_workers: int = 1,
                revroute_fit_cores: int = 1, revroute_pool_resolution: float = 0.0,
-               backtest_by_origin: bool = False) -> PreparationSpec:
+               backtest_by_origin: bool = False,
+               delphirf_revision_offset: bool = False) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -413,6 +416,9 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
             raise PreparationError(f"{setting} must be a positive integer, got {value!r}")
     if not isinstance(backtest_by_origin, bool):
         raise PreparationError(f"backtest_by_origin must be true or false, got {backtest_by_origin!r}")
+    if not isinstance(delphirf_revision_offset, bool):
+        raise PreparationError("delphirf_revision_offset must be true or false, "
+                               f"got {delphirf_revision_offset!r}")
     try:
         revroute_pool_resolution = check_pool_resolution(revroute_pool_resolution)
     except ValueError as error:
@@ -564,6 +570,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         revroute_pool_rule=revroute_pool_rule, revroute_pool_workers=revroute_pool_workers,
         revroute_fit_cores=revroute_fit_cores, revroute_pool_resolution=revroute_pool_resolution,
         backtest_by_origin=backtest_by_origin,
+        delphirf_revision_offset=delphirf_revision_offset,
         overrides=tuple(dict.fromkeys(overrides)),
         diagnosis={**diagnosis, "user_confirmed_target_lag": bool(confirm_target_lag),
                    "final_target_lag": resolved_lag})
@@ -662,6 +669,7 @@ def write_dataset_config(spec: PreparationSpec, config_path: Path,
         "revroute_fit_cores": spec.revroute_fit_cores,
         "revroute_pool_resolution": spec.revroute_pool_resolution,
         "backtest_by_origin": spec.backtest_by_origin,
+        "delphirf_revision_offset": spec.delphirf_revision_offset,
         "model_methods": list(prediction_layers),
         "prediction_layers": list(prediction_layers),
         "method_params": {},
@@ -709,7 +717,8 @@ def prepare_dataset(spec: PreparationSpec, *, prediction_layers: tuple[str, ...]
                            "genuine_testing": spec.genuine_testing,
                            "revroute_min_pool_rows": spec.revroute_min_pool_rows,
                            "revroute_pool_rule": spec.revroute_pool_rule,
-                           "revroute_pool_resolution": spec.revroute_pool_resolution},
+                           "revroute_pool_resolution": spec.revroute_pool_resolution,
+                           "delphirf_revision_offset": spec.delphirf_revision_offset},
         "diagnosis": spec.diagnosis,
         # Both stages' cleaning audits. Their retained rows differ by scope
         # (lag bound, as-of date, experiment window), which each records.

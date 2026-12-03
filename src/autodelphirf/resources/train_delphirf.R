@@ -116,6 +116,14 @@ if (length(missing_revision_args)) {
        paste(missing_revision_args, collapse = ", "), ". Install the current DelphiRF release.")
 }
 model_backend <- match.arg(get_flag("model-backend", "quantreg"), c("quantreg", "quantgen"))
+# --revision-offset true: DelphiRF fits the remaining revision Z* - Z_l with the
+# provisional value Z_l as a fixed offset (DelphiRF's revision_offset). Only
+# passed when on, so an older DelphiRF still runs the default fit.
+revision_offset <- get_bool_flag("revision-offset", FALSE)
+if (revision_offset && !("revision_offset" %in% revision_args)) {
+  stop("--revision-offset needs a DelphiRF whose revision_forecast() has revision_offset.")
+}
+offset_args <- if (revision_offset) list(revision_offset = TRUE) else list()
 lp_solver <- get_flag("lp-solver", "glpk")
 experiment_taus <- sort(as.numeric(strsplit(get_flag("taus", "0.5"), "[,;[:space:]]+")[[1]]))
 if (!length(experiment_taus) || any(!is.finite(experiment_taus)) ||
@@ -331,6 +339,11 @@ smoothed_target <- grepl("_7dav$", target_column)
 smoothed_flag <- get_flag("smoothed-target", NA_character_)
 if (!is.na(smoothed_flag)) smoothed_target <- toupper(smoothed_flag) %in% c("TRUE","T","YES","1")
 message("smoothed_target = ", smoothed_target, " (from target_column '", target_column, "')")
+# The offset column DelphiRF uses with --revision-offset (its revision_offset_column()).
+offset_column <- if (revision_offset) {
+  if (smoothed_target) "log_value_7dav" else "log_value_raw"
+} else NULL
+if (revision_offset) message("revision_offset = TRUE (offset column ", offset_column, ")")
 if (!(target_column %in% names(all_data))) {
   stop("Schedule's target_column '", target_column, "' is not in the prepared data.")
 }
@@ -531,7 +544,7 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
     alignment_params <- model_params(train)
   }
   alignment_test <- as.data.frame(test)
-  alignment_columns <- unique(c(alignment_params, "reference_date", "lag", "report_date"))
+  alignment_columns <- unique(c(alignment_params, offset_column, "reference_date", "lag", "report_date"))
   alignment_columns <- alignment_columns[alignment_columns %in% names(alignment_test)]
   aligned_test <- test[stats::complete.cases(alignment_test[, alignment_columns, drop = FALSE]), ]
   basic_columns <- c("reference_date", "lag", "report_date")
@@ -544,7 +557,7 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
   key <- paste(method, "origin", origin_key, "g", gsub("-", "_", group),
                "p", make.names(pool_id), sep = "_")
   result <- tryCatch(
-    DelphiRF::revision_forecast(
+    do.call(DelphiRF::revision_forecast, c(list(
       train_data = as.data.frame(train), test_data = as.data.frame(test),
       params_list = alignment_params,
       taus = experiment_taus, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
@@ -559,7 +572,7 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
       # A train-only fit saves the model without forecasting.
       make_predictions = !train_only,
       model_backend = model_backend
-    ), error = function(e) {
+    ), offset_args)), error = function(e) {
       record_failure(method, fold, group, pool_id, if (train_only) 0L else nrow(test),
                      conditionMessage(e), train_only)
     }
@@ -897,7 +910,7 @@ for (fold in fold_ids) {
         stringsAsFactors = FALSE)
       alignment_params <- model_params(pool_train)
       alignment_test <- as.data.frame(test)
-      alignment_columns <- unique(c(alignment_params, "reference_date", "lag", "report_date"))
+      alignment_columns <- unique(c(alignment_params, offset_column, "reference_date", "lag", "report_date"))
       alignment_columns <- alignment_columns[alignment_columns %in% names(alignment_test)]
       aligned_test <- test[stats::complete.cases(alignment_test[, alignment_columns, drop = FALSE]), ]
       basic_columns <- c("reference_date", "lag", "report_date")
@@ -919,7 +932,7 @@ for (fold in fold_ids) {
         taus = fit_taus, params_list = alignment_params, geo = key,
         test_lag_group = group, make_predictions = !train_only)
     }
-    results <- if (length(fit_specs)) forecast_specs(
+    results <- if (length(fit_specs)) do.call(forecast_specs, c(list(
       train_data = as.data.frame(w_key), test_data = as.data.frame(testing), specs = fit_specs,
       n_cores = fit_cores, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
       temporal_resol = temporal_resol, lambda = .1, gamma = .1, lp_solver = lp_solver,
@@ -927,7 +940,8 @@ for (fold in fold_ids) {
       indicator = "revroute_comparator", signal = method,
       training_end_date = as.character(schedule$test_date[[fold]]),
       training_days = schedule$training_days[[fold]],
-      train_models = identical(model_mode, "train"), model_backend = model_backend) else list()
+      train_models = identical(model_mode, "train"), model_backend = model_backend),
+      offset_args)) else list()
     for (i in seq_along(jobs)) {
       jb <- jobs[[i]]; result <- results[[i]]
       experiment_taus <- jb$fit_taus  # collect_predictions() reads the taus of this fit

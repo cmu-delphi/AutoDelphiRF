@@ -78,7 +78,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
                "preprocessing", "retraining", "model_methods",
                "genuine_training", "genuine_testing", "revroute_min_pool_rows",
                "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores",
-               "revroute_pool_resolution", "backtest_by_origin"}
+               "revroute_pool_resolution", "backtest_by_origin", "delphirf_revision_offset"}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -178,6 +178,10 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
         if not isinstance(raw["backtest_by_origin"], bool):
             raise ValueError("raw dataset config backtest_by_origin must be true or false")
         arguments.backtest_by_origin = raw["backtest_by_origin"]
+    if "delphirf_revision_offset" in raw:
+        if not isinstance(raw["delphirf_revision_offset"], bool):
+            raise ValueError("raw dataset config delphirf_revision_offset must be true or false")
+        arguments.delphirf_revision_offset = raw["delphirf_revision_offset"]
     # Compute settings: processes only, never results, so they are not frozen.
     for name in ("revroute_pool_workers", "revroute_fit_cores"):
         if name in raw:
@@ -320,7 +324,8 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         revroute_pool_workers=getattr(arguments, "revroute_pool_workers", 1),
         revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
         revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
-        backtest_by_origin=getattr(arguments, "backtest_by_origin", False))
+        backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
+        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", False))
 
 
 def _report_diagnosis(diagnosis: dict) -> None:
@@ -487,6 +492,13 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
         raise ValueError(f"revroute_pool_resolution is frozen at {frozen_resolution:g} by the first "
                          f"run; the update config says {given_resolution:g}")
     arguments.revroute_pool_resolution = frozen_resolution
+    # The revision offset changes every fit; a preparation without it fitted the target.
+    frozen_offset = bool(selection.get("delphirf_revision_offset", False))
+    given_offset = bool(getattr(arguments, "delphirf_revision_offset", frozen_offset))
+    if given_offset != frozen_offset:
+        raise ValueError(f"delphirf_revision_offset is frozen at {str(frozen_offset).lower()} by the "
+                         f"first run; the update config says {str(given_offset).lower()}")
+    arguments.delphirf_revision_offset = frozen_offset
     return arguments
 
 

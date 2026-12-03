@@ -339,8 +339,10 @@ def test_raw_config_sets_genuine_testing_for_the_run(tmp_path, archive_csv, monk
                                           "revroute_min_pool_rows": 200,
                                           # New preparations default to the adaptive rule.
                                           "revroute_pool_rule": "quantile_adaptive",
-                                          # and to exact pooling.
-                                          "revroute_pool_resolution": 0.0}
+                                          # and to exact pooling,
+                                          "revroute_pool_resolution": 0.0,
+                                          # fitting the target without the revision offset.
+                                          "delphirf_revision_offset": False}
 
 
 def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv, capsys):

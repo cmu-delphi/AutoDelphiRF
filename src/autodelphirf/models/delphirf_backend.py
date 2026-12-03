@@ -104,6 +104,8 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     if pools is not None:
         command += ["--revroute-pools", str(pools),
                     "--fit-cores", str(int(getattr(config, "revroute_fit_cores", 1)))]
+    if getattr(config, "delphirf_revision_offset", False):
+        command += ["--revision-offset", "true"]
     if issued_forecasts is not None:
         command += ["--issued-forecasts", str(issued_forecasts)]
     if unresolved_only:

@@ -79,6 +79,9 @@ class DatasetConfig:
     # Rounding step of the quantile_adaptive targets as a fraction of their
     # spread (0: exact). It changes results, so updates keep the first run's.
     revroute_pool_resolution: float = 0.0
+    # DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset
+    # (DelphiRF's revision_offset). It changes results.
+    delphirf_revision_offset: bool = False
     # Run a backtest one origin at a time (pools, DelphiRF fits, predictions), writing each
     # origin's predictions as it finishes. Runtime only: the results are the same.
     backtest_by_origin: bool = False
@@ -128,6 +131,9 @@ def load_dataset_config(path: Path) -> DatasetConfig:
     backtest_by_origin = raw.get("backtest_by_origin", False)
     if not isinstance(backtest_by_origin, bool):
         raise ValueError("backtest_by_origin must be true or false")
+    revision_offset = raw.get("delphirf_revision_offset", False)
+    if not isinstance(revision_offset, bool):
+        raise ValueError("delphirf_revision_offset must be true or false")
     return DatasetConfig(
         name=raw["name"], prepared_dir=resolve(raw["prepared_dir"]),
         output_dir=resolve(raw["output_dir"]), schedule_file=raw.get("schedule_file", "test_dates.csv"),
@@ -144,7 +150,8 @@ def load_dataset_config(path: Path) -> DatasetConfig:
         method_params=dict(raw.get("method_params", {})),
         revision_profile=(dict(raw["revision_profile"]) if raw.get("revision_profile") else None),
         uncertainty_layer=bool(raw.get("uncertainty_layer", True)),
-        revroute_pool_rule=pool_rule, backtest_by_origin=backtest_by_origin, **compute)
+        revroute_pool_rule=pool_rule, backtest_by_origin=backtest_by_origin,
+        delphirf_revision_offset=revision_offset, **compute)
 
 
 def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
@@ -192,6 +199,7 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "revroute_fit_cores": config.revroute_fit_cores,
         "revroute_pool_resolution": config.revroute_pool_resolution,
         "backtest_by_origin": config.backtest_by_origin,
+        "delphirf_revision_offset": getattr(config, "delphirf_revision_offset", False),
     }
     path.write_text(json.dumps(payload, indent=2) + "\n")
     return path

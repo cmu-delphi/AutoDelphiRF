@@ -285,6 +285,13 @@ These top-level fields control RevRoute training and forecasting:
   of distinct revision values, so a small value such as `0.001` speeds up
   large datasets with many distinct values; at `0.001` the weighted interval
   score changed by less than 0.1% in our checks.
+- `"delphirf_revision_offset": true` (default `false`) fits each DelphiRF model
+  to the remaining revision `R = Z* - Z_l` instead of the target `Z*`, with the
+  provisional value `Z_l` (`log_value_7dav` for a 7-day-average target,
+  `log_value_raw` otherwise) entered as a fixed offset whose coefficient is one
+  and not penalized; the forecasts add `Z_l` back. It needs a DelphiRF with
+  `revision_offset`. On NHSN it changed the weighted interval score by less
+  than 0.1%.
 - `"revroute_pool_workers"` and `"revroute_fit_cores"` set how many processes
   are used within one origin for the nine pooling runs and for the DelphiRF
   fits. Both default to `1`. They change only the runtime, never the results.
@@ -301,7 +308,7 @@ These top-level fields control RevRoute training and forecasting:
 The genuine-event fields default to `true`. Every prediction includes a
 `genuine_event` column (`true` for a genuine event), so a run with
 `"genuine_testing": false` can later be evaluated on genuine events, on
-carried-forward rows, or on both. These choices, and the pooling resolution,
+carried-forward rows, or on both. These choices, the pooling resolution and the revision offset
 are recorded in `preparation.json` and stay fixed for later `autodelphirf
 update` runs; the process counts and `backtest_by_origin` can change between
 runs.

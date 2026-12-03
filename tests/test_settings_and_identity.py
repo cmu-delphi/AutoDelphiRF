@@ -7,7 +7,7 @@ import pytest
 
 from autodelphirf.app import cli
 from autodelphirf.core.defaults import provisional_column
-from autodelphirf.core.io import load_prepared_triangles, read_csv
+from autodelphirf.core.io import load_prepared_triangles, read_csv, triangle_files
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
 from autodelphirf.pre_diagnosis.preparation import build_spec, diagnose_archive, read_archive
 from autodelphirf.revroute.pooling import plan as pooling_plan
@@ -111,7 +111,7 @@ def test_numeric_looking_locations_run_end_to_end(tmp_path):
     work = tmp_path / "work"
     assert cli.main(["run", "--archive", str(archive), "--name", "numeric",
                      "--out", str(work), "--target-lag", "21"]) == 0
-    assert sorted(p.stem for p in (work / "numeric").glob("*.parquet")) == ["01", "06", "1"]
+    assert [p.name for p in triangle_files(work / "numeric")] == ["01.csv.gz", "06.csv.gz", "1.csv.gz"]
     predictions = read_csv(work / "results" / "predictions.csv.gz")
     delphirf = predictions[predictions.method.eq("delphirf")]
     assert set(delphirf.geo_value) == {"01", "1", "06"}

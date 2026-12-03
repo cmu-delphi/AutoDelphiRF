@@ -258,8 +258,14 @@ if (nrow(raw_all) == 0) {
 output_dir <- spec$output_dir
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
+# CSV is the default and needs no extra package; Parquet is opt-in and needs
+# the R package arrow (and pyarrow or R arrow to read the triangles back).
+triangle_format <- if (is.null(spec$triangle_format)) "csv" else spec$triangle_format
+if (!triangle_format %in% c("csv", "parquet")) {
+  stop("triangle_format must be \"csv\" or \"parquet\", not ", triangle_format, call. = FALSE)
+}
 write_triangle <- function(frame, stem) {
-  if (identical(spec$triangle_format, "csv")) {
+  if (identical(triangle_format, "csv")) {
     path <- file.path(output_dir, paste0(stem, ".csv.gz"))
     utils::write.csv(frame, gzfile(path), row.names = FALSE)
     return(path)
@@ -268,9 +274,9 @@ write_triangle <- function(frame, stem) {
   arrow::write_parquet(frame, path, compression = "zstd")
   path
 }
-if (!identical(spec$triangle_format, "csv") && !requireNamespace("arrow", quietly = TRUE)) {
-  stop("writing Parquet triangles needs the 'arrow' R package; install it, or pass ",
-       "--triangle-format csv.", call. = FALSE)
+if (identical(triangle_format, "parquet") && !requireNamespace("arrow", quietly = TRUE)) {
+  stop("writing Parquet triangles needs the 'arrow' R package; install it, or use the ",
+       "default --triangle-format csv.", call. = FALSE)
 }
 
 # DelphiRF's daily mode lays reference dates out day by day. Days absent from

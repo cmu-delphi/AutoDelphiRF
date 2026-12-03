@@ -144,7 +144,7 @@ async function loadEnvironment() {
       body.insertAdjacentHTML('afterend', notice('warn',
         `You can still drop an archive and see the full diagnosis. Building a prepared
          triangle needs R and DelphiRF:<br>
-         <code>Rscript -e 'install.packages(c("remotes","jsonlite","data.table","arrow")); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'</code><br>
+         <code>Rscript -e 'install.packages(c("remotes","jsonlite","data.table")); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'</code><br>
          then reload this page.`));
     }
     if (report.build) {

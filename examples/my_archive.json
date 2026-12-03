@@ -26,7 +26,7 @@
       "Weekends": [6, 7]
     },
     "min_location_rows": 100,
-    "triangle_format": "parquet"
+    "triangle_format": "csv"
   },
   "retraining": {
     "first_origin_date": null,

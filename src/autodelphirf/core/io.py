@@ -10,10 +10,10 @@ import tempfile
 import pandas as pd
 
 
-#: Per-location triangle file suffixes, in preference order. Parquet is what
-#: DelphiRF's preprocessing writes; CSV is
-#: accepted so a triangle can be inspected, hand-built, or loaded on a host
-#: without a working Arrow install, which is otherwise a hard stop.
+#: Per-location triangle file suffixes, in preference order when a directory
+#: holds more than one format. Preparation writes ``.csv.gz`` by default, which
+#: needs no Arrow package; ``.parquet`` is opt-in (``--triangle-format parquet``)
+#: and is read with pyarrow, or with R arrow when pyarrow is not installed.
 TRIANGLE_SUFFIXES = (".parquet", ".csv.gz", ".csv")
 
 #: Files in a prepared directory that are never per-location triangles.
@@ -78,7 +78,7 @@ def describe_skipped_locations(skipped: pd.DataFrame) -> list[str]:
 
 
 def load_prepared_triangles(prepared_dir: Path) -> pd.DataFrame:
-    """Load full per-location triangles, with an R-arrow fallback on this host."""
+    """Load full per-location triangles. Parquet needs pyarrow, or R arrow as a fallback."""
     files = triangle_files(prepared_dir)
     if not files:
         raise FileNotFoundError(
@@ -96,19 +96,3 @@ def load_prepared_triangles(prepared_dir: Path) -> pd.DataFrame:
             subprocess.run([_rscript_executable(), "-e", script,
                             str(prepared_dir), temporary.name], check=True)
             return read_csv(temporary.name)
-
-
-def write_parquet_or_csv(frame: pd.DataFrame, destination: Path) -> Path:
-    """Write a genuine Parquet artifact, with the same R-arrow fallback."""
-    try:
-        frame.to_parquet(destination, index=False)
-        return destination
-    except (ImportError, ValueError):
-        csv = destination.with_suffix(".conversion.csv")
-        frame.to_csv(csv, index=False)
-        script = ("args<-commandArgs(trailingOnly=TRUE);"
-                  "x<-data.table::fread(args[1]);arrow::write_parquet(x,args[2])")
-        subprocess.run([_rscript_executable(), "-e", script,
-                        str(csv), str(destination)], check=True)
-        csv.unlink(missing_ok=True)
-        return destination

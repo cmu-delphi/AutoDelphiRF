@@ -621,7 +621,7 @@ class Session:
                 min_location_rows=(optional_int(request.get("min_location_rows"),
                                                 "min_location_rows")
                                    or DEFAULT_MIN_LOCATION_ROWS),
-                triangle_format=request.get("triangle_format", "parquet"))
+                triangle_format=request.get("triangle_format", "csv"))
 
             job.append(f"Target lag: {spec.ref_lag} days (explicit user choice)")
             job.append(f"Methods: {', '.join(LAYER_LABELS.get(name, name) for name in layers)}")

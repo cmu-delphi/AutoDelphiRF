@@ -32,9 +32,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Prepared triangles are written as Parquet by default; pyarrow is what reads
-# them back. It is optional only because `--triangle-format csv` exists for
-# hosts where an Arrow build is unavailable.
+# Prepared triangles are written as gzipped CSV by default, which needs no Arrow
+# package. pyarrow is needed only to read Parquet triangles
+# (`--triangle-format parquet`, which also needs the R package arrow) or a
+# Parquet raw archive.
 parquet = ["pyarrow>=12"]
 test = ["pytest>=7.0"]
 dev = ["pytest>=7.0", "pyarrow>=12", "build>=1.0"]

@@ -24,6 +24,7 @@ import pandas as pd
 import pytest
 
 from autodelphirf.app import cli
+from autodelphirf.core.io import triangle_files
 
 from conftest import archive_frame
 
@@ -74,7 +75,8 @@ def test_one_command_turns_a_raw_archive_into_assessment_tables(tmp_path):
     results = work / "results"
 
     # The preparation stage produced one triangle per location plus its schedule.
-    assert sorted(p.stem for p in prepared.glob("*.parquet")) == ["aa", "bb"]
+    assert [p.name for p in triangle_files(prepared)] == ["aa.csv.gz", "bb.csv.gz"]
+    assert not list(prepared.glob("*.parquet"))
     assert (prepared / "test_dates.csv").is_file()
     assert (prepared / "inventory.csv").is_file()
 
@@ -267,18 +269,30 @@ def test_diagnosis_only_validates_without_fitting(tmp_path):
     assert not (results / "report").exists()
 
 
+def r_arrow_available() -> bool:
+    executable = os.environ.get("AUTODELPHIRF_RSCRIPT") or shutil.which("Rscript")
+    if not executable:
+        return False
+    try:
+        result = subprocess.run([executable, "-e", 'cat(requireNamespace("arrow", quietly=TRUE))'],
+                                capture_output=True, text=True, timeout=120)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return "TRUE" in result.stdout
+
+
 @requires_delphirf
-def test_a_csv_triangle_runs_the_same_as_a_parquet_one(tmp_path):
-    """--triangle-format csv is the escape hatch for hosts without Arrow."""
+@pytest.mark.skipif(not r_arrow_available(), reason="needs the R package arrow")
+def test_a_parquet_triangle_is_an_opt_in_format(tmp_path):
+    """CSV is the default; --triangle-format parquet is opt-in and needs R arrow."""
     archive = tmp_path / "archive.csv"
     archive_frame(days=200, max_lag=45).to_csv(archive, index=False)
     work = tmp_path / "work"
 
     assert cli.main(["prepare", "--archive", str(archive), "--name", "d", "--out", str(work),
-                     "--triangle-format", "csv", "--target-lag", "19"]) == 0
+                     "--triangle-format", "parquet", "--target-lag", "19"]) == 0
     prepared = work / "d"
-    assert list(prepared.glob("*.csv.gz"))
-    assert not list(prepared.glob("*.parquet"))
+    assert {p.suffix for p in triangle_files(prepared)} == {".parquet"}
 
     from autodelphirf.core.config import load_dataset_config
     from autodelphirf.core.io import load_prepared_triangles

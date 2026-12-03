@@ -376,7 +376,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                training_days: int | None = None, testing_days: int | None = None,
                first_origin_date: str | None = None,
                start_date: str | None = None,
-               end_date: str | None = None, triangle_format: str = "parquet",
+               end_date: str | None = None, triangle_format: str = "csv",
                min_location_rows: int = DEFAULT_MIN_LOCATION_ROWS,
                weekday_groups: dict | None = None,
                confirm_target_lag: bool = False,
@@ -578,7 +578,7 @@ def rscript_executable() -> str:
             "prepared triangle from a raw archive:\n"
             "  1. install R          https://cran.r-project.org\n"
             "  2. install R packages as shown in the AutoDelphiRF README (jsonlite, "
-            "data.table, arrow, and DelphiRF with its dependencies)\n"
+            "data.table, and DelphiRF with its dependencies; arrow only for Parquet triangles)\n"
             "Set AUTODELPHIRF_RSCRIPT to use a specific Rscript. If you already have a prepared "
             "triangle, skip this stage and run `autodelphirf run --config <dataset>.json` instead.")
     return executable

@@ -143,7 +143,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     # means the groups are detected from the archive's report dates.
     arguments.weekday_groups = preprocessing.get("weekday_groups")
     arguments.min_location_rows = preprocessing.get("min_location_rows", DEFAULT_MIN_LOCATION_ROWS)
-    arguments.triangle_format = preprocessing.get("triangle_format", "parquet")
+    arguments.triangle_format = preprocessing.get("triangle_format", "csv")
     arguments.first_origin_date = retraining.get("first_origin_date")
     arguments.testing_days = retraining.get("retrain_days")
     arguments.start_date = retraining.get("start_date")
@@ -269,8 +269,9 @@ def preparation_options(include_archive: bool = True) -> argparse.ArgumentParser
                           metavar="N",
                           help=f"skip locations with fewer archive rows "
                                f"(default: {DEFAULT_MIN_LOCATION_ROWS})")
-    advanced.add_argument("--triangle-format", choices=("parquet", "csv"), default="parquet",
-                          help="prepared-triangle file format (default: parquet)")
+    advanced.add_argument("--triangle-format", choices=("csv", "parquet"), default="csv",
+                          help="prepared-triangle file format (default: csv; parquet needs R arrow "
+                               "to write and pyarrow or R arrow to read)")
     return parser
 
 

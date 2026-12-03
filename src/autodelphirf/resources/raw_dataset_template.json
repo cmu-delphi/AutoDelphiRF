@@ -21,7 +21,7 @@
     "smoothed_target": null,
     "weekday_groups": null,
     "min_location_rows": 100,
-    "triangle_format": "parquet"
+    "triangle_format": "csv"
   },
   "retraining": {
     "first_origin_date": null,

@@ -29,19 +29,22 @@ upload data or run models.
 - R and `Rscript`
 - The R package [DelphiRF](https://github.com/cmu-delphi/DelphiRF/tree/refactor-clean)
 - The R packages `jsonlite` and `data.table`
-- The R package `arrow` when using the default Parquet triangle format
+- Optional: the R package `arrow`, only for `--triangle-format parquet`
 
 Install the R dependencies:
 
 ```bash
-Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table", "arrow"), repos="https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'
+Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table"), repos="https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'
 ```
 
 DelphiRF declares its own modeling dependencies, including `quantreg`, so
 `remotes::install_github(..., dependencies=TRUE)` installs them without
-AutoDelphiRF maintaining a duplicate list. If installing R `arrow` is not
-practical, omit it and use `--triangle-format csv`; Python `pyarrow` and R
-`arrow` are separate packages, and the default Parquet workflow needs both.
+AutoDelphiRF maintaining a duplicate list. Prepared triangles are written as
+gzipped CSV by default, so neither R `arrow` nor Python `pyarrow` is needed.
+To write Parquet triangles instead, pass `--triangle-format parquet` (or set
+`"triangle_format": "parquet"`), install R `arrow`, and install AutoDelphiRF
+with the `parquet` extra (`pyarrow`); the extra is also what reads a Parquet
+raw archive.
 
 Create a Python virtual environment and install AutoDelphiRF from GitHub:
 
@@ -49,7 +52,7 @@ Create a Python virtual environment and install AutoDelphiRF from GitHub:
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install "autodelphirf[parquet] @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
+python -m pip install "autodelphirf @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
 ```
 
 Use an installed Python 3.10 or newer to create the environment (replace
@@ -65,7 +68,7 @@ cd AutoDelphiRF
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e ".[parquet]"
+python -m pip install -e .
 ```
 
 ## Retrospective nowcasting setup and diagnosis for a new indicator

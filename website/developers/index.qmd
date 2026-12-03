@@ -66,7 +66,7 @@ few minutes. `website/_site/` and `website/.quarto/` are build outputs and are n
 |---|---|
 | `_quarto.yml` | Site configuration: navigation, sidebars, footer, theme, pre- and post-render steps. |
 | `styles.scss` | Theme. Colours, fonts, and navbar/footer rules follow Delphi's documentation template [`cmu-delphi/delphidocs`](https://github.com/cmu-delphi/delphidocs). |
-| `index.qmd`, `get-started/`, `tutorials/`, `reference/`, `research/`, `about/`, `developers/` | Pages. |
+| `index.qmd`, `get-started/`, `tutorials/`, `web-app/`, `reference/`, `research/`, `about/`, `developers/` | Pages. |
 | `references.bib` | Bibliography used with `[@key]` citations. |
 | `scripts/docfigs.py` | Shared plotting style and figure functions. |
 | `scripts/gen_cli_reference.py` | Pre-render: writes `reference/cli.qmd` from `build_parser()`. |

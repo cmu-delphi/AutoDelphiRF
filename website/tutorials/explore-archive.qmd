@@ -58,8 +58,8 @@ latest value ever observed.
 To see how much values change, each reported value is compared with a *target*: a later value
 of the same reference date. This page uses a **fixed target lag of 60 days**: the target of a
 reference date is the value reported 60 days after it. Because this archive stops at lag 60,
-that is also the most recent release of every reference date. (The other common choice, the
-most recent release, gives each reference date a different lag and changes as new releases
+that is also the most recent report of every reference date. (The other common choice, the
+most recent report, gives each reference date a different lag and changes as new reports
 arrive.)
 
 The indicator is a fraction, so revisions are shown as the **deviation from the target**, in
@@ -157,7 +157,7 @@ both are valid choices). The target lag is unresolved (`awaiting_user_choice`): 
 selects it.
 
 `autodelphirf diagnose` writes nothing and does not need R; the
-[web application](web-app.qmd) shows the same evidence step by step. Preparation
+[web application](../web-app/index.qmd) shows the same evidence step by step. Preparation
 (`autodelphirf prepare`, or the first step of `autodelphirf run`) records every resolved setting,
 the settings you supplied, and the cleaning audit in `preparation.json`, which later updates
 reuse unchanged; see [Understanding the outputs](../get-started/outputs.qmd).

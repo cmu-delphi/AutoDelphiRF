@@ -154,7 +154,7 @@ autodelphirf web
 
 opens <http://127.0.0.1:8765>. Load `examples/my_archive.csv`, map `time_value`,
 `issue_date`, `geo_value`, and the two value columns, then follow the steps described in the
-[Web Application guide](../tutorials/web-app.qmd).
+[Web Application guide](../web-app/index.qmd).
 
 :::
 

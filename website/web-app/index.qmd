@@ -1,9 +1,9 @@
 ---
-title: "Try it in the web application"
+title: "Web application"
 subtitle: "AutoDelphiRF step by step, without writing code"
 description: "A plain-language guide to the AutoDelphiRF web application: your data stays on your computer, and four screens take you from a data file to forecasts and their accuracy."
 aliases:
-  - ../web-app/index.html
+  - ../tutorials/web-app.html
 ---
 
 ::: {.callout-important}

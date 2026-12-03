@@ -146,9 +146,11 @@ figure.figure, .quarto-figure {
 .wf-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-top: 2px solid $delphi-berkeley-blue;
-  border-bottom: 1px solid $table-border-color;
+  gap: 0.6rem;
+  margin-bottom: 0.9rem;
 }
+// Each stage is a card that looks clickable: tinted ground, border, shadow,
+// and a "Show details" cue that turns into "Showing" on the selected stage.
 .wf-step {
   position: relative;
   display: flex;
@@ -156,20 +158,24 @@ figure.figure, .quarto-figure {
   align-items: flex-start;
   gap: 0.15rem;
   text-align: left;
-  margin-top: -2px;
-  padding: 0.85rem 1.4rem 0.9rem 1rem;
-  background: transparent;
-  border: 0;
-  border-top: 4px solid transparent;
-  border-radius: 0;
+  padding: 0.85rem 1rem 0.8rem 1rem;
+  background: #f4f6f9;
+  border: 1px solid #c9d1dc;
+  border-top: 5px solid #9aa7b8;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(23, 36, 49, 0.08);
   color: $delphi-fg;
   font: inherit;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s, transform 0.15s;
 }
-.wf-step + .wf-step { border-left: 1px solid $table-border-color; }
-.wf-step:hover { background: rgba($delphi-skibo-red, 0.1); }
-.wf-step:focus-visible { outline: 2px solid $delphi-highlands-blue; outline-offset: -2px; }
+.wf-step:hover {
+  background: rgba($delphi-skibo-red, 0.07);
+  border-color: rgba($delphi-skibo-red, 0.55);
+  box-shadow: 0 3px 8px rgba(23, 36, 49, 0.14);
+  transform: translateY(-1px);
+}
+.wf-step:focus-visible { outline: 3px solid $delphi-highlands-blue; outline-offset: 2px; }
 .wf-step .wf-num {
   font-family: $headings-font-family;
   font-size: 0.85rem;
@@ -184,20 +190,21 @@ figure.figure, .quarto-figure {
   color: $delphi-berkeley-blue;
 }
 .wf-step .wf-sub { font-size: 0.82rem; line-height: 1.35; color: #4a5563; }
-// Chevrons between the steps.
-.wf-step:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  right: 0.55rem;
-  top: 50%;
-  width: 0.45rem;
-  height: 0.45rem;
-  border-top: 1.5px solid $delphi-berkeley-blue;
-  border-right: 1.5px solid $delphi-berkeley-blue;
-  transform: translateY(-50%) rotate(45deg);
-  opacity: 0.55;
+.wf-step::after {
+  content: "Show details \2192";
+  margin-top: 0.45rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: $delphi-highlands-blue;
 }
-.wf-step[aria-selected="true"] { border-top-color: $delphi-skibo-red; }
+.wf-step[aria-selected="true"] {
+  background: #fff;
+  border-color: $delphi-skibo-red;
+  border-top-color: $delphi-skibo-red;
+  box-shadow: 0 0 0 1px $delphi-skibo-red, 0 3px 10px rgba(148, 17, 32, 0.18);
+  transform: none;
+}
+.wf-step[aria-selected="true"]::after { content: "Showing below \2193"; color: $delphi-skibo-red; }
 .wf-step[aria-selected="true"] .wf-num,
 .wf-step[aria-selected="true"] .wf-name { color: $delphi-skibo-red; }
 .wf-panel {
@@ -269,11 +276,10 @@ figure.figure, .quarto-figure {
 .wf-legend .sw.future { background: #fff; border: 1px dashed #b9c1cc; }
 .wf-legend .sw.future-target { background: #fff; border: 1.5px dashed #941120; }
 @media (max-width: 767.98px) {
-  .wf-steps { grid-template-columns: minmax(0, 1fr); }
-  .wf-step { margin-top: 0; border-top: 0; border-left: 4px solid transparent; padding: 0.65rem 1rem; }
-  .wf-step + .wf-step { border-left: 4px solid transparent; border-top: 1px solid $table-border-color; }
+  .wf-steps { grid-template-columns: minmax(0, 1fr); gap: 0.45rem; }
+  .wf-step { border-top-width: 1px; border-left: 5px solid #9aa7b8; padding: 0.6rem 0.9rem; }
   .wf-step[aria-selected="true"] { border-left-color: $delphi-skibo-red; }
-  .wf-step:not(:last-child)::after { display: none; }
+  .wf-step::after { margin-top: 0.2rem; }
   .wf-panel { padding-left: 0.9rem; }
 }
 .status-table td:first-child { white-space: nowrap; font-weight: 600; }

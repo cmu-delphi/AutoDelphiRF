@@ -55,7 +55,7 @@ website:
       - text: "Settings & Outputs"
         href: reference/index.qmd
       - text: "Web Application"
-        href: tutorials/web-app.qmd
+        href: web-app/index.qmd
       - text: "Research"
         href: research/index.qmd
       - text: "About"
@@ -87,7 +87,6 @@ website:
       style: docked
       contents:
         - tutorials/index.qmd
-        - tutorials/web-app.qmd
         - tutorials/explore-archive.qmd
         - tutorials/end-to-end.qmd
         - tutorials/reassessment.qmd

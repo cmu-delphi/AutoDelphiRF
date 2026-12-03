@@ -1,20 +1,19 @@
 ---
 title: "Tutorials"
-description: "Step-by-step guides to AutoDelphiRF: a first try in the web application, then each step of the workflow."
+description: "Step-by-step guides to each step of the AutoDelphiRF workflow, with the example data and the commands that produced each result."
 ---
 
 ::: {.callout-tip}
-## New to AutoDelphiRF, or not a programmer?
-Start with [Try it in the web application](web-app.qmd): four screens take you from a data file
-to forecasts and their accuracy, without writing code, and your data never leave your computer.
+## Not a programmer?
+The [Web application](../web-app/index.qmd) takes you from a data file to forecasts and their
+accuracy in four screens, without writing code, and your data never leave your computer.
 :::
 
-The other tutorials use the example data that come with AutoDelphiRF and DelphiRF, and each
-shows the commands that produced its results.
+These tutorials use the example data that come with AutoDelphiRF and DelphiRF, and each shows
+the commands that produced its results.
 
 | Workflow step | Tutorial and what it covers |
 |---|---|
-| [Try it in the web application](web-app.qmd) | *No code needed.* The whole workflow in four screens of the local web application, with your own data or the example file. |
 | [Pre-forecast diagnosis](explore-archive.qmd) | *Exploring a revision archive and choosing a target lag.* Loading an archive, the reporting triangle, revision trajectories, diagnosis, and target-lag evidence. |
 | [Revision forecasting](end-to-end.qmd) | *End-to-end revision forecasting.* A complete retrospective analysis: configuration, run, forecasts, accuracy by lag and origin, calibration, pooling, and updates. |
 | [Post-forecast assessment](reassessment.qmd) | *Reassessing issued forecasts.* What reassessment computes, the files it writes, and how to read flag precision and false omission by age, on the synthetic example from the homepage. |

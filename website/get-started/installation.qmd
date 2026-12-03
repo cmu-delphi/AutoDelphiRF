@@ -81,7 +81,7 @@ Rscript -e 'library(DelphiRF); packageVersion("DelphiRF")'
 ```
 
 The local web application also checks the environment when it starts and reports whether
-`Rscript` and DelphiRF were found (see [Web Application](../tutorials/web-app.qmd)).
+`Rscript` and DelphiRF were found (see [Web Application](../web-app/index.qmd)).
 
 Next: [run your first revision forecast](first-forecast.qmd).
 

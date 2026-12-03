@@ -95,8 +95,8 @@ Preparation choices are frozen by the first run so that later forecasts remain c
 Restore the original value in the configuration file.
 
 **`The raw archive is unchanged; models and forecasts are already current.`**
-The archive's SHA-256 matches the last processed release. To refresh models on a scheduled
-retraining date with no new release, add `--as-of-date YYYY-MM-DD`.
+The archive's SHA-256 matches the archive last processed. To refresh models on a scheduled
+retraining date with no new reports, add `--as-of-date YYYY-MM-DD`.
 
 If a problem is not listed here, please
 [open an issue](https://github.com/cmu-delphi/AutoDelphiRF/issues) with the command, the error

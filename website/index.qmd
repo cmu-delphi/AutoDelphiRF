@@ -211,7 +211,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
 
 ## What AutoDelphiRF does
 
-AutoDelphiRF takes one indicator's revision archive through four stages. Select a stage to see
+AutoDelphiRF takes one indicator's revision archive through four stages. Click a stage below to see
 what it does and what it produces.
 
 ::: {.wf}
@@ -261,7 +261,7 @@ again on many report dates, so the data fill a triangle:
       cells.push({t, s, lag, kind});
     }
   }
-  // Provisional releases darken as they mature.
+  // Provisional reports darken as their lag approaches L.
   const ramp = d3.interpolateRgb("#d4e6f4", "#007BC0");
   const fill = d => d.kind === "provisional" ? ramp(d.lag / (L - 1))
     : {target: "#941120", later: "#eceff3", future: "#ffffff", "future-target": "#ffffff"}[d.kind];
@@ -291,7 +291,7 @@ again on many report dates, so the data fill a triangle:
                 {x: d => d.t + 0.5, y: d => d.s + 0.5, text: () => "?", fill: "#941120",
                  fontWeight: 700, fontSize: Math.max(10, Math.min(14, ch * 0.6))}),
       Plot.ruleY([T + 1], {x1: 0, x2: cols, stroke: "#002676", strokeWidth: 2}),
-      Plot.text([[0, T + 1]], {text: () => "Today’s release", textAnchor: "start", dx: 2, dy: -8,
+      Plot.text([[0, T + 1]], {text: () => "Today’s reports", textAnchor: "start", dx: 2, dy: -8,
                                fill: "#002676", fontWeight: 600}),
       Plot.text([[T - 4, T - 5]], {text: () => "lag 0: first reports", rotate: angle,
                                    textAnchor: "middle", dy: 9, fill: "#4a5563"}),
@@ -300,9 +300,9 @@ again on many report dates, so the data fill a triangle:
     ]
   });
   const legend = html`<div class="wf-legend">
-    <span><i class="sw" style="background:linear-gradient(90deg,#d4e6f4,#007BC0)"></i>Provisional releases, by lag</span>
+    <span><i class="sw" style="background:linear-gradient(90deg,#d4e6f4,#007BC0)"></i>Provisional reports (lag below L), by lag</span>
     <span><i class="sw" style="background:#941120"></i>Value at lag L</span>
-    <span><i class="sw" style="background:#eceff3"></i>Later releases</span>
+    <span><i class="sw" style="background:#eceff3"></i>Reports after lag L</span>
     <span><i class="sw future"></i>Not yet reported</span>
     <span><i class="sw future-target"></i>Value at lag L, to forecast</span>
   </div>`;
@@ -314,13 +314,13 @@ again on many report dates, so the data fill a triangle:
 
 - A **column** is the revision history of one reference date: its value as reported on
   successive report dates.
-- A **row** is one release: the snapshot of all reference dates published on that report date.
+- A **row** is one report date: the values of all reference dates published on that date.
   The top row is everything known today.
 - A **diagonal** is a fixed lag. The lag-0 diagonal holds first reports; the diagonal at a
   later lag $L$ holds the values reported $L$ days after each reference date.
 
-Only cells on or below today's release are available. The most recent reference dates have only
-a few provisional releases, and their values at lag $L$ (outlined) will be reported only in the
+Only cells on or below today's row are available. The most recent reference dates have only
+a few provisional reports, and their values at lag $L$ (outlined) will be reported only in the
 coming days. Revision forecasting predicts those outlined values from the filled area.
 
 :::
@@ -470,7 +470,7 @@ over time. The [pre-forecast diagnosis tutorial](tutorials/explore-archive.qmd) 
 
 ::: {#wf-forecast .wf-panel role="tabpanel" aria-labelledby="wf-tab-forecast" hidden="hidden"}
 
-**What happens.** At each retraining origin, and using only the releases available on that date,
+**What happens.** At each retraining origin, and using only the reports available on that date,
 AutoDelphiRF:
 
 1. builds revision features with [DelphiRF](https://doi.org/10.1371/journal.pcbi.1013709), the revision
@@ -482,7 +482,7 @@ AutoDelphiRF:
 
 The models are refitted on a rolling calendar, so a retrospective run replays history exactly as
 forecasts would have been issued in real time, and `autodelphirf update` continues the same
-analysis as new releases arrive.
+analysis as new reports arrive.
 
 **Evaluation belongs to this stage.** A forecast can be scored only once its target value is
 reported, $L$ days after its reference date. As targets become available, each forecast is scored by
@@ -493,7 +493,7 @@ forward.
 prediction intervals, as in @fig-home-forecast. As target values are reported, each forecast's
 error is filled in and compared with simply trusting the latest report, so you can see at which
 lags the forecasts help. Every forecast issued is kept unchanged, and the fitted models are saved,
-so the next release is forecast with the same settings. The
+so the values in the next report are forecast with the same settings. The
 [revision forecasting tutorial](tutorials/end-to-end.qmd) shows a complete run and its output files.
 
 :::
@@ -501,8 +501,8 @@ so the next release is forecast with the same settings. The
 ::: {#wf-assessment .wf-panel role="tabpanel" aria-labelledby="wf-tab-assessment" hidden="hidden"}
 
 **Why reassess.** A forecast can be scored only once the value it forecasts is reported, which
-may be weeks after it was issued. Reassessment gives an earlier warning. Every time a new release
-arrives, AutoDelphiRF compares each forecast issued in the previous 14 days with the newest
+may be weeks after it was issued. Reassessment gives an earlier warning. Every time new reports
+arrive, AutoDelphiRF compares each forecast issued in the previous 14 days with the newest
 forecast of the same reference date, and flags the earlier forecast when the two disagree.
 
 **What happens.** On each of the 14 days after a forecast is issued:
@@ -633,7 +633,7 @@ interval. Choose a reference date and an earlier forecast below.
 }
 ```
 
-**What you get.** With every new release, a list of recent forecasts that look unreliable,
+**What you get.** With every new report date, a list of recent forecasts that look unreliable,
 and, once values are reported, how often the flags were right. Reassessment runs automatically
 with every forecast; the [post-forecast assessment tutorial](tutorials/reassessment.qmd) shows what it records
 and how to read it.
@@ -673,7 +673,7 @@ time, and recalibrate them from past coverage. The assessment files are describe
 ```
 
 The workflow is available from three interfaces: a [command-line tool](reference/cli.qmd),
-a [local web application](tutorials/web-app.qmd) that asks for each decision step by step, and a
+a [local web application](web-app/index.qmd) that asks for each decision step by step, and a
 [Python API](reference/python-api.qmd). The underlying [DelphiRF R functions](reference/r-delphirf.qmd)
 remain available for direct use in R.
 
@@ -719,5 +719,5 @@ DelphiRF article [@tang2025realtime] and the software. Full citation details are
 
 ::: {.callout-note appearance="simple"}
 This website documents the software. It does not run forecasts: analyses run on your own
-computer through the command line or the [local web application](tutorials/web-app.qmd).
+computer through the command line or the [local web application](web-app/index.qmd).
 :::

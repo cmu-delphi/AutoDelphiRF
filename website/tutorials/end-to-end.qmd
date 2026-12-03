@@ -198,7 +198,7 @@ span more than one location; no task was left in a pool of its own. The full ass
 
 ## 7. Continue as new data arrive
 
-This tutorial does not run an update, because the example archive has no later release. In
+This tutorial does not run an update, because the example archive has no later reports. In
 operation, each new complete export of the archive replaces the file named by `archive`, and
 
 ```bash

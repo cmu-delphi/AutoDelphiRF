@@ -40,7 +40,7 @@ COMMAND_NOTES = {
     "init": "Writes the raw-archive configuration template documented in "
             "[Configuration](configuration.qmd#raw-archive-configuration).",
     "web": "Starts the local browser application described in the "
-           "[Web Application guide](../tutorials/web-app.qmd).",
+           "[Web Application guide](../web-app/index.qmd).",
 }
 
 

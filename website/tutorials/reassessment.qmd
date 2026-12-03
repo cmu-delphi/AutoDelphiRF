@@ -5,7 +5,7 @@ description: "What forecast-to-forecast reassessment computes, the files it writ
 ---
 
 A forecast can be scored only once the value it forecasts is reported. Reassessment warns
-earlier: on every new release, AutoDelphiRF compares each forecast issued in the previous 14 days
+earlier: on every new report date, AutoDelphiRF compares each forecast issued in the previous 14 days
 with the newest forecast of the same reference date. This page uses the synthetic archive and
 the AutoDelphiRF run behind the [homepage figures](../index.qmd); its results illustrate the
 output and are not evidence of performance on real data.
@@ -18,7 +18,7 @@ The direction and probability columns described here are written by the
 
 ## What is computed {#definitions}
 
-For an earlier forecast issued on day $s$ and a new release on day $r$, with age $a = r - s$
+For an earlier forecast issued on day $s$ and new reports on day $r$, with age $a = r - s$
 between 1 and 14 days, one *decision* is recorded:
 
 - **Flag** $F_{s,r}$: 1 if the newest forecast median lies outside the earlier forecast's central
@@ -57,7 +57,7 @@ Reassessment is the default mode of `assess`; it writes to a new timestamped fol
 - `reassessment_decisions.csv.gz`: one row per decision, with the location and reference date,
   `issue_date` (day $s$), `release_date` (day $r$), `age`, `flag`, `direction`, `p_below`,
   `p_above`, `p_out`, `miss` (empty until the value is reported), `miss_below` and `miss_above`
-  (the direction of the miss), and `lead_days`, the days from the release to the date the value
+  (the direction of the miss), and `lead_days`, the days from the report date $r$ to the date the value
   is reported.
 - `reassessment_by_age.csv`: for each age from 1 to 14 days, once values are reported:
   - `base`, the share of earlier forecasts that missed, and `flag_rate`, the share flagged;
@@ -81,7 +81,7 @@ less often. @fig-reassessment-by-age shows this for the synthetic example.
 ```{ojs}
 //| echo: false
 //| label: fig-reassessment-by-age
-//| fig-cap: "Reassessment of every forecast in the synthetic example, from the run's reassessment_by_age.csv. Of earlier forecasts that were flagged, the share that missed (precision, red) is well above the share of all forecasts that missed (grey); of those not flagged, the share that missed (false omission rate, blue) is below it. Both improve as more releases arrive. Bands are 95% bootstrap intervals over report dates. Synthetic data; illustration only."
+//| fig-cap: "Reassessment of every forecast in the synthetic example, from the run's reassessment_by_age.csv. Of earlier forecasts that were flagged, the share that missed (precision, red) is well above the share of all forecasts that missed (grey); of those not flagged, the share that missed (false omission rate, blue) is below it. Both improve as more reports arrive. Bands are 95% bootstrap intervals over report dates. Synthetic data; illustration only."
 {
   const f = explorerData.reassessment_by_age.fields;
   const rows = explorerData.reassessment_by_age.rows.map(r => Object.fromEntries(f.map((k, i) => [k, r[i]])));
@@ -121,7 +121,7 @@ less often. @fig-reassessment-by-age shows this for the synthetic example.
 explorerData = FileAttachment("../data/explorer/forecast_explorer.json").json()
 ```
 
-To list the flagged forecasts of the latest release, for example:
+To list the flagged forecasts of the latest report date, for example:
 
 ```python
 import pandas as pd

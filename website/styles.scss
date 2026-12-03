@@ -236,7 +236,8 @@ figure.figure, .quarto-figure {
   max-width: 900px;
   margin: 0.5rem 0;
   font-size: 0.9rem;
-  .lag-slider { width: 100%; margin: 0.5rem 0; }
+  .lag-slider-track { width: 100%; margin: 0.5rem 0; }
+  .lag-slider { margin: 0; }
   .lag-cells {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));

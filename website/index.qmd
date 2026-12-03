@@ -403,8 +403,8 @@ ojs_define(lagDiagnosis={
 
   const root = html`<div class="forecast-explorer lag-choice">
     <div class="lag-chart"></div>
-    <input type="range" class="fe-slider lag-slider" min=${rows[0].lag} max=${maxLag} step="1"
-           aria-label="Lag, in days after the reference date">
+    <div class="lag-slider-track"><input type="range" class="fe-slider lag-slider" min=${rows[0].lag} max=${maxLag} step="1"
+           aria-label="Lag, in days after the reference date"></div>
     <div class="lag-cells" role="group" aria-label="Relative error at the selected lag">
       <div class="lag-cell lag-pick"><span>Lag</span><strong class="lag-value"></strong><small>days after the reference date</small></div>
       ${keys.map(([k, name]) => html`<div class="lag-cell" data-key=${k}><span>${name}</span><strong></strong><small></small></div>`)}
@@ -438,6 +438,17 @@ ojs_define(lagDiagnosis={
   });
   chart.append(plot);
   const xScale = plot.scale("x"), yScale = plot.scale("y");
+  // Align the slider with the x-axis: the thumb centre (18 px, as in styles.scss) travels
+  // from thumb/2 to width - thumb/2, so extend the input by one thumb and shift it left by
+  // half a thumb. Percentages of the chart width keep it aligned when the chart scales down.
+  const thumb = 18;
+  const track = root.querySelector(".lag-slider-track");
+  track.style.maxWidth = `${w}px`;
+  const pct = v => `${(100 * xScale.apply(v) / w).toFixed(4)}%`;
+  Object.assign(slider.style, {
+    marginLeft: `calc(${pct(rows[0].lag)} - ${thumb / 2}px)`,
+    width: `calc(${pct(maxLag)} - ${pct(rows[0].lag)} + ${thumb}px)`,
+  });
   const svg = d3.select(plot.tagName === "svg" ? plot : plot.querySelector("svg"));
   const guide = svg.append("g").attr("pointer-events", "none");
   const gLine = guide.append("line").attr("stroke", "#002676").attr("stroke-width", 1.2)

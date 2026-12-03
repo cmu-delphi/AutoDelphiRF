@@ -335,11 +335,29 @@ that a model of this indicator needs:
 - the lags of the revision features and the weekday reporting groups;
 - the training window and the retraining calendar.
 
-Every derived setting can be overridden. How long to wait for the value you forecast is always
-your decision. Waiting longer gives a value that will change less afterwards, but later. The diagnosis
-shows how far the values reported at each lag still were from the latest value available in the
-archive (the most recent report of the same reference date), and suggests
-a range (@fig-lag-choice), but it never chooses for you.
+You can keep these settings or replace any of them with your own. One setting is left to you:
+the **target lag**, which you choose after seeing the diagnosis.
+
+- **Target lag** $L$: the maturity point, in days after the reference date, that defines the
+  value to forecast. The value reported $L$ days after a reference date is its *target*, and
+  targets are the training outcomes of the model.
+- **Reporting lag**: how old an observation is when a forecast is made, the number of days
+  between its reference date and its report date.
+
+In real time, the target value is unavailable until reporting reaches the target lag. Choosing
+a target lag is therefore a compromise:
+
+- **Accuracy.** A target lag that is too short can define target values that still change
+  substantially after it.
+- **Timeliness.** A target lag that is too long removes the newest reports from model training.
+  That lost revision history matters most when reporting patterns change abruptly.
+
+The diagnosis shows the trade-off (@fig-lag-choice). For each lag, the *relative error* compares
+the value available at that lag with the most mature value retained for the same reference date
+(its latest report in the archive): a 1% error means the two differ by 1% of the mature value.
+Percentiles summarize that error across historical records; if the 90th percentile is 1%, then
+90% of records were within 1% at that lag. The diagnosis suggests a range, but AutoDelphiRF never
+chooses the target lag for you and uses your value exactly as entered.
 
 ```{python}
 #| echo: false
@@ -367,7 +385,7 @@ ojs_define(lagDiagnosis={
 ```{ojs}
 //| echo: false
 //| label: fig-lag-choice
-//| fig-cap: "Example data. How far values reported at each lag were from the latest value available in the archive (the most recent report of the same reference date), for the example archive (as in the web application). Relative error is the difference between the two as a share of that latest value; the line is the median over historical records and the bands the 60th, 75th, 90th, and 95th percentiles. The shaded area is the suggested range: from the first lag at which 90% of records are within 10% of the latest value to the first at which 90% are within 1%. The vertical axis is cut at 30%; the cells below the chart give the exact values. Hover, drag, or use the slider to inspect a lag."
+//| fig-cap: "Example data. Relative error by available target lag after the reference date, for the example archive (as in the web application): the value available at each lag compared with the most mature value retained for the same reference date (its latest report in the archive), as a share of the mature value; the line is the median over historical records and the bands the 60th, 75th, 90th, and 95th percentiles. The shaded area is the suggested range: from the first lag at which 90% of records are within 10% of the mature value to the first at which 90% are within 1%. The vertical axis is cut at 30%; the cells below the chart give the exact values. Hover, drag, or use the slider to inspect a lag."
 {
   const rows = lagDiagnosis.rows;
   const range = lagDiagnosis.range;

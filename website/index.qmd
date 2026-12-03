@@ -620,12 +620,13 @@ forecast of the same reference date, and flags the earlier forecast when the two
 
 Flags use only forecasts already issued, so they are available in real time. Once the value is
 reported, each flag is checked: the earlier forecast *missed* if the value fell outside its 80%
-interval. Choose a reference date and an earlier forecast below.
+interval. Choose a report date, and how many days earlier the forecasts being checked were
+issued, below.
 
 ```{ojs}
 //| echo: false
 //| label: fig-reassessment-example
-//| fig-cap: "Reassessment of one forecast in the synthetic archive of @fig-home-forecast. The earlier forecast (dark blue: median and 80% interval) is compared with the median of each newer forecast of the same reference date issued over the next 14 days (grey bars: their 80% intervals). Newer medians outside the earlier interval (shaded) flag it (red). The black dashed line is the target, the value reported L days after the reference date (the target lag); it is known only later, so it grades the flags only in retrospect. Genuine AutoDelphiRF forecasts; illustration only."
+//| fig-cap: "Reassessment on one report date in the synthetic archive of @fig-home-forecast. For each recent reference date, the bar is the 80% interval of the earlier forecast, issued the chosen number of days before the report date, and the dot is the median of the newest forecast, issued on the report date. When the newest median lies outside the earlier interval, the earlier forecast is flagged (red bar). The black dashed line is the target, the value reported L days after each reference date; it is known only later, so it grades the flags only in retrospect. Drag the slider to change the report date. Genuine AutoDelphiRF forecasts; illustration only."
 {
   const day = 864e5;
   const utc = s => new Date(s + "T00:00:00Z");
@@ -634,104 +635,89 @@ interval. Choose a reference date and an earlier forecast below.
   const unit = explorerData.unit === "percent" ? "%" : "";
   const L = explorerData.target_lag;
   const H = 14;                          // reassessment horizon (days)
+  const SPAN = 28;                       // reference dates shown
   // Row fields: lag, provisional, q0.025, q0.1, q0.25, q0.5, q0.75, q0.9, q0.975.
-  const byIssue = new Map(explorerData.issues.map(d => [d.date, new Map(d.rows.map(r => [r[0], r]))]));
+  const byIssue = new Map(explorerData.issues.map(d => [d.date, d.rows]));
   const truth = new Map(explorerData.eventual);
-  const forecast = (ref, issue) => {
-    const row = byIssue.get(iso(issue))?.get(Math.round((issue - ref) / day));
-    return row && {date: issue, lo: row[3], med: row[5], hi: row[7]};
-  };
-  const first = +utc(explorerData.issues[0].date);
-  const last = +utc(explorerData.issues[explorerData.issues.length - 1].date);
-  const refs = [];
-  for (let t = first; t + (7 + H) * day <= last; t += day) {
-    if (truth.has(iso(new Date(t)))) refs.push(new Date(t));
-  }
+  const forecasts = issue => new Map((byIssue.get(iso(issue)) ?? []).map(r =>
+    [iso(new Date(+issue - r[0] * day)), {lo: r[3], med: r[5], hi: r[7]}]));
+  const reports = explorerData.issues.map(d => utc(d.date)).filter(r => byIssue.has(iso(new Date(+r - H * day))));
   const previous = this && this.raState;
-  const state = previous ?? {index: Math.max(0, refs.findIndex(d => iso(d) === "2021-12-05")), k: 1};
+  const state = previous ?? {index: Math.max(0, reports.findIndex(d => iso(d) === "2021-11-19")), age: 7};
 
   const root = html`<div class="forecast-explorer ra">
     <div class="fe-row">
-      <span class="fe-date-label">Reference date</span>
+      <span class="fe-date-label">Report date</span>
       <output class="fe-date" aria-live="polite"></output>
-      <label class="fe-inline">Earlier forecast issued
-        <select class="ra-k">${d3.range(0, 8).map(k => html`<option value=${k}>${k === 0 ? "on the reference date" : `${k} day${k > 1 ? "s" : ""} later`}</option>`)}</select>
+      <label class="fe-inline">Earlier forecasts issued
+        <select class="ra-age">${d3.range(1, H + 1).map(a => html`<option value=${a}>${a} day${a > 1 ? "s" : ""} before</option>`)}</select>
       </label>
     </div>
-    <input type="range" class="fe-slider ra-slider" min="0" max=${refs.length - 1} step="1"
-           aria-label="Reference date">
+    <input type="range" class="fe-slider ra-slider" min="0" max=${reports.length - 1} step="1" aria-label="Report date">
     <div class="ra-chart"></div>
     <div class="wf-legend" aria-hidden="true">
-      <span><i class="sw" style="background:rgba(0,123,192,0.14);border:1px dashed #007BC0"></i>Earlier forecast's 80% interval</span>
-      <span><i class="sw ra-dot" style="background:#941120"></i>Newer median outside: flag</span>
-      <span><i class="sw ra-dot" style="background:#fff;border:1.5px solid #6b7280"></i>Newer median inside: no flag</span>
+      <span><i class="sw" style="background:rgba(0,123,192,0.45)"></i>Earlier forecast, 80% interval: not flagged</span>
+      <span><i class="sw" style="background:#941120"></i>flagged</span>
+      <span><i class="sw ra-dot" style="background:#172431"></i>Newest forecast (issued on the report date), median</span>
       <span><i class="sw" style="height:0;border-top:2px dashed #172431;border-radius:0"></i>Target: value reported ${L} days after the reference date</span>
     </div>
     <p class="ra-summary" aria-live="polite"></p>
   </div>`;
   root.raState = state;
   const slider = root.querySelector(".ra-slider");
-  const select = root.querySelector(".ra-k");
+  const select = root.querySelector(".ra-age");
   const output = root.querySelector(".fe-date");
   const chart = root.querySelector(".ra-chart");
   const summary = root.querySelector(".ra-summary");
   slider.value = state.index;
-  select.value = state.k;
+  select.value = state.age;
 
   function render() {
-    const ref = refs[state.index];
-    const issue = new Date(+ref + state.k * day);
-    output.textContent = fmt(ref);
-    const earlier = forecast(ref, issue);
-    const value = truth.get(iso(ref));
-    chart.replaceChildren();
-    if (!earlier) { summary.textContent = "No forecast was issued for this reference date on that day."; return; }
-    const newer = d3.range(1, H + 1).map(a => {
-      const f = forecast(ref, new Date(+issue + a * day));
-      return f && {...f, age: a, flag: f.med < earlier.lo || f.med > earlier.hi};
+    const report = reports[state.index];
+    const issued = new Date(+report - state.age * day);
+    output.textContent = fmt(report);
+    const earlier = forecasts(issued), newest = forecasts(report);
+    const rows = d3.range(SPAN).map(k => new Date(+issued - k * day)).map(ref => {
+      const e = earlier.get(iso(ref)), n = newest.get(iso(ref));
+      if (!e || !n) return null;
+      const value = truth.get(iso(ref));
+      return {ref, ...e, newMed: n.med, value, flag: n.med < e.lo || n.med > e.hi,
+              miss: value === undefined ? null : value < e.lo || value > e.hi};
     }).filter(Boolean);
-    const end = new Date(+issue + H * day);
-    const ys = [earlier.lo, earlier.hi, value, ...newer.flatMap(d => [d.lo, d.hi])];
+    const ys = rows.flatMap(d => [d.lo, d.hi, d.newMed, d.value]).filter(Number.isFinite);
+    const pad = 0.08 * (d3.max(ys) - d3.min(ys));
     const w = Math.min(width, 900);
-    chart.append(Plot.plot({
-      width: w, height: Math.round(Math.max(240, Math.min(w * 0.55, 340))),
+    const half = 0.32 * day;
+    chart.replaceChildren(Plot.plot({
+      width: w, height: Math.round(Math.max(260, Math.min(w * 0.5, 340))),
       marginLeft: 48, marginRight: 12, marginTop: 34, marginBottom: 50,
       className: "big-axis-labels",
       style: {fontFamily: "inherit", fontSize: "12px", color: "#172431"},
-      x: {type: "utc", domain: [new Date(+issue - 0.8 * day), new Date(+end + 0.8 * day)],
-          tickFormat: fmt, ticks: w < 480 ? 4 : 8, label: "Report date →", labelAnchor: "right", labelOffset: 40},
-      y: {domain: d3.extent(ys).map((v, i) => v + (i ? 1 : -1) * 0.08 * (d3.max(ys) - d3.min(ys))),
-          label: `↑ Forecast${unit ? ` (${unit})` : ""}`, grid: true, nice: true},
+      x: {type: "utc", domain: [new Date(+issued - (SPAN - 0.3) * day), new Date(+issued + 0.7 * day)],
+          tickFormat: fmt, ticks: w < 480 ? 4 : 7, label: "Reference date →", labelAnchor: "right", labelOffset: 40},
+      y: {domain: [d3.min(ys) - pad, d3.max(ys) + pad], label: `↑ Forecast${unit ? ` (${unit})` : ""}`,
+          grid: true, nice: true},
       marks: [
-        Plot.rect([earlier], {x1: () => issue, x2: () => end, y1: "lo", y2: "hi",
-                              fill: "#007BC0", fillOpacity: 0.12}),
-        Plot.ruleY([earlier.lo, earlier.hi], {x1: issue, x2: end, stroke: "#007BC0",
-                                              strokeDasharray: "4,3", strokeWidth: 1}),
-        Plot.ruleY([value], {stroke: "#172431", strokeWidth: 1.5, strokeDasharray: "6,4"}),
-        Plot.ruleX(newer, {x: "date", y1: "lo", y2: "hi", stroke: "#b9c1cc", strokeWidth: 2}),
-        Plot.ruleX([earlier], {x: "date", y1: "lo", y2: "hi", stroke: "#002676", strokeWidth: 4}),
-        Plot.dot([earlier], {x: "date", y: "med", r: 5, fill: "#002676",
-                             title: d => `Earlier forecast, issued ${fmt(d.date)}\nMedian ${d.med.toFixed(2)}${unit}\n80% interval ${d.lo.toFixed(2)}–${d.hi.toFixed(2)}${unit}`}),
-        Plot.dot(newer, {x: "date", y: "med", r: 4.5, strokeWidth: 1.5,
-                         fill: d => d.flag ? "#941120" : "#fff", stroke: d => d.flag ? "#941120" : "#6b7280",
-                         title: d => `Day ${d.age}: forecast issued ${fmt(d.date)}\nMedian ${d.med.toFixed(2)}${unit}${d.flag ? " — outside: flag" : " — inside: no flag"}`}),
-        Plot.text([earlier], {x: "date", y: "hi", text: () => "Earlier forecast", dy: -10,
-                              textAnchor: "start", dx: -4, fill: "#002676", fontWeight: 600}),
+        Plot.line(rows.filter(d => d.value !== undefined), {x: "ref", y: "value", stroke: "#172431",
+                  strokeWidth: 1.5, strokeDasharray: "6,4"}),
+        Plot.rect(rows, {x1: d => new Date(+d.ref - half), x2: d => new Date(+d.ref + half), y1: "lo", y2: "hi",
+                         fill: d => d.flag ? "#941120" : "#007BC0", fillOpacity: d => d.flag ? 0.85 : 0.4, rx: 1.5,
+                         title: d => `Reference date ${fmt(d.ref)}\nEarlier forecast (issued ${fmt(issued)}): ${d.lo.toFixed(2)}–${d.hi.toFixed(2)}${unit}\nNewest median (issued ${fmt(report)}): ${d.newMed.toFixed(2)}${unit}\n${d.flag ? "Flagged" : "Not flagged"}`}),
+        Plot.dot(rows, {x: "ref", y: "newMed", r: 3.2, fill: "#172431", stroke: "#fff", strokeWidth: 1}),
       ],
     }));
-    const flags = newer.filter(d => d.flag);
-    const miss = value < earlier.lo || value > earlier.hi;
-    const firstFlag = flags.length ? flags[0].age : null;
-    const warning = firstFlag && miss
-      ? ` The first flag came ${L - state.k - firstFlag} days before that value was reported.` : "";
-    summary.innerHTML = `<strong>Flagged on ${flags.length} of ${newer.length} later reports</strong>`
-      + (firstFlag ? `, first on day ${firstFlag}.` : ".")
-      + ` The value reported ${L} days after the reference date fell <strong>${miss ? "outside" : "inside"}</strong>`
-      + ` the earlier forecast's 80% interval: ${miss ? (flags.length ? "the flags were a correct warning" : "a miss that was not flagged")
-                                                  : (flags.length ? "these flags were false alarms" : "correctly left unflagged")}.${warning}`;
+    const flagged = rows.filter(d => d.flag);
+    const graded = flagged.filter(d => d.miss !== null);
+    const missed = graded.filter(d => d.miss).length;
+    const unflaggedMiss = rows.filter(d => !d.flag && d.miss).length;
+    summary.innerHTML = `On ${fmt(report)}, <strong>${flagged.length} of the ${rows.length} forecasts issued on ${fmt(issued)}</strong>`
+      + ` were flagged.` + (graded.length
+        ? ` Once their targets were reported, ${missed} of the ${graded.length} flagged forecasts had missed`
+          + ` (target outside the 80% interval), against ${unflaggedMiss} of the ${rows.length - flagged.length} not flagged.`
+        : "");
   }
   slider.addEventListener("input", () => { state.index = +slider.value; render(); });
-  select.addEventListener("change", () => { state.k = +select.value; render(); });
+  select.addEventListener("change", () => { state.age = +select.value; render(); });
   render();
   return root;
 }

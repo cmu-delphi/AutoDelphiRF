@@ -716,8 +716,3 @@ DelphiRF article [@tang2025realtime] and the software. Full citation details are
 > Tang, J., Rumack, A., Wilder, B., and Rosenfeld, R. (2025). Real-time forecasting of data
 > revisions in epidemic surveillance streams. *PLOS Computational Biology*, 21(11), e1013709.
 > <https://doi.org/10.1371/journal.pcbi.1013709>
-
-::: {.callout-note appearance="simple"}
-This website documents the software. It does not run forecasts: analyses run on your own
-computer through the command line or the [local web application](web-app/index.qmd).
-:::

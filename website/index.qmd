@@ -1,7 +1,7 @@
 ---
 title: "AutoDelphiRF"
 subtitle: "Automated probabilistic revision forecasting for public health surveillance"
-description: "AutoDelphiRF turns the revision history of a surveillance indicator into probabilistic forecasts of its eventual values, with automated diagnosis, rolling retrospective evaluation, and operational updates. Developed by the Delphi Research Group at Carnegie Mellon University."
+description: "AutoDelphiRF turns the revision history of a surveillance indicator into probabilistic forecasts of the values it will have at a chosen target lag, with automated diagnosis, rolling retrospective evaluation, and operational updates. Developed by the Delphi Research Group at Carnegie Mellon University."
 toc: false
 page-layout: article
 title-block-banner: false
@@ -29,7 +29,7 @@ and trend of an epidemic.
 Revision forecasting is a form of nowcasting
 [@hohle2014bayesian; @mcgough2020nowcasting; @gunther2021nowcasting]: using the information
 available when a forecast is issued, it predicts the value that will be reported for a reference
-date after a prespecified reporting delay. That later value gives every forecast an observable
+date after a prespecified reporting delay. That value, the target, gives every forecast an observable
 endpoint for evaluation, whether revisions go up or down. Unlike
 nowcasting approaches that combine information across indicators, AutoDelphiRF forecasts
 revisions **within a single indicator**, from its own reporting history. This isolates each
@@ -47,7 +47,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
 ```{ojs}
 //| echo: false
 //| label: fig-home-forecast
-//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the data available on its issue date. Drag the slider, or click or drag on the chart, to move the issue date. On each issue date the values reported so far (dashed blue) still differ from the values each reference date reached 60 days later (black; light grey for reference dates after the issue date). The forecast quantiles (red) estimate those later values. Illustration only; not evidence of performance on real data."
+//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the data available on its issue date. Drag the slider, or click or drag on the chart, to move the issue date. On each issue date the values reported so far (dashed blue) still differ from the targets, the values reported 60 days after each reference date (black; light grey for reference dates after the issue date). The forecast quantiles (red) estimate those targets. Illustration only; not evidence of performance on real data."
 {
   const day = 864e5;
   const utc = s => new Date(s + "T00:00:00Z");
@@ -83,7 +83,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
       <span class="fe-date-label">Forecast issued on</span>
       <output class="fe-date" aria-live="polite"></output>
       <label class="fe-inline"><input type="checkbox" class="fe-forecast"> Show forecast</label>
-      <label class="fe-inline"><input type="checkbox" class="fe-eventual"> Show later reported values</label>
+      <label class="fe-inline"><input type="checkbox" class="fe-eventual"> Show targets (value at lag ${explorerData.target_lag})</label>
     </div>
     <div class="fe-chart-wrap">
       <div class="fe-chart"></div>
@@ -266,7 +266,7 @@ again on many report dates, so the data fill a triangle:
   const fill = d => d.kind === "provisional" ? ramp(d.lag / (L - 1))
     : {target: "#941120", later: "#eceff3", future: "#ffffff", "future-target": "#ffffff"}[d.kind];
   const stroke = d => ({future: "#c3cad4", "future-target": "#941120"})[d.kind] ?? "none";
-  const w = Math.min(width, 600);
+  const w = Math.min(width, 820);
   const m = {left: 30, right: 10, top: 36, bottom: 42};
   const cw = (w - m.left - m.right) / cols;
   const ch = Math.min(24, cw * 0.62);
@@ -336,8 +336,9 @@ that a model of this indicator needs:
 - the training window and the retraining calendar.
 
 Every derived setting can be overridden. How long to wait for the value you forecast is always
-your decision. Waiting longer gives a value closer to its final one, but later. The diagnosis
-shows how far the values reported at each lag still were from the most mature value, and suggests
+your decision. Waiting longer gives a value that will change less afterwards, but later. The diagnosis
+shows how far the values reported at each lag still were from the latest value available in the
+archive (the most recent report of the same reference date), and suggests
 a range (@fig-lag-choice), but it never chooses for you.
 
 ```{python}
@@ -366,7 +367,7 @@ ojs_define(lagDiagnosis={
 ```{ojs}
 //| echo: false
 //| label: fig-lag-choice
-//| fig-cap: "Example data. How far values reported at each lag were from the most mature value available, for the example archive (as in the web application). Relative error is the difference between the two as a share of the mature value; the line is the median over historical records and the bands the 60th, 75th, 90th, and 95th percentiles. The shaded area is the suggested range: from the first lag at which 90% of records are within 10% of the mature value to the first at which 90% are within 1%. The vertical axis is cut at 30%; the cells below the chart give the exact values. Hover, drag, or use the slider to inspect a lag."
+//| fig-cap: "Example data. How far values reported at each lag were from the latest value available in the archive (the most recent report of the same reference date), for the example archive (as in the web application). Relative error is the difference between the two as a share of that latest value; the line is the median over historical records and the bands the 60th, 75th, 90th, and 95th percentiles. The shaded area is the suggested range: from the first lag at which 90% of records are within 10% of the latest value to the first at which 90% are within 1%. The vertical axis is cut at 30%; the cells below the chart give the exact values. Hover, drag, or use the slider to inspect a lag."
 {
   const rows = lagDiagnosis.rows;
   const range = lagDiagnosis.range;
@@ -394,7 +395,7 @@ ojs_define(lagDiagnosis={
   root.lagState = state;
   const chart = root.querySelector(".lag-chart");
   const slider = root.querySelector(".lag-slider");
-  const w = Math.min(width, 680);
+  const w = Math.min(width, 900);
   const margin = {left: 48, right: 14, top: 44, bottom: 50};
   const band = (k, opacity) => Plot.areaY(rows, {x: "lag", y1: 0, y2: d => Math.min(d[k], yMax),
                                                  fill: "#007BC0", fillOpacity: opacity, curve: "step"});
@@ -484,7 +485,7 @@ forecasts would have been issued in real time, and `autodelphirf update` continu
 analysis as new releases arrive.
 
 **Evaluation belongs to this stage.** A forecast can be scored only once its target value is
-reported, $L$ days after its reference date. As targets mature, each forecast is scored by
+reported, $L$ days after its reference date. As targets become available, each forecast is scored by
 absolute error and weighted interval score, and compared with carrying the provisional value
 forward.
 
@@ -520,7 +521,7 @@ interval. Choose a reference date and an earlier forecast below.
 ```{ojs}
 //| echo: false
 //| label: fig-reassessment-example
-//| fig-cap: "Reassessment of one forecast in the synthetic archive of @fig-home-forecast. The earlier forecast (dark blue: median and 80% interval) is compared with the median of each newer forecast of the same reference date issued over the next 14 days (grey bars: their 80% intervals). Newer medians outside the earlier interval (shaded) flag it (red). The black dashed line is the value reported later, which grades the flags only in retrospect. Genuine AutoDelphiRF forecasts; illustration only."
+//| fig-cap: "Reassessment of one forecast in the synthetic archive of @fig-home-forecast. The earlier forecast (dark blue: median and 80% interval) is compared with the median of each newer forecast of the same reference date issued over the next 14 days (grey bars: their 80% intervals). Newer medians outside the earlier interval (shaded) flag it (red). The black dashed line is the target, the value reported L days after the reference date (the target lag); it is known only later, so it grades the flags only in retrospect. Genuine AutoDelphiRF forecasts; illustration only."
 {
   const day = 864e5;
   const utc = s => new Date(s + "T00:00:00Z");
@@ -560,7 +561,7 @@ interval. Choose a reference date and an earlier forecast below.
       <span><i class="sw" style="background:rgba(0,123,192,0.14);border:1px dashed #007BC0"></i>Earlier forecast's 80% interval</span>
       <span><i class="sw ra-dot" style="background:#941120"></i>Newer median outside: flag</span>
       <span><i class="sw ra-dot" style="background:#fff;border:1.5px solid #6b7280"></i>Newer median inside: no flag</span>
-      <span><i class="sw" style="height:0;border-top:2px dashed #172431;border-radius:0"></i>Value reported later</span>
+      <span><i class="sw" style="height:0;border-top:2px dashed #172431;border-radius:0"></i>Target: value reported ${L} days after the reference date</span>
     </div>
     <p class="ra-summary" aria-live="polite"></p>
   </div>`;
@@ -587,14 +588,14 @@ interval. Choose a reference date and an earlier forecast below.
     }).filter(Boolean);
     const end = new Date(+issue + H * day);
     const ys = [earlier.lo, earlier.hi, value, ...newer.flatMap(d => [d.lo, d.hi])];
-    const w = Math.min(width, 680);
+    const w = Math.min(width, 900);
     chart.append(Plot.plot({
       width: w, height: Math.round(Math.max(240, Math.min(w * 0.55, 340))),
       marginLeft: 48, marginRight: 12, marginTop: 34, marginBottom: 50,
       className: "big-axis-labels",
       style: {fontFamily: "inherit", fontSize: "12px", color: "#172431"},
       x: {type: "utc", domain: [new Date(+issue - 0.8 * day), new Date(+end + 0.8 * day)],
-          tickFormat: fmt, ticks: w < 480 ? 4 : 8, label: "Release date →", labelAnchor: "right", labelOffset: 40},
+          tickFormat: fmt, ticks: w < 480 ? 4 : 8, label: "Report date →", labelAnchor: "right", labelOffset: 40},
       y: {domain: d3.extent(ys).map((v, i) => v + (i ? 1 : -1) * 0.08 * (d3.max(ys) - d3.min(ys))),
           label: `↑ Forecast${unit ? ` (${unit})` : ""}`, grid: true, nice: true},
       marks: [
@@ -619,7 +620,7 @@ interval. Choose a reference date and an earlier forecast below.
     const firstFlag = flags.length ? flags[0].age : null;
     const warning = firstFlag && miss
       ? ` The first flag came ${L - state.k - firstFlag} days before that value was reported.` : "";
-    summary.innerHTML = `<strong>Flagged on ${flags.length} of ${newer.length} later releases</strong>`
+    summary.innerHTML = `<strong>Flagged on ${flags.length} of ${newer.length} later reports</strong>`
       + (firstFlag ? `, first on day ${firstFlag}.` : ".")
       + ` The value reported ${L} days after the reference date fell <strong>${miss ? "outside" : "inside"}</strong>`
       + ` the earlier forecast's 80% interval: ${miss ? (flags.length ? "the flags were a correct warning" : "a miss that was not flagged")
@@ -638,7 +639,7 @@ with every forecast; the [post-forecast assessment tutorial](tutorials/reassessm
 and how to read it.
 
 **Optional: calibration and reliability.** AutoDelphiRF can also check whether the prediction
-intervals are honest, that is, whether 80% intervals contain the later value about 80% of the
+intervals are honest, that is, whether 80% intervals contain the target about 80% of the
 time, and recalibrate them from past coverage. The assessment files are described in
 [Output files](reference/outputs.qmd#assessment).
 

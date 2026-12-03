@@ -130,6 +130,8 @@ format:
     theme:
       light: [cosmo, styles.scss]
     mainfont: "Open Sans"
+    grid:
+      body-width: 1100px
     toc: true
     toc-depth: 3
     toc-location: right

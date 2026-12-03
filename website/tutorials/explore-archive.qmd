@@ -130,7 +130,7 @@ ax.legend(ncol=3, fontsize=8.5)
 ```
 
 Trajectories differ in direction, size, and shape across reference dates: some start well above
-their eventual value and fall, others start below and rise. This variation is what the model must
+their target and fall, others start below and rise. This variation is what the model must
 capture; a fixed correction factor per lag would ignore it.
 
 ## Diagnose the archive
@@ -202,13 +202,13 @@ and within 1% by lag `{python} high`. At lag 28, only `{python} f"{share_1_at_28
   every episode is trivially exact at lag 60, and the evidence measures stability *relative to
   lag 60*. With a longer archive, the latest values would sit at longer lags and the range could
   move. In general, the evidence can only describe revisions the archive contains.
-- **A shorter target lag** uses more recent training examples (targets mature sooner), so the
+- **A shorter target lag** uses more recent training examples (targets become available sooner), so the
   model adapts faster, but the target itself is less settled.
 - **A longer target lag** gives more stable targets but delays training data by $L$ days and
   removes the most recent $L$ days of reference dates from every training window.
 
 The checked-in configuration uses $L = 60$, the full revision horizon available in the file,
-so the forecasts target the most complete value the archive records. Supply the decision with
+so the forecasts target the latest value the archive records. Supply the decision with
 `--target-lag` or `preprocessing.target_lag`; the [revision forecasting tutorial](end-to-end.qmd) uses it.
 
 ## Next steps

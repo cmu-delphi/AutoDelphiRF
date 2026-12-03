@@ -87,7 +87,7 @@ include the version (or commit) you used.
   [@hohle2014bayesian; @gunther2021nowcasting] and Bayesian smoothing for real-time epidemic tracking
   [@mcgough2020nowcasting]. The [epinowcast](https://package.epinowcast.org/) package provides a
   flexible Bayesian framework for such models. These approaches typically model counts of events by
-  reporting delay; DelphiRF regresses the transformed eventual value directly on revision features,
+  reporting delay; DelphiRF regresses the transformed target value directly on revision features,
   which also covers revised fractions.
 
 ## Known limitations
@@ -96,7 +96,7 @@ include the version (or commit) you used.
   indicators is not used.
 - One target lag applies to the whole dataset, and targets at that lag may still be revised.
 - The model is linear in its features within each pool and window and learns new reporting
-  behaviour only as targets mature.
+  behaviour only as targets become available ($L$ days after each reference date).
 - Several settings are fixed design constants rather than data-selected (training window,
   $\lambda$, $\gamma$, retraining interval, RevRoute rules); their sensitivity should be examined
   for new applications.

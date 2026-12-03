@@ -61,9 +61,9 @@ you can give the two counts and the application divides them for you. Then click
 
 The application describes how your data are reported: how much early values change, and on
 which days reports arrive. It then asks the one question only you can answer: **how long after
-a date should we wait before treating its value as settled?** That value is what will be
-forecast. A figure shows how close values were to their settled value after each number of
-days, and a shaded range suggests sensible waiting times. Pick a waiting time from the table and
+a date should we wait before treating its value as settled?** This waiting time is the *target lag*, and the value reported
+after it, the *target*, is what will be forecast. A figure shows how close values were, after
+each number of days, to the latest value your file has for the same date, and a shaded range suggests sensible waiting times. Pick a waiting time from the table and
 click **Use this target lag**. The choice is always yours; the application never picks one for
 you.
 
@@ -78,7 +78,8 @@ minutes to hours, depending on the size of your data.
 
 ### 4. See the results
 
-Figures show how far the forecasts were from the settled values, for each number of days after
+Figures show how far the forecasts were from the targets (the values reported after the waiting time you
+chose), for each number of days after
 the date, for each place, and over time, next to the simple baseline. Where AutoDelphiRF's line
 is lower, its forecasts were closer. Errors can be shown in the units of your data or as
 percentages, which makes large and small places comparable.

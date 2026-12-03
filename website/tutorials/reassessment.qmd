@@ -71,7 +71,7 @@ Reassessment is the default mode of `assess`; it writes to a new timestamped fol
     downward flags whose value fell above or below the earlier interval.
 
   Precision, false omission, sensitivity, and the two directional precisions have 95% bootstrap
-  intervals from resampling release dates.
+  intervals from resampling report dates.
 
 ## Reading the results {#reading}
 
@@ -81,7 +81,7 @@ less often. @fig-reassessment-by-age shows this for the synthetic example.
 ```{ojs}
 //| echo: false
 //| label: fig-reassessment-by-age
-//| fig-cap: "Reassessment of every forecast in the synthetic example, from the run's reassessment_by_age.csv. Of earlier forecasts that were flagged, the share that missed (precision, red) is well above the share of all forecasts that missed (grey); of those not flagged, the share that missed (false omission rate, blue) is below it. Both improve as more releases arrive. Bands are 95% bootstrap intervals over release dates. Synthetic data; illustration only."
+//| fig-cap: "Reassessment of every forecast in the synthetic example, from the run's reassessment_by_age.csv. Of earlier forecasts that were flagged, the share that missed (precision, red) is well above the share of all forecasts that missed (grey); of those not flagged, the share that missed (false omission rate, blue) is below it. Both improve as more releases arrive. Bands are 95% bootstrap intervals over report dates. Synthetic data; illustration only."
 {
   const f = explorerData.reassessment_by_age.fields;
   const rows = explorerData.reassessment_by_age.rows.map(r => Object.fromEntries(f.map((k, i) => [k, r[i]])));

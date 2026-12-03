@@ -19,7 +19,7 @@ that are revised after publication, for example:
 - indicators already smoothed by their publisher (for example 7-day averages).
 
 It is suited to settings where the revision history itself has been retained: the method learns
-from how past values evolved between their first report and their mature value.
+from how past values evolved between their first report and their value at the target lag.
 
 ## Data requirements
 
@@ -38,7 +38,7 @@ ignored).
 Practical requirements:
 
 - **History.** The default retraining calendar starts 60 days after the first report date, and
-  each model is trained on targets that matured in the preceding training window (180 days by
+  each model is trained on targets that became available in the preceding training window (180 days by
   default). Longer archives give more training data and more evaluation origins.
 - **Maturity.** Each reference date needs reports up to the target lag $L$ before it can serve
   as a training example or be scored.

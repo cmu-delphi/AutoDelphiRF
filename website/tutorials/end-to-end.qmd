@@ -82,7 +82,7 @@ Of these cases, `{python} f"{prov['scored_genuine_cases_per_method']:,}"` per me
 observable target and are scored. The remaining `{python} f"{prov['unresolved_cases_per_method']:,}"`
 have target dates from `{python} prov["earliest_unresolved_target_date"]` onward, after the
 experiment's target as-of date (the end of the last test window plus $L$), and are left
-unscored, as an operational update would leave them until their targets mature.
+unscored, as an operational update would leave them until their targets become available.
 
 ## 3. A forecast
 
@@ -93,9 +93,9 @@ fig = docfigs.forecast_fan()
 ```
 
 On 28 December, the most recent reference dates had been reported at lags of a few days and
-were well below their eventual values. The forecast median moves most of the way towards them,
+were well below their targets (their values at lag 60). The forecast median moves most of the way towards them,
 and the intervals widen for the most recent dates, where the remaining revision is largest and
-most uncertain. For the last few reference dates the eventual values lie in the upper part of, or
+most uncertain. For the last few reference dates the targets lie in the upper part of, or
 above, the predictive intervals: the forecast was too conservative during this rapid increase.
 The calibration results below show that this under-coverage is systematic for this example.
 
@@ -168,8 +168,8 @@ Markdown(cov.rename(columns={"base": "Base", "calibrated": "Calibrated"}).to_mar
 The base intervals are too narrow for this example: the nominal 80% interval covered
 `{python} f"{base_cov[0.8]:.1%}"` of targets, and the nominal 95% interval
 `{python} f"{base_cov[0.95]:.1%}"`.
-Prospective endpoint calibration, which widens intervals using only forecasts whose targets had
-matured, raises coverage but does not reach nominal levels. Calibration needs at least 10
+Prospective endpoint calibration, which widens intervals using only forecasts whose targets were
+already available, raises coverage but does not reach nominal levels. Calibration needs at least 10
 completed earlier forecasts per stratum; in this short example,
 `{python} f"{insufficient.get('2021-10-29', 0):.0%}"` of the forecasts at the first origin and
 `{python} f"{insufficient.get('2021-11-28', 0):.0%}"` at the second had too little history and kept

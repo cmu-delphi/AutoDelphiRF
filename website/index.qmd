@@ -590,10 +590,11 @@ interval. Choose a reference date and an earlier forecast below.
     const w = Math.min(width, 680);
     chart.append(Plot.plot({
       width: w, height: Math.round(Math.max(240, Math.min(w * 0.55, 340))),
-      marginLeft: 48, marginRight: 12, marginTop: 24, marginBottom: 38,
+      marginLeft: 48, marginRight: 12, marginTop: 34, marginBottom: 50,
+      className: "big-axis-labels",
       style: {fontFamily: "inherit", fontSize: "12px", color: "#172431"},
       x: {type: "utc", domain: [new Date(+issue - 0.8 * day), new Date(+end + 0.8 * day)],
-          tickFormat: fmt, ticks: w < 480 ? 4 : 8, label: "Release date →", labelAnchor: "right"},
+          tickFormat: fmt, ticks: w < 480 ? 4 : 8, label: "Release date →", labelAnchor: "right", labelOffset: 40},
       y: {domain: d3.extent(ys).map((v, i) => v + (i ? 1 : -1) * 0.08 * (d3.max(ys) - d3.min(ys))),
           label: `↑ Forecast${unit ? ` (${unit})` : ""}`, grid: true, nice: true},
       marks: [

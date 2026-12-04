@@ -360,7 +360,7 @@ span.math.display { display: block; max-width: 100%; overflow-x: auto; overflow-
   .fe-chart { touch-action: pan-y; cursor: ew-resize; }
   .fe-slider-track { width: 100%; height: 22px; margin: 0 0 0.35rem 0; }
   // A fully custom range input so the thumb geometry (18 px) is identical in
-  // every browser; the figure code aligns the thumb centre to the issue date.
+  // every browser; the figure code aligns the thumb centre to the report date.
   .fe-slider {
     display: block; -webkit-appearance: none; appearance: none;
     height: 22px; margin: 0; padding: 0; background: transparent;

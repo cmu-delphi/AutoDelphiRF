@@ -47,7 +47,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
 ```{ojs}
 //| echo: false
 //| label: fig-home-forecast
-//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the data available on its issue date. Drag the slider, or click or drag on the chart, to move the issue date. On each issue date the values reported so far (dashed blue) still differ from the targets, the values reported 60 days after each reference date (black; light grey for reference dates after the issue date). The forecast quantiles (red) estimate those targets. Illustration only; not evidence of performance on real data."
+//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the reports available on its report date. Drag the slider, or click or drag on the chart, to move the report date. On each report date the values reported so far (dashed blue) still differ from the targets, the values reported 60 days after each reference date (black; light grey for reference dates after the report date). The forecast quantiles (red) estimate those targets. Illustration only; not evidence of performance on real data."
 {
   const day = 864e5;
   const utc = s => new Date(s + "T00:00:00Z");
@@ -73,14 +73,14 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
   const margin = {left: 52, right: 18, top: 22, bottom: 40};
   const thumb = 18;   // slider thumb diameter in px, matched in styles.scss
 
-  // Keep the selected issue date and toggles when the page is resized.
+  // Keep the selected report date and toggles when the page is resized.
   const previous = this && this.feState;
   const defaultIndex = Math.max(0, issues.findIndex(i => +i.date === Date.UTC(2021, 11, 28)));
   const state = previous ?? {index: defaultIndex, showForecast: true, showEventual: true};
 
   const root = html`<div class="forecast-explorer">
     <div class="fe-row">
-      <span class="fe-date-label">Forecast issued on</span>
+      <span class="fe-date-label">Report date</span>
       <output class="fe-date" aria-live="polite"></output>
       <label class="fe-inline"><input type="checkbox" class="fe-forecast"> Show forecast</label>
       <label class="fe-inline"><input type="checkbox" class="fe-eventual"> Show targets (value at lag ${explorerData.target_lag})</label>
@@ -89,9 +89,9 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
       <div class="fe-chart"></div>
       <div class="fe-legend" aria-hidden="true">
         <div class="fe-legend-col">
-          <span><i class="sw line provisional"></i>Reported by the issue date</span>
+          <span><i class="sw line provisional"></i>Reported by the report date</span>
           <span><i class="sw line eventual"></i>Value reported ${explorerData.target_lag} days after the reference date</span>
-          <span><i class="sw line later"></i>…for reference dates after the issue date</span>
+          <span><i class="sw line later"></i>…for reference dates after the report date</span>
         </div>
         <div class="fe-legend-col">
           <span><i class="sw line median"></i>Forecast median</span>
@@ -103,7 +103,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
     </div>
     <div class="fe-slider-track">
       <input class="fe-slider" type="range" min="0" max=${issues.length - 1} step="1"
-        aria-label="Forecast issue date">
+        aria-label="Report date">
     </div>
   </div>`;
   root.feState = state;
@@ -167,7 +167,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
         Plot.lineY(rows, {clip: true, x: "reference_date", y: "provisional", stroke: palette.blue,
                           strokeWidth: 1.8, strokeDasharray: "5,3"}),
         Plot.ruleX([issue.date], {stroke: palette.navy, strokeWidth: 1.4}),
-        Plot.text([issue.date], {x: d => d, y: yMax, text: () => "issue date", dy: -10,
+        Plot.text([issue.date], {x: d => d, y: yMax, text: () => "report date", dy: -10,
                                  fill: palette.navy, fontSize: 11, fontWeight: 600}),
         Plot.tip(rows, Plot.pointerX({
           x: "reference_date", y: d => state.showForecast ? d.q50 : d.provisional,
@@ -175,7 +175,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
             const truth = truthByDate.get(+d.reference_date);
             return [
               `Reference date ${fmt(d.reference_date)} (lag ${d.lag} days)`,
-              `Reported by issue date: ${d.provisional.toFixed(3)}${unit}`,
+              `Reported by report date: ${d.provisional.toFixed(3)}${unit}`,
               ...(state.showForecast ? [`Forecast median: ${d.q50.toFixed(3)}${unit}`,
                   `80% interval: ${d.q10.toFixed(3)}–${d.q90.toFixed(3)}${unit}`] : []),
               ...(state.showEventual && truth !== undefined
@@ -191,7 +191,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
   slider.addEventListener("input", () => { state.index = +slider.value; render(); });
   forecastBox.addEventListener("input", () => { state.showForecast = forecastBox.checked; render(); });
   eventualBox.addEventListener("input", () => { state.showEventual = eventualBox.checked; render(); });
-  // Click or drag on the chart to move the issue date to the pointer.
+  // Click or drag on the chart to move the report date to the pointer.
   let dragging = false;
   const scrub = event => {
     state.index = dateAt(event.clientX);

@@ -154,7 +154,7 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             ys, delta = round_targets(ys, pool_resolution)
             nbrs = [np.asarray(structural_candidates(geometry, i), int)
                     for i in range(len(geometry.tasks))]
-            kappa_origin, info = cdf_credibility(ys, nbrs)
+            kappa_origin, info = cdf_credibility(ys, nbrs, groups=geometry.lags)
             # Pool W and the untruncated H over the origins of this origin's
             # training window, in calendar order, then truncate once.
             window_days = int(item.training_days)

@@ -328,6 +328,12 @@ def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float,
     """
     if method == "auto":
         method = "dense" if len(geometry.tasks) <= DENSE_LINKAGE_MAX_TASKS else "sparse"
+        if pairs is None:
+            pairs, values = _queried_pairs(geometry)
+        admissible = np.isfinite(values) & (values <= threshold) & (pairs[:, 0] != pairs[:, 1])
+        if len(geometry.tasks) > 1 and admissible.any() and \
+                np.all(values[admissible] == values[admissible][0]):
+            return _equal_value_complete_linkage(geometry, pairs[admissible])
     if method == "dense":
         return _dense_complete_linkage(geometry, threshold, pairs, values)
     if method != "sparse":
@@ -348,6 +354,51 @@ def _queried_pairs(geometry: SparseTaskGeometry):
 #: 5,000 tasks); above it, the sparse heap. Both give identical pools: dense was faster at 3,552
 #: tasks (3.7 s vs 4.4 s), sparse at 7,104 (21 s vs 26 s) and 23,495 (515 s vs 1,546 s).
 DENSE_LINKAGE_MAX_TASKS = 5000
+
+
+def _equal_value_complete_linkage(geometry: SparseTaskGeometry, pairs: np.ndarray) -> np.ndarray:
+    """Complete linkage when every admissible pair has the same distance (HSA: all exactly 0).
+
+    The same merges as the heap: no merge changes a pair's linkage (the max of equal values), so
+    nothing is ever pushed and pairs are taken in (smaller id, larger id) order. Pool ``i``'s turn
+    comes after every pool with a smaller id; a larger-id pool is still a single task then (it
+    merges only on its own turn) unless it was absorbed. So in id order, each surviving pool
+    absorbs, in increasing order, every surviving larger task admissible to all its members: the
+    candidates are the intersection of its members' admissible neighbour sets, updated after each
+    merge. Sorted neighbour arrays make each step one ``np.intersect1d``.
+    """
+    n = len(geometry.tasks)
+    rows = np.concatenate([pairs[:, 0], pairs[:, 1]]).astype(np.int64)
+    cols = np.concatenate([pairs[:, 1], pairs[:, 0]]).astype(np.int64)
+    order = np.lexsort((cols, rows))
+    rows, cols = rows[order], cols[order]
+    keep = np.r_[True, (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])]  # each pair once per row
+    rows, cols = rows[keep], cols[keep]
+    start = np.searchsorted(rows, np.arange(n + 1))
+    alive = np.ones(n, bool)
+    members = {i: [i] for i in range(n)}
+    for i in range(n):
+        if not alive[i]:
+            continue
+        common = cols[start[i]:start[i + 1]]
+        last = i
+        while True:
+            later = common[common > last]
+            later = later[alive[later]]
+            if not len(later):
+                break
+            j = int(later[0])
+            members[i].append(j)
+            del members[j]
+            alive[j] = False
+            common = np.intersect1d(common, cols[start[j]:start[j + 1]], assume_unique=True)
+            last = j
+    labels = np.zeros(n, int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
+            geometry.tasks[t] for t in members[k]))):
+        for member in members[key]:
+            labels[member] = new_label
+    return labels
 
 
 def _dense_complete_linkage(geometry: SparseTaskGeometry, threshold: float,

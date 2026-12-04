@@ -84,7 +84,7 @@ def round_targets(ys, resolution: float = 0.0):
 
 
 # ------------------------------------------------------------------------------- credibility kappa
-def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
+def cdf_credibility(ys, nbrs, block=None, max_cells=500_000, groups=None):
     """Within-task and between-task CDF variability of one origin.
 
     ``W = int sigma_w^2(y) dy`` with ``sigma_w^2(y)`` the pooled within-task Bernoulli variance of the
@@ -100,6 +100,13 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
     :func:`pooled_kappa` treats as "no information from this origin".
     Returns ``(kappa, info)`` with ``kappa = W / max(0, H_raw)`` for this origin alone (``inf``,
     full borrowing, when it is not estimable or ``H_raw <= 0``).
+
+    ``groups`` (optional, one label per task, e.g. its lag): when every task's neighbours include
+    all other tasks of its group (as RevRoute's structural neighbours include every task at the
+    same lag), the neighbours' counts are computed as the group's total minus the task's own row
+    plus the remaining neighbours' rows, instead of a sparse product over all neighbour pairs. The
+    counts are integers, so the result is identical; without that structure (checked here) the
+    sparse product is used.
     """
     from scipy import sparse
     n = np.array([len(y) for y in ys], float)
@@ -113,6 +120,17 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
                         count=int(lens.sum()))
     A = sparse.csr_matrix((np.ones(len(rows_)), (rows_, cols_)), shape=(U, U))
     N = A @ n
+    group_split = None
+    if groups is not None:
+        labels_ = np.unique(np.asarray(groups), return_inverse=True)[1].ravel()
+        same = labels_[rows_] == labels_[cols_]
+        sizes = np.bincount(labels_)
+        same_keys = rows_[same] * U + cols_[same]
+        # Every ordered pair of distinct tasks in a group is a neighbour pair, exactly once.
+        if len(same_keys) == int((sizes * (sizes - 1)).sum()) and len(np.unique(same_keys)) == len(same_keys):
+            extra = ~same
+            A_extra = sparse.csr_matrix((np.ones(int(extra.sum())), (rows_[extra], cols_[extra])), shape=(U, U))
+            group_split = (labels_, len(sizes), A_extra)
     # Every row's task and grid position, ordered by grid position: a block's counts "rows <= y" are the
     # rows before the block plus a cumulative histogram inside it (integer counts, so exact).
     task_of = np.repeat(np.arange(U), [len(y) for y in ys])
@@ -143,7 +161,13 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000):
         hist = np.zeros((U, len(g)))
         np.add.at(hist, (task_of[lo:hi], pos[lo:hi] - c0), 1.0)
         C = base[:, None] + np.cumsum(hist, axis=1)
-        Cref = A @ C
+        if group_split is None:
+            Cref = A @ C
+        else:
+            labels_, n_groups, A_extra = group_split
+            totals = np.zeros((n_groups, C.shape[1]))
+            np.add.at(totals, labels_, C)
+            Cref = (totals[labels_] - C) + A_extra @ C
         with np.errstate(invalid="ignore", divide="ignore"):
             F = C / n[:, None]
             Fref = Cref / N[:, None]
@@ -213,18 +237,24 @@ class ExactPinballRisk:
         allrows = np.concatenate([y for y in ys if len(y)]) if any(len(y) for y in ys) else np.zeros(1)
         self.grid = np.unique(allrows)
         G = len(self.grid)
-        pos = [np.searchsorted(self.grid, y) for y in ys]
+        # Every task's grid positions, concatenated in task order: a neighbour's rows are one slice.
+        pos_all = np.searchsorted(self.grid, allrows) if any(len(y) for y in ys) else np.zeros(0, np.int64)
+        offset = np.r_[0, np.cumsum(n)].astype(np.int64)
         self.task_w = []  # sparse (index, weight) per task, weights summing to 1
         for u, y in enumerate(ys):
-            nb = [v for v in nbrs[u] if v != u and len(ys[v])]
-            m = sum(len(ys[v]) for v in nb)
+            nb = np.asarray(nbrs[u], np.int64)
+            nb = nb[(nb != u) & (n[nb] > 0)] if len(nb) else nb
+            m = int(n[nb].sum())
             lam = 1.0 if (m == 0 or kappa == 0) else (len(y) / (len(y) + kappa) if len(y) else 0.0)
+            # Own rows first, then each neighbour's rows in neighbour order, with the same weights
+            # as one np.full per neighbour: bincount adds them in this input order, as before.
             idx, wt = [], []
             if len(y) and lam > 0:
-                idx.append(pos[u]); wt.append(np.full(len(y), lam / len(y)))
+                idx.append(pos_all[offset[u]:offset[u + 1]]); wt.append(np.full(len(y), lam / len(y)))
             if m and lam < 1:
-                for v in nb:
-                    idx.append(pos[v]); wt.append(np.full(len(ys[v]), (1 - lam) / m))
+                lens = n[nb]
+                starts = np.repeat(offset[nb] - np.r_[0, np.cumsum(lens)[:-1]], lens)
+                idx.append(pos_all[starts + np.arange(m)]); wt.append(np.full(m, (1 - lam) / m))
             if idx:
                 i = np.concatenate(idx); w_ = np.concatenate(wt)
                 ui, inv = np.unique(i, return_inverse=True)

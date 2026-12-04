@@ -80,8 +80,12 @@ def test_auto_uses_dense_up_to_the_task_limit(monkeypatch):
     monkeypatch.setattr(clustering, "_dense_complete_linkage", lambda g, t, *rest: used.append("dense") or np.arange(len(g.tasks)))
     monkeypatch.setattr(clustering, "_sparse_complete_linkage", lambda g, t, *rest: used.append("sparse") or np.arange(len(g.tasks)))
     monkeypatch.setattr(clustering, "DENSE_LINKAGE_MAX_TASKS", 3)
-    for n in (3, 4):
-        coherence_preserving_pools(SimpleNamespace(tasks=[("a", i) for i in range(n)], _cache={(0, 1): 0.0}), 1.0)
+    for n in (3, 4):  # two different admissible distances: not the equal-value path
+        coherence_preserving_pools(SimpleNamespace(tasks=[("a", i) for i in range(n)],
+                                                   _cache={(0, 1): 0.0, (1, 2): 0.5}), 1.0)
+    assert used == ["dense", "sparse"]
+    # One admissible distance: the equal-value path, neither engine.
+    coherence_preserving_pools(SimpleNamespace(tasks=[("a", i) for i in range(4)], _cache={(0, 1): 0.0}), 1.0)
     assert used == ["dense", "sparse"]
     with pytest.raises(ValueError, match="method must be"):
         coherence_preserving_pools(SimpleNamespace(tasks=[("a", 1), ("a", 2)], _cache={}), 1.0, method="x")
@@ -102,3 +106,23 @@ def test_degenerate_inputs(method):
     assert pools(SimpleNamespace(tasks=[("a", 1)], _cache={})) == [0]
     assert pools(SimpleNamespace(tasks=[("a", 1), ("b", 1)], _cache={})) == [0, 1]
     assert pools(SimpleNamespace(tasks=[("a", 1), ("b", 1)], _cache={(0, 1): 2.0})) == [0, 1]
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_equal_value_fast_path_gives_the_heap_pools(seed):
+    # All admissible pairs at one distance (HSA geometries: every one exactly 0), plus pairs above
+    # the threshold and +inf, with a random admissible graph: the auto path takes the fast route.
+    rng = np.random.default_rng(5000 + seed)
+    n = int(rng.integers(2, 120))
+    tasks = [(f"g{i // 7:03d}", i % 7) for i in range(n)]
+    cache = {}
+    density = float(rng.uniform(0.05, 0.95))
+    level = float(rng.choice([0.0, 0.3]))
+    for i in range(n):
+        for j in range(i + 1, n):
+            if rng.random() < density:
+                cache[(i, j)] = level if rng.random() < 0.8 else float(rng.choice([2.0, np.inf]))
+    geometry = SimpleNamespace(tasks=tasks, _cache=cache)
+    expected = coherence_preserving_pools(geometry, 1.0, method="sparse")
+    assert np.array_equal(coherence_preserving_pools(geometry, 1.0), expected)
+    assert np.array_equal(dense_reference(geometry, 1.0), expected)

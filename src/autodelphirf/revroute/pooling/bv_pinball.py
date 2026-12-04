@@ -229,7 +229,8 @@ class ExactPinballRisk:
     while one worker's pool arrays (tasks x grid x 3 doubles) fit in ``dense_bytes``.
     """
 
-    def __init__(self, ys, nbrs, kappa, tail=1e-12, representation="auto", dense_bytes=512e6):
+    def __init__(self, ys, nbrs, kappa, tail=1e-12, representation="auto", dense_bytes=512e6,
+                 numba=None):
         from scipy.special import betainc, betaincinv
         self._betainc, self._betaincinv, self.tail = betainc, betaincinv, tail
         self._bound_cache = {}
@@ -267,6 +268,9 @@ class ExactPinballRisk:
         if representation not in ("dense", "sparse"):
             raise ValueError(f"representation must be 'auto', 'dense' or 'sparse', got {representation!r}")
         self.dense = representation == "dense"
+        # Optional compiled scoring of sparse states (identical values; see _merge_kernels).
+        from . import _merge_kernels
+        self.numba = (not self.dense) and _merge_kernels.AVAILABLE and (numba is None or bool(numba))
 
     def _finish(self, nP, idx, w):
         cw = np.cumsum(w); cwx = np.cumsum(w * self.grid[idx])
@@ -354,6 +358,15 @@ def exact_own_risk(model, st, tau):
 
 
 def exact_delta_batch(model, sa, scs, tau):
+    """``Delta_tau(A, C)`` for every candidate state in ``scs``: the compiled kernel for sparse states
+    when numba is available (identical values; see ``_merge_kernels``), else the numpy reference."""
+    if getattr(model, "numba", False):
+        from ._merge_kernels import delta_batch_sparse
+        return delta_batch_sparse(model, sa, scs, tau, exact_own_risk)
+    return _exact_delta_batch_numpy(model, sa, scs, tau)
+
+
+def _exact_delta_batch_numpy(model, sa, scs, tau):
     """``Delta_tau(A, C)`` for every candidate state in ``scs``.
 
     For each candidate, on the union of the two supports (where the merged CDF can rise): the merged
@@ -536,6 +549,22 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state):
 
 _JOB = None  # (labels, nbrs, rows_of, model) shared with forked workers
 
+#: Above this many tasks on the sparse representation, suggest installing numba (once per process).
+NUMBA_SUGGEST_TASKS = 5000
+_SUGGESTED = False
+
+
+def _suggest_numba(model, tasks):
+    """A one-time hint for large pooling problems that would run faster with the optional numba."""
+    global _SUGGESTED
+    from . import _merge_kernels
+    if _SUGGESTED or model.dense or _merge_kernels.AVAILABLE or tasks < NUMBA_SUGGEST_TASKS:
+        return
+    _SUGGESTED = True
+    print(f"Note: BV-Pinball-Q pooling has {tasks:,} tasks here. Installing the optional numba "
+          "package (pip install 'autodelphirf[fast]') compiles its merge scoring, with identical "
+          "pools, and can shorten long runs considerably.", flush=True)
+
 
 def _one_quantile(tau):
     labels, nbrs, rows_of, model = _JOB
@@ -553,6 +582,7 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     global _JOB
     n = np.array([len(y) for y in ys])
     model = ExactPinballRisk(ys, nbrs, kappa)
+    _suggest_numba(model, len(ys))
     _JOB = (np.asarray(labels, int), nbrs, lambda m: int(n[m].sum()), model)
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():

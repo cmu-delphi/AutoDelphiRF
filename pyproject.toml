@@ -37,6 +37,8 @@ dependencies = [
 # (`--triangle-format parquet`, which also needs the R package arrow) or a
 # Parquet raw archive.
 parquet = ["pyarrow>=12"]
+# Optional compiled BV-Pinball-Q merge scoring for large pooling problems (identical pools).
+fast = ["numba>=0.61"]
 test = ["pytest>=7.0"]
 dev = ["pytest>=7.0", "pyarrow>=12", "build>=1.0"]
 

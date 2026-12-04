@@ -480,3 +480,51 @@ def test_checkpoints_and_progress_do_not_change_the_pool_files(tmp_path, monkeyp
     assert [n for name, n in seen if name == "revroute_pool_summary.csv"] == [1, 2, 3, 4]
     lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("RevRoute pools:")]
     assert [l.split(" (")[0] for l in lines] == [f"RevRoute pools: origin {k} of 4" for k in range(1, 5)]
+
+
+@pytest.mark.parametrize("rule", ["quantile_adaptive", "min_rows"])
+def test_appended_checkpoints_equal_a_full_write_of_the_same_origins(tmp_path, monkeypatch, rule):
+    """Later checkpoints append the new origins' rows; the files equal a full write of those origins."""
+    plan, schedule = _plan_fixture(monkeypatch, n_origins=4)
+    three = tmp_path / "three"; three.mkdir()
+    plan.learn_task_pools(pd.DataFrame(), schedule.iloc[:3], three / "revroute_pools.csv",
+                          min_pool_rows=0, pool_rule=rule)
+    plan, _ = _plan_fixture(monkeypatch, n_origins=4)
+    monkeypatch.setattr(plan, "CHECKPOINT_SECONDS", 0.0)
+    every = tmp_path / "every"; every.mkdir()
+    names = ["revroute_pools.csv"] + (["revroute_pools_by_quantile.csv"] if rule == "quantile_adaptive" else [])
+    snap = {}
+    real = pd.DataFrame.to_csv
+
+    def spy(frame, path, *args, **kwargs):  # before the final write replaces them: the origin-3 checkpoint
+        if Path(path).name == "revroute_pools.csv" and kwargs.get("mode", "w") == "w" and not snap \
+                and (every / "revroute_pool_summary.csv").exists() \
+                and len(pd.read_csv(every / "revroute_pool_summary.csv")) == 3:
+            snap.update({n: (every / n).read_bytes() for n in names})
+        return real(frame, path, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", spy)
+    plan.learn_task_pools(pd.DataFrame(), schedule, every / "revroute_pools.csv", min_pool_rows=0, pool_rule=rule)
+    assert set(snap) == set(names)
+    for n in names:
+        assert snap[n] == (three / n).read_bytes(), n
+
+
+@pytest.mark.parametrize("rule", ["quantile_adaptive", "min_rows"])
+def test_one_origin_per_call_appends_the_same_files(tmp_path, monkeypatch, rule):
+    """backtest_by_origin learns one origin per call keeping the earlier ones: appending the new origin
+    gives the files of a run of all origins at once, and of the full rewrite."""
+    names = ["revroute_pools.csv", "revroute_pool_summary.csv"] + (
+        ["revroute_pools_by_quantile.csv"] if rule == "quantile_adaptive" else [])
+    plan, schedule = _plan_fixture(monkeypatch, n_origins=4)
+    once = tmp_path / "once"; once.mkdir()
+    plan.learn_task_pools(pd.DataFrame(), schedule, once / "revroute_pools.csv", min_pool_rows=0, pool_rule=rule)
+    for append in (True, False):
+        plan, _ = _plan_fixture(monkeypatch, n_origins=4)
+        monkeypatch.setattr(plan, "APPEND_PRESERVED", append)
+        each = tmp_path / f"each_{append}"; each.mkdir()
+        for k in range(4):
+            plan.learn_task_pools(pd.DataFrame(), schedule.iloc[:k + 1], each / "revroute_pools.csv",
+                                  min_pool_rows=0, pool_rule=rule, preserve_existing=k > 0)
+        for name in names:
+            assert (once / name).read_bytes() == (each / name).read_bytes(), (append, name)

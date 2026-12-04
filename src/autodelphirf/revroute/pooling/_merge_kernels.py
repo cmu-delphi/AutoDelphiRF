@@ -60,6 +60,26 @@ if AVAILABLE:
             s += m
         return res
 
+    from numba.core import cgutils as _cgutils
+    from numba.extending import intrinsic as _intrinsic
+
+    @_intrinsic
+    def _as_voidptr(typingctx, src):
+        """An integer address as a void pointer (to view a state's array in place, without a copy)."""
+        sig = numba.types.voidptr(src)
+
+        def codegen(context, builder, signature, args):
+            return builder.inttoptr(args[0], _cgutils.voidptr_t)
+        return sig, codegen
+
+    @numba.njit(cache=True)
+    def _view_i64(addr, n):
+        return numba.carray(_as_voidptr(addr), n, np.int64)
+
+    @numba.njit(cache=True)
+    def _view_f64(addr, n):
+        return numba.carray(_as_voidptr(addr), n, np.float64)
+
     @numba.njit(cache=True)
     def _running_at(idx, cw, cwx, j):
         """``_running``: the running sums at the last support point <= j (0 before the first)."""
@@ -118,6 +138,91 @@ if AVAILABLE:
         return pos
 
     @numba.njit(cache=True)
+    def _F_at(u, idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom):
+        """The merged CDF at grid index u, as ``_windows`` computes it at a union point."""
+        pA = np.searchsorted(idxA, u, side="right") - 1
+        pC = s0 + np.searchsorted(idxC[s0:s1], u, side="right") - 1
+        wa = cwA[pA] if pA >= 0 else 0.0
+        wc = cwC[pC] if pC >= s0 else 0.0
+        return (pa * wa + pb * wc) / denom
+
+    @numba.njit(cache=True)
+    def _first_reaching(level, lo_u, hi_u, idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom):
+        """Smallest grid index u in [lo_u, hi_u] with F(u) >= level (hi_u + 1 when none).
+
+        F is a non-decreasing step function of u that only rises at union points, so the smallest
+        such u at or after the first union point is itself a union point."""
+        a = lo_u; b = hi_u + 1
+        while a < b:
+            mid = (a + b) // 2
+            if _F_at(mid, idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom) >= level:
+                b = mid
+            else:
+                a = mid + 1
+        return a
+
+    @numba.njit(cache=True)
+    def _window_one(idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom, lo, hi, out_cols, out_F, out_cand, Fprev, c, pos):
+        """One candidate (its support idxC[s0:s1]): window ends by binary search on the monotone merged CDF,
+        then the union points inside the window with their F, written from ``pos``; returns the new end."""
+        nA = len(idxA)
+        if nA == 0 and s1 == s0:
+            Fprev[c] = 0.0
+            return pos
+        umin = idxA[0] if nA else idxC[s0]
+        if s1 > s0 and idxC[s0] < umin:
+            umin = idxC[s0]
+        umax = idxA[nA - 1] if nA else idxC[s1 - 1]
+        if s1 > s0 and idxC[s1 - 1] > umax:
+            umax = idxC[s1 - 1]
+        u0 = _first_reaching(lo, umin, umax, idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom)
+        u1 = _first_reaching(hi, umin, umax, idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom)
+        if u1 > umax:
+            u1 = umax
+        # Fprev: F at the union point before the first window point (before the end when none).
+        ref = u0 if u0 <= umax else umax + 1
+        ia = np.searchsorted(idxA, ref, side="left")
+        ic = s0 + np.searchsorted(idxC[s0:s1], ref, side="left")
+        prev = -1
+        if ia > 0:
+            prev = idxA[ia - 1]
+        if ic > s0 and idxC[ic - 1] > prev:
+            prev = idxC[ic - 1]
+        Fprev[c] = _F_at(prev, idxA, cwA, idxC, cwC, s0, s1, pa, pb, denom) if prev >= 0 else 0.0
+        if u0 > umax or u1 < u0:
+            return pos
+        # union points in [u0, u1], with running positions as in _windows
+        pA = ia - 1; pC = ic - 1
+        while True:
+            nxt = -1
+            if ia < nA and idxA[ia] <= u1:
+                nxt = idxA[ia]
+            if ic < s1 and idxC[ic] <= u1 and (nxt < 0 or idxC[ic] < nxt):
+                nxt = idxC[ic]
+            if nxt < 0:
+                break
+            if ia < nA and idxA[ia] == nxt:
+                pA = ia; ia += 1
+            if ic < s1 and idxC[ic] == nxt:
+                pC = ic; ic += 1
+            wa = cwA[pA] if pA >= 0 else 0.0
+            wc = cwC[pC] if pC >= s0 else 0.0
+            out_cols[pos] = nxt; out_F[pos] = (pa * wa + pb * wc) / denom; out_cand[pos] = c
+            pos += 1
+        return pos
+
+    @numba.njit(cache=True)
+    def _windows_bsearch(idxA, cwA, offs, idxC, cwC, pa, pb, denom, lo_b, hi_b, out_cols, out_F, out_cand,
+                         Fprev):
+        """``_windows`` without building the union: the window ends by binary search on the (monotone)
+        merged CDF, then only the union points inside the window. Same points, same F values."""
+        pos = 0
+        for c in range(len(pa)):
+            pos = _window_one(idxA, cwA, idxC, cwC, offs[c], offs[c + 1], pa[c], pb[c], denom[c], lo_b[c], hi_b[c],
+                              out_cols, out_F, out_cand, Fprev, c, pos)
+        return pos
+
+    @numba.njit(cache=True)
     def _risk_sums(grid, tau, idxA, cwA, cwxA, twA, twxA, offs, idxC, cwC, cwxC, twC, twxC,
                    cols, cand, mass, ra, rb, bufsize):
         """Risk terms at the window points and each candidate's two pairwise sums."""
@@ -148,6 +253,319 @@ if AVAILABLE:
             i = j
 
 
+    @numba.njit(cache=True)
+    def _windows_bsearch_views(idxA, cwA, a_idx, a_cw, lens, pa, pb, denom, lo_b, hi_b, out_cols, out_F, out_cand,
+                               Fprev):
+        """``_windows_bsearch`` reading each candidate's arrays in place (addresses and lengths)."""
+        pos = 0
+        for c in range(len(pa)):
+            idxC = _view_i64(a_idx[c], lens[c]); cwC = _view_f64(a_cw[c], lens[c])
+            pos = _window_one(idxA, cwA, idxC, cwC, 0, lens[c], pa[c], pb[c], denom[c], lo_b[c], hi_b[c],
+                              out_cols, out_F, out_cand, Fprev, c, pos)
+        return pos
+
+    @numba.njit(cache=True)
+    def _risk_sums_views(grid, tau, idxA, cwA, cwxA, twA, twxA, a_idx, a_cw, a_cwx, lens, twC, twxC,
+                         cols, cand, mass, ra, rb, bufsize):
+        """``_risk_sums`` reading each candidate's arrays in place (same operations, same order)."""
+        k = len(cols)
+        termA = np.empty(k); termC = np.empty(k)
+        i = 0
+        while i < k:
+            c = cand[i]
+            idxC = _view_i64(a_idx[c], lens[c]); cwC = _view_f64(a_cw[c], lens[c]); cwxC = _view_f64(a_cwx[c], lens[c])
+            while i < k and cand[i] == c:
+                col = cols[i]
+                x = grid[col]
+                hp = col > 0
+                aw, awx = _running_at(idxA, cwA, cwxA, col - 1)
+                p = np.searchsorted(idxC, col - 1, side="right") - 1
+                if p >= 0:
+                    cw_, cwx_ = cwC[p], cwxC[p]
+                else:
+                    cw_, cwx_ = 0.0, 0.0
+                rA = tau * (twxA - x * twA) - ((awx if hp else 0.0) - x * (aw if hp else 0.0))
+                rC = tau * (twxC[c] - x * twC[c]) - ((cwx_ if hp else 0.0) - x * (cw_ if hp else 0.0))
+                termA[i] = rA / twA * mass[i]
+                termC[i] = rC / twC[c] * mass[i]
+                i += 1
+        i = 0
+        while i < k:
+            j = i
+            while j < k and cand[j] == cand[i]:
+                j += 1
+            ra[cand[i]] = _numpy_sum(termA, i, j - i, bufsize)
+            rb[cand[i]] = _numpy_sum(termC, i, j - i, bufsize)
+            i = j
+
+    # scipy's compiled betainc (the function behind the scipy.special.betainc ufunc), callable from numba.
+    try:
+        import ctypes as _ctypes
+        from numba.extending import get_cython_function_address as _cython_address
+        _betainc_c = _ctypes.CFUNCTYPE(_ctypes.c_double, _ctypes.c_double, _ctypes.c_double, _ctypes.c_double,
+                                       _ctypes.c_int)(_cython_address("scipy.special.cython_special",
+                                                                      "__pyx_fuse_0betainc"))
+        HAVE_C_BETAINC = True
+    except Exception:  # pragma: no cover - a scipy without the exported function
+        HAVE_C_BETAINC = False
+
+    if HAVE_C_BETAINC:
+        @numba.njit(cache=False)  # calls scipy through a function pointer: not cacheable on disk
+        def _betainc_many(a, b, x, out):
+            for i in range(len(x)):
+                out[i] = _betainc_c(a[i], b[i], x[i], 0)
+
+        @numba.njit(cache=True)
+        def _clip01(x):
+            """np.clip(x, 0, 1) for one value (NaN stays NaN)."""
+            if x < 0.0:
+                return 0.0
+            if x > 1.0:
+                return 1.0
+            return x
+
+        @numba.njit(cache=False)  # calls scipy through a function pointer: not cacheable on disk
+        def _delta_fused(grid, tau, idxA, cwA, cwxA, twA, twxA, a_idx, a_cw, a_cwx, lens, pa, pb, denom, lo_b, hi_b,
+                         aa, bb, twC, twxC, termA, termC, ra, rb, bufsize):
+            """Per candidate, in one pass and without per-batch arrays: the window by binary search, the
+            merged CDF, the order-statistic masses (scipy's betainc), the risk terms at the window points
+            and their two sums. The same operations in the same order as the array path."""
+            nA = len(idxA)
+            for c in range(len(pa)):
+                s1 = lens[c]
+                idxC = _view_i64(a_idx[c], s1); cwC = _view_f64(a_cw[c], s1); cwxC = _view_f64(a_cwx[c], s1)
+                if nA == 0 and s1 == 0:
+                    continue
+                umin = idxA[0] if nA else idxC[0]
+                if s1 > 0 and idxC[0] < umin:
+                    umin = idxC[0]
+                umax = idxA[nA - 1] if nA else idxC[s1 - 1]
+                if s1 > 0 and idxC[s1 - 1] > umax:
+                    umax = idxC[s1 - 1]
+                u0 = _first_reaching(lo_b[c], umin, umax, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                if u0 > umax:
+                    continue  # empty window: both sums are 0
+                u1 = _first_reaching(hi_b[c], umin, umax, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                if u1 > umax:
+                    u1 = umax
+                if u1 < u0:
+                    continue
+                ia = np.searchsorted(idxA, u0, side="left")
+                ic = np.searchsorted(idxC, u0, side="left")
+                prev = -1
+                if ia > 0:
+                    prev = idxA[ia - 1]
+                if ic > 0 and idxC[ic - 1] > prev:
+                    prev = idxC[ic - 1]
+                Fprev = _F_at(prev, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c]) if prev >= 0 else 0.0
+                prevB = _betainc_c(aa[c], bb[c], _clip01(Fprev), 0)
+                pA = ia - 1; pC = ic - 1
+                k = 0
+                while True:
+                    nxt = -1
+                    if ia < nA and idxA[ia] <= u1:
+                        nxt = idxA[ia]
+                    if ic < s1 and idxC[ic] <= u1 and (nxt < 0 or idxC[ic] < nxt):
+                        nxt = idxC[ic]
+                    if nxt < 0:
+                        break
+                    # running sums at nxt - 1 (the last support points before nxt), as _running_at gives
+                    aw = cwA[pA] if pA >= 0 else 0.0
+                    awx = cwxA[pA] if pA >= 0 else 0.0
+                    cw_ = cwC[pC] if pC >= 0 else 0.0
+                    cwx_ = cwxC[pC] if pC >= 0 else 0.0
+                    if ia < nA and idxA[ia] == nxt:
+                        pA = ia; ia += 1
+                    if ic < s1 and idxC[ic] == nxt:
+                        pC = ic; ic += 1
+                    wa = cwA[pA] if pA >= 0 else 0.0
+                    wc = cwC[pC] if pC >= 0 else 0.0
+                    F = (pa[c] * wa + pb[c] * wc) / denom[c]
+                    B = _betainc_c(aa[c], bb[c], _clip01(F), 0)
+                    mass = B - prevB
+                    prevB = B
+                    x = grid[nxt]
+                    hp = nxt > 0
+                    rA = tau * (twxA - x * twA) - ((awx if hp else 0.0) - x * (aw if hp else 0.0))
+                    rC = tau * (twxC[c] - x * twC[c]) - ((cwx_ if hp else 0.0) - x * (cw_ if hp else 0.0))
+                    termA[k] = rA / twA * mass
+                    termC[k] = rC / twC[c] * mass
+                    k += 1
+                ra[c] = _numpy_sum(termA, 0, k, bufsize)
+                rb[c] = _numpy_sum(termC, 0, k, bufsize)
+
+    @numba.njit(cache=True)
+    def pairs_to_bits(n, pi, pj):
+        """Symmetric adjacency bit matrix (n x ceil(n/64) words) of the pairs (pi, pj)."""
+        words = (n + 63) >> 6
+        bits = np.zeros((n, words), np.uint64)
+        one = np.uint64(1)
+        for k in range(len(pi)):
+            i = pi[k]; j = pj[k]
+            bits[i, j >> 6] |= one << np.uint64(j & 63)
+            bits[j, i >> 6] |= one << np.uint64(i & 63)
+        return bits
+
+    @numba.njit(cache=True)
+    def rows_to_bits(nrows, words, rows, cols):
+        """Bit rows (nrows x words) with bit cols[k] set in row rows[k] (one lag's searched pairs)."""
+        bits = np.zeros((nrows, words), np.uint64)
+        one = np.uint64(1)
+        for k in range(len(rows)):
+            j = cols[k]
+            bits[rows[k], j >> 6] |= one << np.uint64(j & 63)
+        return bits
+
+    @numba.njit(cache=True)
+    def symmetrize_bits(bits):
+        """bits |= bits transposed, in place; the diagonal cleared."""
+        n = bits.shape[0]
+        one = np.uint64(1)
+        for i in range(n):
+            for w in range(bits.shape[1]):
+                word = bits[i, w]
+                while word != 0:
+                    low = word & (~word + one)
+                    b = 0
+                    t = low
+                    while t > one:
+                        t >>= one
+                        b += 1
+                    j = (w << 6) + b
+                    bits[j, i >> 6] |= one << np.uint64(i & 63)
+                    word &= ~low
+        for i in range(n):
+            bits[i, i >> 6] &= ~(one << np.uint64(i & 63))
+
+    @numba.njit(cache=True)
+    def bit_linkage_roots(bits):
+        """``clustering._equal_value_complete_linkage`` on a symmetric adjacency bit matrix: the pool (its
+        smallest task) of every task. Same order of absorption: pools in increasing id, each absorbing the
+        smallest surviving larger task admissible to all its members, then intersecting with that task's row."""
+        n = bits.shape[0]
+        words = bits.shape[1]
+        one = np.uint64(1)
+        alive = np.ones(n, np.bool_)
+        root = np.arange(n)
+        common = np.empty(words, np.uint64)
+        for i in range(n):
+            if not alive[i]:
+                continue
+            for w in range(words):
+                common[w] = bits[i, w]
+            last = i
+            while True:
+                j = -1
+                start = last + 1
+                w = start >> 6
+                while w < words and j < 0:
+                    word = common[w]
+                    if w == (start >> 6):
+                        word &= ~((one << np.uint64(start & 63)) - one)
+                    while word != 0:
+                        low = word & (~word + one)
+                        b = 0
+                        t = low
+                        while t > one:
+                            t >>= one
+                            b += 1
+                        cand = (w << 6) + b
+                        if cand < n and alive[cand]:
+                            j = cand
+                            break
+                        word &= ~low
+                    w += 1
+                if j < 0:
+                    break
+                root[j] = i
+                alive[j] = False
+                for w in range(words):
+                    common[w] &= bits[j, w]
+                last = j
+        return root
+
+    def equal_value_linkage_roots(n, pi, pj):
+        """The pool (smallest task) of every task, from admissible pairs (pi, pj), via the bit matrix."""
+        return bit_linkage_roots(pairs_to_bits(n, pi, pj))
+
+    @numba.njit(cache=True)
+    def first_occurrence_mask(n, lo, hi):
+        """True at the first occurrence of each pair (lo, hi) with lo <= hi < n, in input order: the rows
+        that ``np.unique(lo * n + hi, return_index=True)`` selects. A bit per (lo, hi) on the full matrix."""
+        words = (n + 63) >> 6
+        seen = np.zeros((n, words), np.uint64)
+        one = np.uint64(1)
+        keep = np.zeros(len(lo), np.bool_)
+        for k in range(len(lo)):
+            i = lo[k]; j = hi[k]
+            w = j >> 6; b = one << np.uint64(j & 63)
+            if seen[i, w] & b == 0:
+                seen[i, w] |= b
+                keep[k] = True
+        return keep
+else:
+    HAVE_C_BETAINC = False
+
+#: Find each candidate's window by binary search instead of building the union of supports (same values).
+BSEARCH_WINDOWS = True
+#: Read candidates' arrays in place by address instead of concatenating them per batch (same values).
+IN_PLACE = True
+#: One compiled pass per candidate (window, masses via scipy's compiled betainc, risk terms, sums), with a
+#: reused scratch buffer instead of per-batch arrays; used only after the betainc self-check passes.
+FUSED = True
+_FUSED_OK = None        # result of the one-time betainc self-check (per process)
+_SCRATCH = [np.empty(0), np.empty(0)]
+
+
+def _fused_available():
+    """scipy's compiled betainc gives the ufunc's values bit for bit on a fixed sample (checked once)."""
+    global _FUSED_OK
+    if _FUSED_OK is None:
+        _FUSED_OK = False
+        if AVAILABLE and HAVE_C_BETAINC:
+            from scipy.special import betainc
+            rng = np.random.default_rng(20261203)
+            m = 20000
+            a = rng.integers(1, 20000, m).astype(float); b = rng.integers(1, 20000, m).astype(float)
+            x = np.concatenate([rng.random(m // 2), np.clip(a[m // 2:] / (a[m // 2:] + b[m // 2:])
+                                                         + rng.normal(0, 0.01, m - m // 2), 0, 1)])
+            x[:4] = [0.0, 1.0, 0.0, 1.0]
+            out = np.empty(m)
+            _betainc_many(a, b, x, out)
+            _FUSED_OK = out.tobytes() == betainc(a, b, x).tobytes()
+    return _FUSED_OK
+
+
+def _scratch(size):
+    """Two reusable float buffers of at least ``size`` elements (grown geometrically, per process)."""
+    if len(_SCRATCH[0]) < size:
+        n = max(int(size), 2 * len(_SCRATCH[0]), 1024)
+        _SCRATCH[0] = np.empty(n); _SCRATCH[1] = np.empty(n)
+    return _SCRATCH[0], _SCRATCH[1]
+
+
+def _scipy_betainc():
+    from scipy.special import betainc
+    return betainc
+
+
+def _viewable(st):
+    """A sparse state whose support and running sums can be read in place (contiguous int64 / float64)."""
+    i, cw, cwx = st[1], st[3], st[4]
+    return (i.dtype == np.int64 and cw.dtype == np.float64 and cwx.dtype == np.float64
+            and i.flags.c_contiguous and cw.flags.c_contiguous and cwx.flags.c_contiguous)
+
+
+def _addresses(st):
+    """Data addresses of a state's support and running sums, cached in the state's dict. The state
+    keeps the arrays alive, and states are never modified after they are built."""
+    d = st[5]
+    a = d.get("_addr")
+    if a is None:
+        a = d["_addr"] = (st[1].ctypes.data, st[3].ctypes.data, st[4].ctypes.data)
+    return a
+
+
 def delta_batch_sparse(model, sa, scs, tau, exact_own_risk):
     """``_exact_delta_batch_numpy`` for sparse states, with the compiled kernels (same values)."""
     out = np.zeros(len(scs))
@@ -165,15 +583,39 @@ def delta_batch_sparse(model, sa, scs, tau, exact_own_risk):
     k = np.maximum(np.ceil(n * tau - 1e-9).astype(np.int64), 1); a_ = k; b_ = n - k + 1
     bounds = np.array([model._bounds(int(x), int(y)) for x, y in zip(a_, b_)])
     lens = np.array([len(scs[c][1]) for c in idx], np.int64)
-    offs = np.r_[0, np.cumsum(lens)].astype(np.int64)
-    idxC = np.concatenate([scs[c][1] for c in idx]).astype(np.int64)
-    cwC = np.concatenate([scs[c][3] for c in idx]); cwxC = np.concatenate([scs[c][4] for c in idx])
     idxA = np.asarray(sa[1], np.int64)
-    cap = int(len(idx) * len(idxA) + len(idxC))
+    # Binary search needs a monotone merged CDF: positive finite denominators and finite bounds
+    # (always so for pools with rows); otherwise the full union is built.
+    monotone = bool(np.all(np.isfinite(denom) & (denom > 0)) and np.all(np.isfinite(bounds)))
+    views = monotone and BSEARCH_WINDOWS and IN_PLACE and all(_viewable(scs[c]) for c in idx)
+    if views and FUSED and _fused_available() and model._betainc is _scipy_betainc():
+        addr = np.array([_addresses(scs[c]) for c in idx], np.int64).reshape(-1, 3)
+        termA, termC = _scratch(len(idxA) + int(lens.max()))
+        ra = np.zeros(len(idx)); rb = np.zeros(len(idx))
+        _delta_fused(model.grid, float(tau), idxA, sa[3], sa[4], twA, twxA, addr[:, 0], addr[:, 1], addr[:, 2], lens,
+                     pa, pb, denom, bounds[:, 0], bounds[:, 1], a_.astype(float), b_.astype(float), twC, twxC,
+                     termA, termC, ra, rb, int(np.getbufsize()))
+        ownA = exact_own_risk(model, sa, tau)
+        for r, c in enumerate(idx):
+            out[c] = pa[r] * (ra[r] - ownA) + pb[r] * (rb[r] - exact_own_risk(model, scs[c], tau))
+        return out
+    if views:  # candidates' arrays read in place: no per-batch copy of their supports
+        addr = np.array([_addresses(scs[c]) for c in idx], np.int64).reshape(-1, 3)
+        cap = int(len(idx) * len(idxA) + lens.sum())
+    else:
+        offs = np.r_[0, np.cumsum(lens)].astype(np.int64)
+        idxC = np.concatenate([scs[c][1] for c in idx]).astype(np.int64)
+        cwC = np.concatenate([scs[c][3] for c in idx]); cwxC = np.concatenate([scs[c][4] for c in idx])
+        cap = int(len(idx) * len(idxA) + len(idxC))
     cols = np.empty(cap, np.int64); Fsel = np.empty(cap); cand = np.empty(cap, np.int64)
     Fprev = np.zeros(len(idx))
-    used = _windows(idxA, sa[3], offs, idxC, cwC, pa, pb, denom, bounds[:, 0], bounds[:, 1],
-                    cols, Fsel, cand, Fprev)
+    if views:
+        used = _windows_bsearch_views(idxA, sa[3], addr[:, 0], addr[:, 1], lens, pa, pb, denom,
+                                      bounds[:, 0], bounds[:, 1], cols, Fsel, cand, Fprev)
+    else:
+        windows = _windows_bsearch if (monotone and BSEARCH_WINDOWS) else _windows
+        used = windows(idxA, sa[3], offs, idxC, cwC, pa, pb, denom, bounds[:, 0], bounds[:, 1],
+                       cols, Fsel, cand, Fprev)
     cols, Fsel, cand = cols[:used], Fsel[:used], cand[:used]
     Bprev = model._betainc(a_.astype(float), b_.astype(float), np.clip(Fprev, 0, 1))
     B = model._betainc(a_[cand].astype(float), b_[cand].astype(float), np.clip(Fsel, 0, 1))
@@ -182,8 +624,12 @@ def delta_batch_sparse(model, sa, scs, tau, exact_own_risk):
     prevB[first] = Bprev[cand[first]]
     mass = B - prevB
     ra = np.zeros(len(idx)); rb = np.zeros(len(idx))
-    _risk_sums(model.grid, float(tau), idxA, sa[3], sa[4], twA, twxA, offs, idxC, cwC, cwxC, twC, twxC,
-               cols, cand, mass, ra, rb, int(np.getbufsize()))
+    if views:
+        _risk_sums_views(model.grid, float(tau), idxA, sa[3], sa[4], twA, twxA, addr[:, 0], addr[:, 1], addr[:, 2],
+                         lens, twC, twxC, cols, cand, mass, ra, rb, int(np.getbufsize()))
+    else:
+        _risk_sums(model.grid, float(tau), idxA, sa[3], sa[4], twA, twxA, offs, idxC, cwC, cwxC, twC, twxC,
+                   cols, cand, mass, ra, rb, int(np.getbufsize()))
     ownA = exact_own_risk(model, sa, tau)
     for r, c in enumerate(idx):
         out[c] = pa[r] * (ra[r] - ownA) + pb[r] * (rb[r] - exact_own_risk(model, scs[c], tau))

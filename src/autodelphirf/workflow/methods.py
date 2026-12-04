@@ -79,11 +79,14 @@ def _train_by_origin(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     labels = {method: DELPHIRF_METHODS[method] for method in methods}
     total, seconds, parts, provenances = len(schedule), 0.0, [], []
     started = perf_counter()
+    # Episode summaries carried from origin to origin (reused only for byte-identical inputs).
+    from ..revroute.pooling.geometry import EpisodeSummaryCache
+    episode_cache = EpisodeSummaryCache(rolling=True)
     for k in range(total):
         began = perf_counter()
         pools = prepare_revroute_delphirf(prepared, schedule.iloc[:k + 1], output,
                                           preserve_existing=k > 0, progress_total=total,
-                                          **_pool_options(config))
+                                          episode_cache=episode_cache, **_pool_options(config))
         pooled = perf_counter() - began
         part = origin_dir / f"origin_{k + 1:03d}.csv.gz"
         with warnings.catch_warnings():  # reported once, for all origins, below

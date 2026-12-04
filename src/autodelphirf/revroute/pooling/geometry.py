@@ -239,19 +239,38 @@ class EpisodeSummaryCache:
     prepare previously unseen episodes; SciPy's spline evaluation releases the
     GIL, while a thread pool avoids copying large episode arrays to processes.
     """
-    def __init__(self):
+    def __init__(self, rolling: bool = False):
         self._summaries = {}
+        self._inputs = {}
+        self.rolling = bool(rolling)
         self.hits = 0
         self.misses = 0
 
+    @staticmethod
+    def _fingerprint(request):
+        """Everything ``_summarize_episode`` reads besides the key, as bytes."""
+        _, lags, values, target_value, target_lag = request
+        return (np.asarray(lags, float).tobytes(), np.asarray(values, float).tobytes(),
+                np.float64(target_value).tobytes(), int(target_lag))
+
     def populate(self, requests, n_jobs=1):
+        """Summaries for ``requests``. A cached summary is reused only when the episode's inputs are
+        byte-identical to those it was computed from (``_summarize_episode`` depends on nothing else),
+        so reuse never changes a value. With ``rolling``, only the episodes of the latest call are kept:
+        consecutive origins of a backtest share most of their training window."""
         missing = []
+        prints = {}
         for request in requests:
-            if request[0] in self._summaries:
+            fp = self._fingerprint(request)
+            prints[request[0]] = fp
+            if request[0] in self._summaries and self._inputs.get(request[0]) == fp:
                 self.hits += 1
             else:
                 self.misses += 1
                 missing.append(request)
+        if self.rolling:
+            self._summaries = {k: v for k, v in self._summaries.items() if k in prints}
+            self._inputs = {k: v for k, v in self._inputs.items() if k in prints}
         if int(n_jobs) < 1:
             raise ValueError("geometry_n_jobs must be at least 1")
         if int(n_jobs) == 1 or len(missing) < 2:
@@ -261,6 +280,7 @@ class EpisodeSummaryCache:
                 completed = list(executor.map(_summarize_episode, missing))
         for key, summary in completed:
             self._summaries[key] = summary
+            self._inputs[key] = prints[key]
 
     def get(self, key):
         return self._summaries.get(key)
@@ -281,6 +301,10 @@ class TaskGeometry:
     selected_k: int
     labels: np.ndarray
     cache_stats: dict[str, int] = field(default_factory=dict)
+    # The case table's ``target - provisional`` (one per case row, the positions ``rows`` index) and the
+    # inputs it was built from, so ``bv_pinball.revision_targets`` need not rebuild the same table.
+    case_revisions: np.ndarray | None = None
+    case_key: tuple | None = None
 
 
 
@@ -387,7 +411,10 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
     # subset of task pairs, so only the prototypes are returned here.
     return TaskGeometry(tasks, rowsets, profiles, trajectories,
                         np.asarray(stages), {}, np.empty((0, 0)), None,
-                        np.array([]), [], 0, np.zeros(n, int))
+                        np.array([]), [], 0, np.zeros(n, int),
+                        case_revisions=(cases[target_column] - cases[value_column]).to_numpy(float),
+                        case_key=(id(training), len(training), target_lag, target_column, value_column,
+                                  bool(train_genuine_events_only)))
 
 
 __all__ = ["EpisodeSummaryCache", "TaskGeometry", "build_task_geometry"]

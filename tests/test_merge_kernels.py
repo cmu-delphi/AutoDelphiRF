@@ -98,3 +98,46 @@ def test_kernel_scores_equal_the_numpy_reference_on_long_windows(bufsize):
         assert longest > bufsize
     finally:
         np.setbufsize(old)
+
+
+def _window_inputs(rng):
+    G = int(rng.integers(1, 400))
+    def support():
+        k = int(rng.integers(0, min(G, 60) + 1))
+        idx = np.sort(rng.choice(G, size=k, replace=False)).astype(np.int64)
+        w = rng.random(k) * (rng.random(k) < 0.9)  # some zero weights: flat steps
+        return idx, np.cumsum(w)
+    idxA, cwA = support()
+    if not len(idxA):
+        idxA, cwA = np.array([int(rng.integers(G))], np.int64), np.array([rng.random() + 0.1])
+    cands = [support() for _ in range(int(rng.integers(1, 8)))]
+    cands = [(i, w) if len(i) else (np.array([int(rng.integers(G))], np.int64), np.array([0.5])) for i, w in cands]
+    m = len(cands)
+    nA = int(rng.integers(1, 50)); nb = rng.integers(1, 50, m); n = nA + nb
+    pa = nA / n; pb = nb / n
+    twA = cwA[-1] if cwA[-1] > 0 else 1.0
+    twC = np.array([w[-1] if w[-1] > 0 else 1.0 for _, w in cands])
+    denom = pa * twA + pb * twC
+    lo = rng.choice([0.0, 1e-300, 0.1, 0.5, 0.9, 1.0, 1.1], m) * rng.choice([1.0, rng.random()], m)
+    hi = np.maximum(lo, rng.choice([0.0, 0.3, 0.9, 1.0, 1.5], m))
+    offs = np.r_[0, np.cumsum([len(i) for i, _ in cands])].astype(np.int64)
+    idxC = np.concatenate([i for i, _ in cands]); cwC = np.concatenate([w for _, w in cands])
+    return idxA, cwA, offs, idxC, cwC, pa, pb, denom, lo, hi
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_binary_search_windows_equal_the_full_union(seed):
+    rng = np.random.default_rng(seed)
+    for _ in range(25):
+        args = _window_inputs(rng)
+        cap = len(args[5]) * len(args[0]) + len(args[3])
+        outs = []
+        for f in (mk._windows, mk._windows_bsearch):
+            cols = np.full(cap, -7, np.int64); F = np.full(cap, -7.0); cand = np.full(cap, -7, np.int64)
+            Fprev = np.full(len(args[5]), -7.0)
+            used = f(*args, cols, F, cand, Fprev)
+            outs.append((cols[:used].tobytes(), F[:used].tobytes(), cand[:used].tobytes()))
+            # Fprev only matters for candidates with window points
+            has = np.zeros(len(args[5]), bool); has[cand[:used]] = True
+            outs[-1] += (Fprev[has].tobytes(),)
+        assert outs[0] == outs[1]

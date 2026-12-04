@@ -126,3 +126,26 @@ def test_equal_value_fast_path_gives_the_heap_pools(seed):
     expected = coherence_preserving_pools(geometry, 1.0, method="sparse")
     assert np.array_equal(coherence_preserving_pools(geometry, 1.0), expected)
     assert np.array_equal(dense_reference(geometry, 1.0), expected)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_bitset_equal_value_linkage_gives_the_array_pools(seed, monkeypatch):
+    """The compiled bit-matrix path (with numba) and the array path give the same pools, across word
+    boundaries (n around multiples of 64)."""
+    from autodelphirf.revroute.pooling import _merge_kernels, clustering
+    if not _merge_kernels.AVAILABLE:
+        pytest.skip("numba is optional and not installed")
+    rng = np.random.default_rng(9000 + seed)
+    n = int(rng.choice([2, 63, 64, 65, 127, 128, 129, int(rng.integers(2, 400))]))
+    tasks = [(f"g{i // 9:03d}", i % 9) for i in range(n)]
+    density = float(rng.uniform(0.02, 0.98))
+    m = rng.random((n, n)) < density
+    i, j = np.nonzero(np.triu(m, 1))
+    pairs = np.stack([i, j], axis=1).astype(np.int64)
+    if not len(pairs):  # the equal-value path is only taken with admissible pairs
+        pairs = np.array([[0, n - 1]], np.int64)
+    geometry = SimpleNamespace(tasks=tasks)
+    fast = clustering._equal_value_complete_linkage(geometry, pairs)
+    monkeypatch.setattr(clustering, "BITSET_LINKAGE_MAX_BYTES", 0)
+    slow = clustering._equal_value_complete_linkage(geometry, pairs)
+    assert np.array_equal(fast, slow)

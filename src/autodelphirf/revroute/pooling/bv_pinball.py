@@ -28,6 +28,7 @@ the pools are bit-identical to it.
 """
 from __future__ import annotations
 
+import heapq
 import multiprocessing as mp
 
 import numpy as np
@@ -45,6 +46,11 @@ def revision_targets(training: pd.DataFrame, target_lag: int, prototypes, *, tar
     The case table is built exactly as in ``build_task_geometry``, so ``prototypes.rows`` (positions
     into that table) select each task's training rows.
     """
+    key = (id(training), len(training), int(target_lag), target_column, value_column, bool(train_genuine_events_only))
+    if getattr(prototypes, "case_key", None) == key and prototypes.case_revisions is not None:
+        # The same table, already built by build_task_geometry from this training frame.
+        y = prototypes.case_revisions
+        return [y[rows] for rows in prototypes.rows]
     cases = training[training.lag < int(target_lag)].copy()
     if train_genuine_events_only and "genuine_event" in cases:
         cases = cases[cases.genuine_event.fillna(False).astype(bool)]
@@ -511,13 +517,29 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state):
     next_id = max(members) + 1
     cache, blocked = {}, set()
     n_merges = n_evals = 0
+    # The open pool with the fewest rows (ties: earliest first task) from a min-heap with lazy deletion.
+    # The key (rows, first) is unique per pool (first tasks differ), so this is the pool that min() over
+    # all open pools picks. Entries of merged or blocked pools are skipped; unblocked pools are pushed again.
+    heap = [(rows[l], first[l], l) for l in members]
+    heapq.heapify(heap)
+    # Pool graph: out_[l] = pools owning a neighbour of one of l's tasks (l excluded), and in_[l] = pools
+    # whose out_ contains l. Task neighbours need not be symmetric, so both directions are kept. Updated
+    # at each merge, out_ equals the owners recomputed from the member tasks' neighbours.
+    out_ = {}
+    for l, m in members.items():
+        nb = [nbrs[i] for i in m if len(nbrs[i])]
+        out_[l] = set(owner[np.concatenate(nb)].tolist()) - {l} if nb else set()
+    in_ = {l: set() for l in members}
+    for l, o in out_.items():
+        for c in o:
+            in_[c].add(l)
     while True:
-        open_ = [l for l in members if l not in blocked]
-        if not open_:
+        while heap and (heap[0][2] not in members or heap[0][2] in blocked):
+            heapq.heappop(heap)
+        if not heap:
             break
-        a = min(open_, key=lambda l: (rows[l], first[l]))
-        cands = sorted(set(owner[np.concatenate([nbrs[i] for i in members[a]])].tolist()) - {a}) \
-            if any(len(nbrs[i]) for i in members[a]) else []
+        a = heap[0][2]
+        cands = sorted(out_[a])
         todo = [c for c in cands if ((a, c) if a < c else (c, a)) not in cache]
         if todo:
             vals = delta_batch(state[a], [state[c] for c in todo])
@@ -538,8 +560,21 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state):
         rows[new] = rows.pop(a) + rows.pop(best); first[new] = int(m.min())
         first.pop(a); first.pop(best)
         blocked -= {a, best}
-        affected = set(owner[np.concatenate([nbrs[i] for i in m])].tolist()) if len(m) else set()
+        gone = {a, best}
+        out_new = (out_.pop(a) | out_.pop(best)) - gone
+        in_new = (in_.pop(a) | in_.pop(best)) - gone
+        for y in in_new:
+            o = out_[y]; o -= gone; o.add(new)
+        for z in out_new:
+            i_ = in_[z]; i_ -= gone; i_.add(new)
+        out_[new] = out_new; in_[new] = in_new
+        # The owners of the merged tasks' neighbours: out_new, plus the new pool itself when a task
+        # neighbours another merged task (it is not blocked, so that makes no difference below).
+        affected = out_new
+        for l in affected & blocked:  # unblocked: open again
+            heapq.heappush(heap, (rows[l], first[l], l))
         blocked -= affected
+        heapq.heappush(heap, (rows[new], first[new], new))
         n_merges += 1
     out = np.zeros(len(owner), int)
     for k, l in enumerate(sorted(members, key=lambda l: first[l])):
@@ -566,6 +601,17 @@ def _suggest_numba(model, tasks):
           "pools, and can shorten long runs considerably.", flush=True)
 
 
+def _warm_compiled_scoring():
+    """Compile the numba merge-scoring kernels (and run the betainc self-check) in this process, on a
+    throwaway two-task model, so forked workers inherit them instead of each compiling its own. The
+    kernels with scipy's function pointer cannot be cached on disk. No effect on any result."""
+    ys = [np.array([0.0, 1.0, 2.0]), np.array([0.5, 1.5, 2.5, 3.5])]
+    model = ExactPinballRisk(ys, [np.array([1]), np.array([0])], 1.0, representation="sparse")
+    if model.numba:
+        a, b = model.init_state(np.array([0])), model.init_state(np.array([1]))
+        exact_delta_batch(model, a, [b], 0.5)
+
+
 def _one_quantile(tau):
     labels, nbrs, rows_of, model = _JOB
     return greedy_merge(labels, nbrs, rows_of,
@@ -586,6 +632,8 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     _JOB = (np.asarray(labels, int), nbrs, lambda m: int(n[m].sum()), model)
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():
+            if model.numba:
+                _warm_compiled_scoring()  # forked workers inherit the compiled kernel and its self-check
             with mp.get_context("fork").Pool(min(int(workers), len(taus))) as pool:
                 results = pool.map(_one_quantile, list(taus))
         else:

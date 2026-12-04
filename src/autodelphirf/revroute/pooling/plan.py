@@ -15,6 +15,7 @@ import pandas as pd
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility, pooled_kappa,
                          revision_targets, round_targets)
 from .clustering import enforce_minimum_pool_rows, sparse_task_pooling, structural_candidates
+from .geometry import EpisodeSummaryCache
 from ...core.history import rolling_completed_training
 from ...core.defaults import (DEFAULT_REVROUTE_POOL_RESOLUTION, DEFAULT_REVROUTE_POOL_RULE, REVROUTE_POOL_RULES,
                               check_pool_resolution, provisional_column)
@@ -27,6 +28,8 @@ POOL_RULES = REVROUTE_POOL_RULES
 #: Per-quantile pool file written next to ``revroute_pools.csv`` by the ``quantile_adaptive`` rule.
 QUANTILE_POOLS_FILE = "revroute_pools_by_quantile.csv"
 
+#: Append a later origin's rows to preserved pool files instead of rewriting them (same files).
+APPEND_PRESERVED = True
 #: Seconds between progress lines, and between checkpoint writes of the pool files, during a backtest.
 PROGRESS_SECONDS = 10.0
 CHECKPOINT_SECONDS = 60.0
@@ -36,7 +39,7 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
                      *, min_pool_rows: int, preserve_existing: bool = False,
                      pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, pool_workers: int = 1,
                      pool_resolution: float = DEFAULT_REVROUTE_POOL_RESOLUTION,
-                     progress_total: int | None = None) -> Path:
+                     progress_total: int | None = None, episode_cache=None) -> Path:
     """Learn RevRoute pools independently at every scheduled origin.
 
     Operational updates must retain the routing decision issued at an earlier
@@ -89,6 +92,9 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
                              f"{sorted(recorded)} recorded by earlier origins")
     retained_cutoffs = set(pd.to_datetime(old.get("cutoff", pd.Series(dtype="datetime64[ns]"))))
     rows, summaries, quantile_rows = [], [], []
+    # Episode summaries carried from origin to origin; reused only for byte-identical episode inputs.
+    # A caller running one origin per call (backtest_by_origin) passes the same cache every time.
+    episode_cache = episode_cache if episode_cache is not None else EpisodeSummaryCache(rolling=True)
     # (cutoff, W, H_raw) of every origin with credibility statistics, for the pooled kappa.
     kappa_history = []
     if quantile_rule and not old_summary.empty and {"kappa_W", "kappa_H_raw"}.issubset(old_summary):
@@ -96,8 +102,50 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
         # skips it), so an update pools exactly what a full run pools.
         kappa_history = [(pd.Timestamp(c), float(w), float(h)) for c, w, h in
                          zip(old_summary.cutoff, old_summary.kappa_W, old_summary.kappa_H_raw)]
+    # Rows already in each checkpoint file. Origins come in fold order, so a later checkpoint appends only
+    # the new origins' rows (sorted the same way) instead of rewriting every origin, which grew
+    # quadratically over a long backtest. The final files are written in full, as before.
+    checkpointed = {}
+
+    def append_checkpoint(path, records, keys):
+        start = checkpointed.get(path)
+        if start is None or not path.exists():
+            return False
+        if len(records) > start:
+            pd.DataFrame(records[start:]).sort_values(keys).to_csv(path, mode="a", header=False, index=False)
+        checkpointed[path] = len(records)
+        return True
+
+    def appendable(frame_old, path, records):
+        """New origins all after the preserved ones, whose file is on disk: appending the new rows (sorted)
+        gives the file a full rewrite of old + new would (the sort keys start with fold)."""
+        if frame_old.empty or not records or not path.exists() or "fold" not in frame_old:
+            return False
+        return min(int(r["fold"]) for r in records) > int(frame_old["fold"].max())
+
     def write(final: bool):
         """Write the pools learned so far: checkpoints during the loop, then the final files."""
+        if final and APPEND_PRESERVED and appendable(old, output, rows) and \
+                (not quantile_rule or appendable(old_quantile, quantile_path, quantile_rows)):
+            # One origin per call (backtest_by_origin, updates): append instead of rewriting every origin.
+            pd.DataFrame(rows).sort_values(["fold", "geo_value", "lag"]).to_csv(output, mode="a", header=False,
+                                                                                index=False)
+            summary_frame = pd.concat([old_summary, pd.DataFrame(summaries)], ignore_index=True)
+            summary_frame.sort_values("fold").to_csv(summary_path, index=False)
+            if not quantile_rule:
+                return output
+            pd.DataFrame(quantile_rows).sort_values(["fold", "tau", "geo_value", "lag"]).to_csv(
+                quantile_path, mode="a", header=False, index=False)
+            return quantile_path
+        if not final and append_checkpoint(output, rows, ["fold", "geo_value", "lag"]):
+            # the summary (one row per origin) is small: rewritten
+            summary_frame = pd.DataFrame(summaries)
+            if not old_summary.empty:
+                summary_frame = pd.concat([old_summary, summary_frame], ignore_index=True)
+            summary_frame.sort_values("fold").to_csv(summary_path, index=False)
+            if quantile_rule:
+                append_checkpoint(quantile_path, quantile_rows, ["fold", "tau", "geo_value", "lag"])
+            return quantile_path if quantile_rule else output
         frame = pd.DataFrame(rows)
         if not old.empty:
             frame = pd.concat([old, frame], ignore_index=True)
@@ -107,6 +155,8 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             return None
         output.parent.mkdir(parents=True, exist_ok=True)
         frame.sort_values(["fold", "geo_value", "lag"]).to_csv(output, index=False)
+        if not final:
+            checkpointed[output] = len(rows)
         summary_frame = pd.DataFrame(summaries)
         if not old_summary.empty:
             summary_frame = pd.concat([old_summary, summary_frame], ignore_index=True)
@@ -121,6 +171,8 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
                 raise ValueError("BV-Pinball-Q could not learn any per-quantile task pools")
             return None
         quantile_frame.sort_values(["fold", "tau", "geo_value", "lag"]).to_csv(quantile_path, index=False)
+        if not final:
+            checkpointed[quantile_path] = len(quantile_rows)
         return quantile_path
 
     # Progress: one line per origin (at most every PROGRESS_SECONDS), and the pool files learned so
@@ -141,7 +193,7 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
         built = sparse_task_pooling(
             training, int(item.target_lag), target_column=str(item.target_column),
             value_column=provisional_column(item.target_column),
-            train_genuine_events_only=True)
+            train_genuine_events_only=True, workers=pool_workers, episode_cache=episode_cache)
         if built is None:
             continue
         geometry, labels, threshold, _, prototypes = built

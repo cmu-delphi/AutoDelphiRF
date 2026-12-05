@@ -238,8 +238,22 @@ cover_lags_below_target <- function(groups, target_lag, block) {
 lag_groups <- cover_lags_below_target(lag_groups, as.integer(schedule$target_lag[[1]]),
                                       if (temporal_resol == "weekly") 7L else 14L)
 
-location_files <- list.files(prepared_dir, pattern = "\\.(parquet|csv|csv\\.gz)$", full.names = TRUE)
-location_files <- location_files[!grepl("/(inventory|test_dates|genuine_rows|skipped_locations|cleaned_releases)\\.csv", location_files)]
+# One format only, chosen exactly as Python's core.io.triangle_files does: the
+# first suffix in the order .parquet, .csv.gz, .csv that matches any triangle
+# wins outright, so a stale export in another format cannot load a location twice.
+non_triangle_stems <- c("inventory", "test_dates", "genuine_rows", "raw_source",
+                        "skipped_locations", "cleaned_releases")
+location_files <- character(0)
+for (suffix in c(".parquet", ".csv.gz", ".csv")) {
+  candidates <- list.files(prepared_dir, full.names = TRUE)
+  candidates <- candidates[endsWith(basename(candidates), suffix)]
+  stems <- substr(basename(candidates), 1L, nchar(basename(candidates)) - nchar(suffix))
+  candidates <- candidates[!stems %in% non_triangle_stems]
+  if (length(candidates)) {
+    location_files <- candidates
+    break
+  }
+}
 if (!length(location_files)) stop("No prepared triangles found in ", prepared_dir)
 all_data <- rbindlist(lapply(location_files, function(path) {
   d <- if (grepl("\\.parquet$", path)) {

@@ -355,8 +355,17 @@ if (prepare_workers > 1L && .Platform$OS.type != "windows") {
   failed <- vapply(results, function(result) inherits(result, "try-error") || is.null(result),
                    logical(1))
   if (any(failed)) {
+    # mclapply() returns a try-error for an error inside the worker, but NULL
+    # when the worker died without one (for example, killed for memory).
+    first <- results[[which(failed)[1]]]
+    reason <- if (is.null(first)) {
+      "the worker process returned no result (it may have been killed, e.g. for lack of memory)"
+    } else {
+      condition <- attr(first, "condition")
+      if (inherits(condition, "condition")) conditionMessage(condition) else trimws(as.character(first))
+    }
     stop("preparing location(s) ", paste(locations[failed], collapse = ", "), " failed: ",
-         conditionMessage(attr(results[[which(failed)[1]]], "condition")), call. = FALSE)
+         reason, call. = FALSE)
   }
   message("Prepared ", length(locations), " locations with ", prepare_workers, " processes")
 } else {

@@ -44,7 +44,7 @@ import pandas as pd
 from .. import __version__
 from ..core.config import load_dataset_config
 from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, LEGACY_REVROUTE_POOL_RULE
-from ..core.io import describe_skipped_locations, read_skipped_locations
+from ..core.io import describe_skipped_locations, read_skipped_locations, triangle_files
 from ..pre_diagnosis.preparation import (DEFAULT_MIN_LOCATION_ROWS, DEFAULT_RETRAIN_DAYS,
                                          DEFAULT_REVROUTE_MIN_POOL_ROWS,
                                          PreparationError, build_spec, diagnose_archive,
@@ -456,6 +456,14 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
     arguments.smoothed_target = str(frozen.get("target_column", "")).endswith("_7dav")
     arguments.testing_days = int(frozen["testing_days"])
     arguments.first_origin_date = resolved["start_date"]
+    # The triangle format is frozen as well: an update config that omits it
+    # would otherwise default to CSV and re-prepare a Parquet deployment in the
+    # other format. A record that predates the field is read from the files.
+    frozen_format = frozen.get("triangle_format") or resolved.get("triangle_format")
+    if not frozen_format:
+        existing = triangle_files(preparation.parent)
+        frozen_format = "parquet" if existing and existing[0].suffix == ".parquet" else "csv"
+    arguments.triangle_format = str(frozen_format)
     arguments.start_date = None
     arguments.end_date = None
     # The frozen groups are reused exactly (in ISO numbers), keeping whether

@@ -653,3 +653,32 @@ def test_update_refuses_a_different_pool_resolution(tmp_path):
     with pytest.raises(ValueError, match="revroute_pool_resolution is frozen at 0"):
         cli._apply_frozen_update_settings(argparse.Namespace(
             out=str(tmp_path), name="sel", revroute_pool_resolution=0.001))
+
+
+@pytest.mark.parametrize("contract_format, recorded_format, files, frozen", [
+    ("parquet", None, [], "parquet"),
+    (None, "parquet", [], "parquet"),
+    # A record that predates the field: the prepared files decide.
+    (None, None, ["ak.parquet"], "parquet"),
+    (None, None, ["ak.csv.gz"], "csv"),
+    (None, None, [], "csv")])
+def test_update_restores_the_first_runs_triangle_format(tmp_path, contract_format, recorded_format,
+                                                        files, frozen):
+    import argparse
+    _frozen_run(tmp_path, {})
+    if recorded_format:
+        path = tmp_path / "sel" / "preparation.json"
+        record = json.loads(path.read_text())
+        record["resolved_preprocessing"]["triangle_format"] = recorded_format
+        path.write_text(json.dumps(record))
+    if contract_format:
+        path = tmp_path / "results" / "analysis_contract.json"
+        contract = json.loads(path.read_text())
+        contract["settings"]["triangle_format"] = contract_format
+        path.write_text(json.dumps(contract))
+    for name in files:
+        (tmp_path / "sel" / name).write_bytes(b"x")
+    # An update config that omits the format defaults to CSV; the frozen one wins.
+    arguments = cli._apply_frozen_update_settings(argparse.Namespace(
+        out=str(tmp_path), name="sel", triangle_format="csv"))
+    assert arguments.triangle_format == frozen

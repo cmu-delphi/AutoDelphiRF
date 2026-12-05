@@ -390,7 +390,7 @@ for (column in target_value_columns) {
 # Raw profile rows, used only for similarity-weighted pooling routes.
 profile_rows <- NULL
 if ("Similarity-weighted DelphiRF" %in% requested_methods) {
-  raw_input <- if (nzchar(constant_geo)) fread(raw_path) else read_with_text_geo(raw_path, geo_col)
+  raw_input <- read_with_text_geo(raw_path, if (nzchar(constant_geo)) "" else geo_col)
   if (nzchar(constant_geo)) raw_input[[geo_col]] <- constant_geo
   if (!(geo_col %in% names(raw_input))) stop("--geo-col '", geo_col, "' is not a column of ", raw_path)
   profile_value <- as.numeric(raw_input[[value_col]])

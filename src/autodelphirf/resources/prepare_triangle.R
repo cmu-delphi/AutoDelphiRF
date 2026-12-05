@@ -72,6 +72,23 @@ if (identical(spec$temporal_resol, "weekly")) {
 read_archive <- function(path, geo_col = NULL) {
   text <- if (!is.null(geo_col) && nzchar(geo_col)) setNames(list(geo_col), "character") else NULL
   if (requireNamespace("data.table", quietly = TRUE)) {
+    # fread opens a gzipped archive only through R.utils. Without it, the file is
+    # decompressed with base R to a temporary CSV that fread then reads, so the
+    # parsed archive is exactly what fread gives for the uncompressed file.
+    if (grepl("\\.gz$", path, ignore.case = TRUE) && !requireNamespace("R.utils", quietly = TRUE)) {
+      plain <- tempfile(fileext = ".csv")
+      on.exit(unlink(plain), add = TRUE)
+      source <- gzfile(path, "rb")
+      target <- file(plain, "wb")
+      repeat {
+        chunk <- readBin(source, "raw", n = 16L * 1024L * 1024L)
+        if (!length(chunk)) break
+        writeBin(chunk, target)
+      }
+      close(source)
+      close(target)
+      path <- plain
+    }
     return(as.data.frame(data.table::fread(path, showProgress = FALSE, colClasses = text)))
   }
   utils::read.csv(path, stringsAsFactors = FALSE,

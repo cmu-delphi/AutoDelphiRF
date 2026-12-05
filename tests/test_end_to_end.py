@@ -269,6 +269,25 @@ def test_diagnosis_only_validates_without_fitting(tmp_path):
     assert not (results / "report").exists()
 
 
+@requires_delphirf
+def test_a_gzipped_archive_prepares_the_same_triangles_as_the_plain_csv(tmp_path):
+    """A .csv.gz archive is accepted end to end, with or without R.utils (which fread
+    would need to open it directly), and yields the same triangles as the plain file."""
+    frame = archive_frame(days=200, max_lag=45)
+    triangles = {}
+    for name in ("archive.csv", "archive.csv.gz"):
+        archive = tmp_path / name
+        frame.to_csv(archive, index=False)
+        work = tmp_path / name.replace(".", "_")
+        assert cli.main(["prepare", "--archive", str(archive), "--name", "d",
+                         "--out", str(work), "--target-lag", "19"]) == 0
+        triangles[name] = {p.name: pd.read_csv(p) for p in triangle_files(work / "d")}
+    plain, gzipped = triangles["archive.csv"], triangles["archive.csv.gz"]
+    assert plain and sorted(plain) == sorted(gzipped)
+    for location in plain:
+        pd.testing.assert_frame_equal(plain[location], gzipped[location])
+
+
 def r_arrow_available() -> bool:
     executable = os.environ.get("AUTODELPHIRF_RSCRIPT") or shutil.which("Rscript")
     if not executable:

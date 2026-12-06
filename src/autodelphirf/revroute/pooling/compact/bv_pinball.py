@@ -488,7 +488,29 @@ class BoundScorer:
     """
 
     def __init__(self, model, tau):
+        from . import _merge_kernels
         self.model, self.tau = model, tau
+        self.table = _merge_kernels.StateTable(model, tau, exact_own_risk, lambda st, t: own_quantile(model, st, t))
+
+    def register(self, pid, st):
+        """Write a new pool state's bound inputs into the per-quantile table (once per state)."""
+        self.table.add(int(pid), st)
+
+    def bounds_ids(self, a, sa, cands, states=None):
+        """``bounds`` for pool ``a`` against pool ids ``cands`` (int64 array), from the state table."""
+        from . import _merge_kernels
+        out = None
+        if getattr(self.model, "numba", False) and len(cands):
+            out = _merge_kernels.delta_bounds_table(self.model, self.table, int(a), sa, cands)
+        if out is None:
+            return np.full(len(cands), -np.inf), np.full(len(cands), np.inf)
+        lb, ub, margin = out
+        lower, upper = lb - margin, ub + margin
+        if PRUNE_CHECK and states is not None:
+            exact = exact_delta_batch(self.model, sa, [states[int(c)] for c in cands], self.tau)
+            if np.any(exact < lower) or np.any(exact > upper):
+                raise AssertionError("an exact Delta lies outside its bounds")
+        return lower, upper
 
     def bounds(self, sa, scs):
         from . import _merge_kernels
@@ -510,6 +532,9 @@ class BoundScorer:
         return exact_delta_batch(self.model, sa, scs, self.tau)
 
 
+_KEY = np.int64(1) << 32   # pair key: smaller pool id * 2^32 + larger pool id
+
+
 def _needs_exact(lower, upper, exact_known):
     """Candidates (in selection order) whose exact Delta can change the selection.
 
@@ -519,8 +544,8 @@ def _needs_exact(lower, upper, exact_known):
     running best, and its value cannot matter, if lower_c >= min(0, min over earlier e of upper_e). This
     uses only earlier candidates: a temporary best changes later decisions, so later ones cannot be used.
     """
-    prefix = np.minimum.accumulate(np.r_[0.0, upper[:-1]]) if len(upper) else upper
-    bound = np.minimum(prefix, 0.0)
+    shifted = np.empty(len(upper)); shifted[:1] = 0.0; shifted[1:] = upper[:-1]
+    bound = np.minimum(np.minimum.accumulate(shifted), 0.0)
     skip = lower >= bound
     return ~skip & ~exact_known, skip
 
@@ -695,6 +720,15 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     # all open pools picks. Entries of merged or blocked pools are skipped; unblocked pools are pushed again.
     heap = [(rows[l], first[l], l) for l in members]
     heapq.heapify(heap)
+    if scorer is not None:
+        from . import _merge_kernels as _mk
+        import numba as _nb
+        pc_index = _nb.typed.Dict.empty(key_type=_nb.types.int64, value_type=_nb.types.int64)
+        pc_partners = _nb.typed.Dict.empty(key_type=_nb.types.int64, value_type=_nb.types.ListType(_nb.types.int64))
+        pc_val = np.empty((1024, 3)); pc_free = np.empty(1024, np.int64)
+        pc_nfree, pc_next = [0], [0]
+        for l, st_ in state.items():
+            scorer.register(l, st_)
     lag_neighbours = _lag_neighbours(nbrs)
     if lag_neighbours is not None:
         # Implicit pool graph: the pools holding a task of each lag group, each pool's lag groups, and
@@ -764,24 +798,31 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
                     best, bestc = c, ch
         else:
             # Bounds first; exact Deltas only for the candidates that can change the selection
-            # (_needs_exact). The cache holds [lower, upper, exact or NaN] per pair.
-            keys = [(a, c) if a < c else (c, a) for c in cands]
-            todo = [i for i, k in enumerate(keys) if k not in cache]
-            if todo:
-                lo_, up_ = scorer.bounds(state[a], [state[cands[i]] for i in todo])
-                pa_ = partners.setdefault(a, [])
-                for i, l, u in zip(todo, lo_, up_):
-                    cache[keys[i]] = [float(l), float(u), np.nan]
-                    pa_.append(cands[i]); partners.setdefault(cands[i], []).append(a)
-                n_bounds += len(todo)
-            rec = np.array([cache[k] for k in keys], float).reshape(-1, 3)
+            # (_needs_exact). Pair values live in a compiled cache: key -> slot of (lower, upper, exact|NaN).
+            ca = np.asarray(cands, np.int64)
+            keys = np.minimum(ca, a) * _KEY + np.maximum(ca, a)
+            slot = np.empty(len(ca), np.int64)
+            _mk.pair_cache_lookup(pc_index, keys, slot)
+            miss = np.flatnonzero(slot < 0)
+            if len(miss):
+                need_cap = pc_next[0] + len(miss)
+                if need_cap > len(pc_val):
+                    grow = max(need_cap, 2 * len(pc_val))
+                    pc_val = np.resize(pc_val, (grow, 3)); pc_free = np.resize(pc_free, grow)
+                lo_, up_ = scorer.bounds_ids(a, state[a], ca[miss], state)
+                new_slots = np.empty(len(miss), np.int64)
+                pc_nfree[0], pc_next[0] = _mk.pair_cache_insert(pc_index, pc_partners, pc_free, pc_nfree[0], pc_next[0],
+                                                                keys[miss], np.int64(a), ca[miss], new_slots)
+                pc_val[new_slots, 0] = lo_; pc_val[new_slots, 1] = up_; pc_val[new_slots, 2] = np.nan
+                slot[miss] = new_slots
+                n_bounds += len(miss)
+            rec = pc_val[slot]
             known = ~np.isnan(rec[:, 2])
             need, skip = _needs_exact(np.where(known, rec[:, 2], rec[:, 0]), np.where(known, rec[:, 2], rec[:, 1]), known)
             idx = np.flatnonzero(need)
             if len(idx):
                 vals = scorer.exact(state[a], [state[cands[i]] for i in idx])
-                for i, v in zip(idx, vals):
-                    cache[keys[i]][2] = float(v); rec[i, 2] = float(v)
+                pc_val[slot[idx], 2] = vals; rec[idx, 2] = vals
                 n_evals += len(idx)
             best, bestc = None, 0.0
             for i in np.flatnonzero(~skip):   # the reference fold over the candidates that can matter
@@ -794,11 +835,16 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
         m = np.sort(np.r_[members.pop(a), members.pop(best)])
         members[new] = m; owner[m] = new
         state[new] = merge_state(state.pop(a), state.pop(best))
+        if scorer is not None:
+            scorer.register(new, state[new])
         rows[new] = rows.pop(a) + rows.pop(best); first[new] = int(m.min())
         first.pop(a); first.pop(best)
         blocked -= {a, best}
         gone = {a, best}
         for x in (a, best):  # retired ids: their cached pairs can never be read again
+            if scorer is not None:
+                pc_nfree[0] = _mk.pair_cache_retire(pc_index, pc_partners, pc_free, pc_nfree[0], np.int64(x))
+                continue
             for p in partners.pop(x, ()):
                 cache.pop((x, p) if x < p else (p, x), None)
         out_new = (out_.pop(a) | out_.pop(best)) - gone

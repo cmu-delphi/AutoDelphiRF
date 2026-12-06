@@ -489,6 +489,42 @@ if AVAILABLE:
                 sumA[c] = sa_; sumC[c] = sc_; supA[c] = ha_; supC[c] = hc_
 
     @numba.njit(cache=True)
+    def pair_cache_lookup(index, keys, out):
+        """Slot of every key in the pair cache (-1 when absent)."""
+        for i in range(len(keys)):
+            out[i] = index.get(keys[i], -1)
+
+    @numba.njit(cache=True)
+    def pair_cache_insert(index, partners, free, n_free, next_slot, keys, a, cands, out):
+        """Give every key a slot (freed slots first), record it under both pools for deletion; returns
+        (free slots left, next new slot)."""
+        for i in range(len(keys)):
+            if n_free > 0:
+                n_free -= 1
+                slot = free[n_free]
+            else:
+                slot = next_slot
+                next_slot += 1
+            index[keys[i]] = slot
+            out[i] = slot
+            for pool in (a, cands[i]):
+                if pool not in partners:
+                    partners[pool] = numba.typed.List.empty_list(numba.int64)
+                partners[pool].append(keys[i])
+        return n_free, next_slot
+
+    @numba.njit(cache=True)
+    def pair_cache_retire(index, partners, free, n_free, pool):
+        """Drop every cached pair of a merged pool (its id is never used again); returns the free count."""
+        if pool in partners:
+            for key in partners.pop(pool):
+                slot = index.pop(key, -1)
+                if slot >= 0:
+                    free[n_free] = slot
+                    n_free += 1
+        return n_free
+
+    @numba.njit(cache=True)
     def pairs_to_bits(n, pi, pj):
         """Symmetric adjacency bit matrix (n x ceil(n/64) words) of the pairs (pi, pj)."""
         words = (n + 63) >> 6
@@ -986,5 +1022,86 @@ def delta_bounds(model, sa, scs, tau, exact_own_risk, own_quantile):
     # The exact Delta and the bounds are each computed with rounding errors of order 1e-15 relative to
     # the risks involved (window sums of a few hundred terms, betainc to ~1e-15): every comparison uses a
     # margin far above that.
+    margin = 1e-9 * (pa * (np.abs(supA) + abs(ownA)) + pb * (np.abs(supC) + np.abs(ownC)))
+    return lb, ub, margin
+
+
+class StateTable:
+    """Per-quantile bound inputs of every pool state, indexed by pool id (ids only grow), written once
+    when the state is created: size, total weight and weighted value, tau-quantile index and its risk,
+    own risk, the three array addresses and the support length (``_bound_record``'s values)."""
+
+    def __init__(self, model, tau, exact_own_risk, own_quantile, capacity=1024):
+        self.model, self.tau, self.own, self.quantile = model, tau, exact_own_risk, own_quantile
+        self.ints = np.zeros((capacity, 6), np.int64)      # n, length, q, addr0, addr1, addr2
+        self.flts = np.zeros((capacity, 4))                # tw, twx, qv, own
+        self.ok = np.zeros(capacity, np.bool_)             # readable in place
+        self.levels = np.full((1024, 2), np.nan)          # pool size -> order-statistic CDF levels
+
+    def add(self, pid, st):
+        if pid >= len(self.ok):
+            grow = max(pid + 1, 2 * len(self.ok))
+            self.ints = np.resize(self.ints, (grow, 6)); self.flts = np.resize(self.flts, (grow, 4))
+            ok = np.zeros(grow, np.bool_); ok[:len(self.ok)] = self.ok; self.ok = ok
+        if st[0] == 0 or len(st[1]) == 0:     # an empty pool: no bound (scored exactly)
+            self.ok[pid] = False
+            return
+        ints, flts = _bound_record(self.model, st, self.tau, self.own, self.quantile)
+        if ints is None:
+            self.ok[pid] = False
+            return
+        self.ints[pid] = ints; self.flts[pid] = flts; self.ok[pid] = True
+
+    def cdf_levels(self, n):
+        """model._bounds(k, n - k + 1) for every size in n, from a per-size array filled on first use."""
+        top = int(n.max())
+        if top >= len(self.levels):
+            grow = max(top + 1, 2 * len(self.levels))
+            lv = np.full((grow, 2), np.nan); lv[:len(self.levels)] = self.levels; self.levels = lv
+        out = self.levels[n]
+        missing = np.isnan(out[:, 0])
+        if missing.any():
+            tau = self.tau
+            for m in np.unique(n[missing]).tolist():
+                k = max(int(np.ceil(m * tau - 1e-9)), 1)
+                self.levels[m] = self.model._bounds(int(k), int(m - k + 1))
+            out = self.levels[n]
+        return out
+
+
+def delta_bounds_table(model, table, a, sa, cands):
+    """``delta_bounds`` for pool ``a`` (state ``sa``) against pool ids ``cands``, read from ``table``."""
+    if not (AVAILABLE and HAVE_C_BETAINC and FUSED and _fused_available()) or not len(cands) \
+            or sa[0] == 0 or model._betainc is not _scipy_betainc() or not table.ok[a]:
+        return None
+    usable = table.ok[cands]
+    if not usable.all():
+        out = delta_bounds_table(model, table, a, sa, cands[usable]) if usable.any() else None
+        lb = np.full(len(cands), -np.inf); ub = np.full(len(cands), np.inf); margin = np.zeros(len(cands))
+        if out is not None:
+            lb[usable], ub[usable], margin[usable] = out
+        return lb, ub, margin
+    ci, cf = table.ints[cands], table.flts[cands]
+    nb = ci[:, 0]
+    nA, _, qA, _, _, _ = table.ints[a]
+    twA, twxA, qvA, ownA = table.flts[a]
+    n = nA + nb
+    pa = nA / n; pb = nb / n
+    twC, twxC, qvC, ownC = cf[:, 0], cf[:, 1], cf[:, 2], cf[:, 3]
+    denom = pa * twA + pb * twC
+    k = np.maximum(np.ceil(n * table.tau - 1e-9).astype(np.int64), 1)
+    bounds = table.cdf_levels(n)
+    if not (np.all(np.isfinite(denom) & (denom > 0)) and np.all(np.isfinite(bounds))):
+        return None
+    m = len(cands)
+    sumA = np.zeros(m); sumC = np.zeros(m); supA = np.zeros(m); supC = np.zeros(m)
+    _delta_bound_sums_bs(model.grid, float(table.tau), np.asarray(sa[1], np.int64), sa[3], sa[4], twA, twxA,
+                         np.ascontiguousarray(ci[:, 3]), np.ascontiguousarray(ci[:, 4]), np.ascontiguousarray(ci[:, 5]),
+                         np.ascontiguousarray(ci[:, 1]), pa, pb, denom, np.ascontiguousarray(bounds[:, 0]),
+                         np.ascontiguousarray(bounds[:, 1]), k.astype(float), (n - k + 1).astype(float), twC, twxC,
+                         int(qA), float(qvA), np.ascontiguousarray(ci[:, 2]), qvC, int(BOUND_SEGMENTS),
+                         np.ones(m, np.bool_), sumA, sumC, supA, supC)
+    lb = pa * (sumA - ownA) + pb * (sumC - ownC)
+    ub = pa * (supA - ownA) + pb * (supC - ownC)
     margin = 1e-9 * (pa * (np.abs(supA) + abs(ownA)) + pb * (np.abs(supC) + np.abs(ownC)))
     return lb, ub, margin

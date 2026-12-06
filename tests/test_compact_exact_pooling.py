@@ -1,0 +1,425 @@
+"""The ``compact_exact`` pooling backend reproduces the reference pooling bit for bit.
+
+Every test compares a ``revroute.pooling.compact`` function with the REFERENCE module
+(``revroute.pooling``), never with another optimized version: neighbourhoods, credibility, task
+references, stage-1 calibration / search / linkage, stage-2 partitions, chunked task summaries, and
+``learn_task_pools`` end to end (pool files byte for byte).
+"""
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from autodelphirf.revroute.pooling import _merge_kernels as ref_kernels
+from autodelphirf.revroute.pooling import bv_pinball as ref_bv
+from autodelphirf.revroute.pooling import clustering as ref_cl
+from autodelphirf.revroute.pooling import geometry as ref_geo
+from autodelphirf.revroute.pooling import plan as ref_plan
+from autodelphirf.revroute.pooling.compact import _merge_kernels as kernels
+from autodelphirf.revroute.pooling.compact import bv_pinball as bv
+from autodelphirf.revroute.pooling.compact import clustering as cl
+from autodelphirf.revroute.pooling.compact import geometry as geo
+from autodelphirf.revroute.pooling.compact.chunks import PreparedChunks
+
+from test_batched_stage1_search import CASES, random_geometry, template_geometry
+
+numba_only = pytest.mark.skipif(not kernels.AVAILABLE, reason="numba is optional and not installed")
+
+
+# ----------------------------------------------------------------------------------------- problems
+def _tasks_problem(seed, n_geo=7, lags=(0, 1, 2, 4, 7, 8), drop=0.25, max_rows=9, levels=12):
+    """Tasks (location, lag) with some missing, revision values on a coarse grid (ties), some empty."""
+    rng = np.random.default_rng(seed)
+    tasks = [(f"{g:05d}", lag) for g in range(n_geo) for lag in lags if rng.random() > drop]
+    k = len(tasks)
+    geometry = ref_cl.SparseTaskGeometry(tasks, np.zeros((k, 2)), [np.zeros(3)] * k, np.zeros(k))
+    ys = [np.round(rng.integers(0, levels, int(rng.integers(0, max_rows))) / 4 - 1, 2) for _ in tasks]
+    ys[int(rng.integers(0, k))] = np.zeros(0)
+    return geometry, ys
+
+
+def _explicit(geometry):
+    return [np.asarray(ref_cl.structural_candidates(geometry, i), int) for i in range(len(geometry.tasks))]
+
+
+def _implicit(geometry):
+    return cl.LagNeighbours.from_geometry(cl.SparseTaskGeometry(
+        geometry.tasks, geometry.profiles, geometry.trajectories, geometry.stages))
+
+
+SEEDS = range(10)
+
+
+# ------------------------------------------------------------------------------- neighbourhoods
+@pytest.mark.parametrize("seed", SEEDS)
+def test_implicit_neighbourhood_lists_the_reference_candidates(seed):
+    geometry, _ = _tasks_problem(seed)
+    implicit, explicit = _implicit(geometry), _explicit(geometry)
+    assert len(implicit) == len(explicit)
+    for i, want in enumerate(explicit):
+        assert np.array_equal(implicit[i], want)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_credibility_equals_the_reference(seed):
+    geometry, ys = _tasks_problem(seed)
+    reference = ref_bv.cdf_credibility(ys, _explicit(geometry), groups=geometry.lags)
+    for block in (None, 2, 5):
+        assert bv.cdf_credibility(ys, _implicit(geometry), groups=geometry.lags, block=block) == reference
+
+
+@numba_only
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("kappa", [0.0, 0.7, 4.0, np.inf])
+def test_task_references_equal_the_reference_bytes(seed, kappa):
+    geometry, ys = _tasks_problem(seed, max_rows=40, levels=6)
+    reference = ref_bv.ExactPinballRisk(ys, _explicit(geometry), kappa)
+    compact = bv.ExactPinballRisk(ys, _implicit(geometry), kappa)
+    assert compact._groups is not None
+    for (ia, wa), (ib, wb) in zip(reference.task_w, compact.task_w):
+        assert ia.dtype == ib.dtype and np.array_equal(ia, ib) and wa.tobytes() == wb.tobytes()
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("representation", ["dense", "sparse"])
+def test_greedy_merge_equals_the_reference(seed, representation):
+    geometry, ys = _tasks_problem(seed, max_rows=15)
+    n = np.array([len(y) for y in ys])
+    labels = np.arange(len(ys)) // 2
+    for tau in (0.1, 0.5, 0.9):
+        out = []
+        for mod, nbrs in ((ref_bv, _explicit(geometry)), (bv, _implicit(geometry))):
+            model = mod.ExactPinballRisk(ys, nbrs, 2.0, representation=representation)
+            out.append(mod.greedy_merge(labels, nbrs, lambda m: int(n[m].sum()),
+                                        lambda sa, scs, m=model, mod=mod: mod.exact_delta_batch(m, sa, scs, tau),
+                                        model.merge_state, model.init_state))
+        (pa, sa), (pb, sb) = out
+        assert np.array_equal(pa, pb) and sa == sb
+
+
+@pytest.mark.parametrize("seed", SEEDS[:4])
+@pytest.mark.parametrize("workers", [1, 3])
+def test_quantile_partitions_equal_the_reference(seed, workers):
+    geometry, ys = _tasks_problem(seed, max_rows=15)
+    labels = np.arange(len(ys)) // 3
+    want = ref_bv.quantile_adaptive_partitions(labels, ys, _explicit(geometry), 1.5, workers=1)
+    got = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 1.5, workers=workers)
+    assert want.keys() == got.keys()
+    for tau in want:
+        assert np.array_equal(want[tau][0], got[tau][0]) and want[tau][1] == got[tau][1]
+
+
+# -------------------------------------------------------------------------------------- stage 1
+MORE = CASES + [dict(seed=100 + s, n_geo=int(n), lags=lags, levels=lv, nan_share=ns)
+                for s, (n, lags, lv, ns) in enumerate([
+                    (30, list(range(0, 40, 3)), None, 0.0), (18, list(range(1, 25)), 2, 0.01),
+                    (40, [1, 2, 3, 5, 8, 13, 21], 5, 0.0), (22, list(range(2, 30, 2)), None, 0.03)])]
+
+
+def _compact_geometry(make):
+    g = make()
+    return cl.SparseTaskGeometry(g.tasks, g.profiles, g.trajectories, g.stages)
+
+
+@pytest.mark.parametrize("case", MORE)
+def test_calibration_equals_the_reference(case):
+    make = random_geometry(**case)
+    ref = ref_cl._calibrate_and_threshold(make())
+    got = cl._calibrate_and_threshold(_compact_geometry(make))
+    assert got[0] == ref[0] and got[3] == ref[3] and list(got[2]) == list(ref[2])
+    assert np.array_equal(np.asarray(got[1], float), np.asarray(ref[1], float), equal_nan=True)
+    ei, ej, ed = ref[4]
+    keep = np.isfinite(ed) & (ed <= ref[3])            # the only E_0 edges the searches read
+    assert np.array_equal(got[4][0], ei[keep]) and np.array_equal(got[4][1], ej[keep])
+    assert got[4][2].tobytes() == ed[keep].tobytes()
+
+
+@pytest.mark.parametrize("case", MORE)
+@pytest.mark.parametrize("workers", [1, 3])
+def test_search_equals_the_reference(case, workers):
+    make = random_geometry(**case)
+    ref = ref_cl.search_admissible_pairs(make(), workers=1)
+    got = cl.search_admissible_pairs(_compact_geometry(make), workers=workers)
+    assert got[0] == ref[0] and got[3] == ref[3]
+    assert np.array_equal(got[1], ref[1], equal_nan=True) and list(got[2]) == list(ref[2])
+    assert got[4].dtype == ref[4].dtype and np.array_equal(got[4], ref[4])
+    assert got[5].tobytes() == ref[5].tobytes()
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_search_on_tied_geometries_equals_the_reference(seed):
+    rng = np.random.default_rng(seed)
+    make = template_geometry(seed, int(rng.integers(3, 40)),
+                             sorted(rng.choice(np.arange(1, 25), 5, replace=False).tolist()),
+                             templates=int(rng.integers(1, 4)))
+    ref = ref_cl.search_admissible_pairs(make())
+    got = cl.search_admissible_pairs(_compact_geometry(make))
+    assert np.array_equal(got[4], ref[4]) and got[5].tobytes() == ref[5].tobytes()
+
+
+def _linkage_problem(seed):
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(2, 160))
+    tasks = sorted((f"g{int(rng.integers(0, 30)):03d}", int(lag)) for lag in rng.permutation(400)[:n])
+    m = int(rng.integers(0, n * (n - 1) // 2 + 1))
+    a = rng.integers(0, n, m); b = rng.integers(0, n, m)
+    key = np.unique(np.minimum(a, b) * n + np.maximum(a, b))
+    lo, hi = key // n, key % n
+    lo, hi = lo[lo != hi], hi[lo != hi]
+    flip = rng.random(len(lo)) < 0.5
+    pairs = np.stack([np.where(flip, hi, lo), np.where(flip, lo, hi)], axis=1).astype(np.int64)
+    levels = int(rng.integers(1, 6))
+    values = rng.integers(0, levels + 1, len(lo)) / levels    # few distinct values: many ties
+    values[rng.random(len(values)) < 0.03] = np.inf
+    return SimpleNamespace(tasks=tasks), pairs, values, float(rng.uniform(0.2, 1.0))
+
+
+@numba_only
+@pytest.mark.parametrize("seed", range(300))
+def test_compiled_linkage_equals_the_reference(seed):
+    geometry, pairs, values, threshold = _linkage_problem(seed)
+    want = ref_cl._sparse_complete_linkage(geometry, threshold, pairs, values)
+    got = cl._sparse_complete_linkage(geometry, threshold, pairs, values)
+    assert np.array_equal(got, want)
+
+
+def test_duplicate_pairs_fall_back_to_the_dict_linkage():
+    assert cl._compiled_complete_linkage_roots(3, np.array([[0, 1], [1, 0], [1, 2]], np.int64),
+                                               np.array([0.1, 0.3, 0.2])) is None
+
+
+# ------------------------------------------------------------------------- chunked task summaries
+TARGET_LAG = 12
+
+
+def _triangle(seed, n_geo=9, days=40):
+    """A daily triangle: releases at lags 0..TARGET_LAG+1 converging to a final value; some releases not
+    genuine; a few duplicated rows."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for g in range(n_geo):
+        geo_value = f"{(g * 37) % 100:05d}"
+        for d in pd.date_range("2021-01-01", periods=days):
+            final = rng.normal(1.0, 0.3)
+            for lag in range(TARGET_LAG + 2):
+                value = final - rng.exponential(0.2) * np.exp(-lag / 4)
+                rows.append({"geo_value": geo_value, "reference_date": d,
+                             "report_date": d + pd.Timedelta(days=lag), "lag": lag,
+                             "log_value_7dav": value, "log_value_target_7dav": final,
+                             "target_date": d + pd.Timedelta(days=TARGET_LAG),
+                             "genuine_event": bool(rng.random() > 0.2)})
+    frame = pd.DataFrame(rows)
+    return pd.concat([frame, frame.sample(frac=0.02, random_state=seed)], ignore_index=True)
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("chunk", [1, 2, 4, 100])
+def test_chunked_summaries_equal_the_reference_geometry(seed, chunk):
+    frame = _triangle(seed)
+    want = ref_geo.build_task_geometry(frame, TARGET_LAG)
+    geos = sorted(frame.geo_value.unique())
+    np.random.default_rng(seed).shuffle(geos)
+    got = geo.assemble_task_geometry([
+        geo.task_summaries(frame[frame.geo_value.isin(geos[i:i + chunk])], TARGET_LAG,
+                           episode_cache=geo.EpisodeSummaryCache())
+        for i in range(0, len(geos), chunk)])
+    assert want.tasks == got.tasks
+    assert want.profiles.tobytes() == got.profiles.tobytes()
+    assert np.asarray(want.stages).tobytes() == np.asarray(got.stages).tobytes()
+    for a, b in zip(want.trajectories, got.trajectories):
+        assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
+    for ra, rb in zip(want.rows, got.rows):
+        assert want.case_revisions[ra].tobytes() == got.case_revisions[rb].tobytes()
+
+
+def test_prepared_chunks_read_location_files_in_groups(tmp_path):
+    frame = _triangle(0)
+    for geo_value, rows in frame.groupby("geo_value"):
+        rows.to_csv(tmp_path / f"{geo_value}.csv.gz", index=False)
+    seen = []
+    chunks = PreparedChunks(tmp_path, files_per_chunk=4, transform=lambda f: seen.append(len(f)) or f)
+    got = pd.concat(list(chunks.chunks()), ignore_index=True)
+    assert len(seen) == 3 and sum(seen) == len(frame)
+    assert got.geo_value.map(type).eq(str).all()
+    assert "log_value_7dav" in chunks.columns
+
+
+# ------------------------------------------------------------------- learn_task_pools end to end
+def _schedule(origins):
+    return pd.DataFrame({"test_date": pd.to_datetime(origins), "target_lag": TARGET_LAG, "training_days": 25,
+                         "testing_days": 7, "target_column": "log_value_target_7dav"})
+
+
+@pytest.mark.parametrize("backend_input", ["frame", "chunks"])
+def test_learn_task_pools_files_equal_the_reference(tmp_path, monkeypatch, backend_input):
+    frame = _triangle(5, n_geo=8, days=60)
+    schedule = _schedule(["2021-02-10", "2021-02-17", "2021-02-24"])
+    files = ("revroute_pools.csv", "revroute_pools_by_quantile.csv", "revroute_pool_summary.csv")
+    prepared_dir = tmp_path / "prepared"; prepared_dir.mkdir()
+    for geo_value, rows in frame.groupby("geo_value"):
+        rows.to_csv(prepared_dir / f"{geo_value}.csv.gz", index=False)
+
+    def transform(f):
+        for c in ("reference_date", "report_date", "target_date"):
+            f[c] = pd.to_datetime(f[c])
+        return f
+
+    whole = transform(pd.concat([pd.read_csv(p, dtype={"geo_value": str})
+                                 for p in sorted(prepared_dir.glob("*.csv.gz"))], ignore_index=True))
+    results = {}
+    for backend in ("reference", "compact_exact"):
+        monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", backend)
+        out = tmp_path / backend; out.mkdir()
+        prepared = whole
+        if backend == "compact_exact" and backend_input == "chunks":
+            prepared = PreparedChunks(prepared_dir, files_per_chunk=3, transform=transform)
+        # one origin at a time (backtest_by_origin): fresh first, then preserving the earlier origins
+        for k in range(len(schedule)):
+            ref_plan.learn_task_pools(prepared, schedule.iloc[:k + 1], out / "revroute_pools.csv",
+                                      min_pool_rows=0, preserve_existing=k > 0, pool_rule="quantile_adaptive",
+                                      pool_workers=2, pool_resolution=0.001)
+        results[backend] = {f: (out / f).read_bytes() for f in files}
+    for f in files:
+        assert results["compact_exact"][f] == results["reference"][f], f
+
+
+def test_the_reference_backend_is_the_default(monkeypatch):
+    monkeypatch.delenv("AUTODELPHIRF_POOL_BACKEND", raising=False)
+    calls = []
+    import autodelphirf.revroute.pooling.compact.plan as compact_plan
+    monkeypatch.setattr(compact_plan, "learn_task_pools", lambda *a, **k: calls.append(1))
+    with pytest.raises(Exception):
+        ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv", min_pool_rows=0)
+    assert calls == []
+    monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", "something_else")
+    with pytest.raises(ValueError, match="AUTODELPHIRF_POOL_BACKEND"):
+        ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv", min_pool_rows=0)
+
+
+# ------------------------------------------------------------- stage-1 merge sequences and heights
+def reference_linkage_merges(n, threshold, pairs, values):
+    """The reference ``_sparse_complete_linkage`` (dict version) verbatim, recording each merge as
+    (kept pool, merged pool, D_CL); returns (merges, final members). Checked against the reference's
+    labels in the test below, so it is a faithful copy."""
+    import heapq
+    admissible = np.isfinite(values) & (values <= threshold) & (pairs[:, 0] != pairs[:, 1])
+    neighbours, heap = {}, []
+    for (i, j), value in zip(pairs[admissible].tolist(), values[admissible].tolist()):
+        if i > j:
+            i, j = j, i
+        neighbours.setdefault(i, {})[j] = value
+        neighbours.setdefault(j, {})[i] = value
+        heap.append((value, i, j))
+    heapq.heapify(heap)
+    members = {i: [i] for i in range(n)}
+    merges = []
+    while heap:
+        value, a, b = heapq.heappop(heap)
+        if a not in members or b not in members or neighbours.get(a, {}).get(b) != value:
+            continue
+        row_a = neighbours.pop(a); row_b = neighbours.pop(b)
+        merged = {}
+        for c, value_a in row_a.items():
+            if c == b:
+                continue
+            row_c = neighbours[c]
+            value_b = row_b.get(c)
+            if value_b is None:
+                del row_c[a]
+                continue
+            linkage = max(value_a, value_b)
+            merged[c] = linkage
+            row_c[a] = linkage
+            if linkage != value_a:
+                heapq.heappush(heap, (linkage, min(a, c), max(a, c)))
+        for c in row_b:
+            if c != a:
+                neighbours[c].pop(b, None)
+        neighbours[a] = merged
+        members[a] = members[a] + members.pop(b)
+        merges.append((a, b, value))
+    return merges, members
+
+
+@numba_only
+@pytest.mark.parametrize("seed", range(150))
+def test_compiled_linkage_merge_sequence_and_heights_equal_the_reference(seed):
+    geometry, pairs, values, threshold = _linkage_problem(seed)
+    merges, members = reference_linkage_merges(len(geometry.tasks), threshold, pairs, values)
+    labels = np.zeros(len(geometry.tasks), int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(geometry.tasks[i] for i in members[k]))):
+        labels[members[key]] = new_label
+    assert np.array_equal(labels, ref_cl._sparse_complete_linkage(geometry, threshold, pairs, values))  # faithful copy
+    cl.LAST_LINKAGE_MERGES = None
+    got = cl._sparse_complete_linkage(geometry, threshold, pairs, values)
+    assert np.array_equal(got, labels)
+    if (np.isfinite(values) & (values <= threshold)).any() and len(geometry.tasks) > 1:
+        ta, tb, tv = cl.LAST_LINKAGE_MERGES
+        assert list(zip(ta.tolist(), tb.tolist())) == [(a, b) for a, b, _ in merges]
+        assert tv.tobytes() == np.array([v for _, _, v in merges], float).tobytes()
+
+
+# ------------------------------------------------------------------- targeted linkage edge cases
+def _both_linkages(tasks, pairs, values, threshold):
+    geometry = SimpleNamespace(tasks=tasks)
+    pairs = np.asarray(pairs, np.int64).reshape(-1, 2); values = np.asarray(values, float)
+    want = ref_cl._sparse_complete_linkage(geometry, threshold, pairs, values)
+    got = cl._sparse_complete_linkage(geometry, threshold, pairs, values)
+    return want, got
+
+
+def _tasks_n(n):
+    return [(f"g{i:03d}", 0) for i in range(n)]
+
+
+@numba_only
+@pytest.mark.parametrize("seed", range(40))
+def test_linkage_with_values_one_ulp_apart(seed):
+    rng = np.random.default_rng(seed)
+    n = 40
+    a = rng.integers(0, n, 300); b = rng.integers(0, n, 300)
+    key = np.unique(np.minimum(a, b) * n + np.maximum(a, b)); lo, hi = key // n, key % n
+    keep = lo != hi; lo, hi = lo[keep], hi[keep]
+    base = 0.5
+    values = np.array([np.nextafter(base, 1.0) if r < 0.3 else (np.nextafter(base, 0.0) if r < 0.6 else base)
+                       for r in rng.random(len(lo))])
+    want, got = _both_linkages(_tasks_n(n), np.stack([lo, hi], 1), values, 0.5)
+    assert np.array_equal(want, got)
+
+
+@numba_only
+def test_linkage_threshold_boundary_is_inclusive_as_in_the_reference():
+    t = 0.3
+    want, got = _both_linkages(_tasks_n(4), [[0, 1], [1, 2], [2, 3]], [t, np.nextafter(t, 1.0), t], t)
+    assert np.array_equal(want, got)
+
+
+@numba_only
+@pytest.mark.parametrize("seed", range(20))
+def test_linkage_does_not_depend_on_pair_order(seed):
+    geometry, pairs, values, threshold = _linkage_problem(seed)
+    perm = np.random.default_rng(seed).permutation(len(pairs))
+    want = ref_cl._sparse_complete_linkage(geometry, threshold, pairs, values)
+    assert np.array_equal(cl._sparse_complete_linkage(geometry, threshold, pairs[perm], values[perm]), want)
+    assert np.array_equal(ref_cl._sparse_complete_linkage(geometry, threshold, pairs[perm], values[perm]), want)
+
+
+@numba_only
+@pytest.mark.parametrize("n", [2, 50, 400])
+def test_linkage_on_a_chain_a_giant_component_and_isolated_tasks(n):
+    chain = [[i, i + 1] for i in range(n - 1)]
+    want, got = _both_linkages(_tasks_n(n), chain, np.linspace(0.1, 0.2, n - 1), 1.0)
+    assert np.array_equal(want, got)
+    rng = np.random.default_rng(n)
+    giant = [[i, j] for i in range(n // 2) for j in range(i + 1, n // 2) if rng.random() < 0.6]
+    vals = rng.integers(0, 4, len(giant)) / 4
+    want, got = _both_linkages(_tasks_n(n), giant or np.zeros((0, 2)), vals, 0.6)   # tasks n/2..n isolated
+    assert np.array_equal(want, got)
+
+
+def test_linkage_without_candidates():
+    want, got = _both_linkages(_tasks_n(5), np.zeros((0, 2)), np.zeros(0), 1.0)
+    assert np.array_equal(want, got)
+    want, got = _both_linkages(_tasks_n(5), [[0, 1]], [np.inf], 1.0)       # only an inadmissible pair
+    assert np.array_equal(want, got)

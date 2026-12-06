@@ -7,6 +7,7 @@ it impossible to accidentally label a Python quantile regression as DelphiRF.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from time import perf_counter
 import numpy as np
@@ -70,6 +71,16 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
     (:func:`.bv_pinball.round_targets`); 0 keeps them exact. It changes results, so an update
     must use the value recorded in the pool summary.
     """
+    backend = os.environ.get("AUTODELPHIRF_POOL_BACKEND", "reference")
+    if backend != "reference":
+        # Explicit opt-in to an engineering backend that reproduces these pools from less memory.
+        if backend != "compact_exact":
+            raise ValueError(f"AUTODELPHIRF_POOL_BACKEND must be 'reference' or 'compact_exact', got {backend!r}")
+        from .compact.plan import learn_task_pools as compact_learn_task_pools
+        return compact_learn_task_pools(
+            prepared, schedule, output, min_pool_rows=min_pool_rows, preserve_existing=preserve_existing,
+            pool_rule=pool_rule, pool_workers=pool_workers, pool_resolution=pool_resolution,
+            progress_total=progress_total, episode_cache=episode_cache, current_output=current_output)
     if pool_rule not in POOL_RULES:
         raise ValueError(f"pool_rule must be one of {POOL_RULES}, got {pool_rule!r}")
     quantile_rule = pool_rule == "quantile_adaptive"

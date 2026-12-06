@@ -18,7 +18,8 @@ def prepare_revroute_delphirf(prepared: pd.DataFrame, schedule: pd.DataFrame,
                               preserve_existing: bool = False,
                               pool_rule: str = DEFAULT_REVROUTE_POOL_RULE,
                               pool_workers: int = 1, pool_resolution: float = 0.0,
-                              progress_total: int | None = None, episode_cache=None) -> Path:
+                              progress_total: int | None = None, episode_cache=None,
+                              current_output: Path | None = None) -> Path:
     """Create the primary method's pools without applying DelphiRF lag bands.
 
     Returns the pool file DelphiRF trains on: ``revroute_pools.csv``, or for
@@ -28,7 +29,8 @@ def prepare_revroute_delphirf(prepared: pd.DataFrame, schedule: pd.DataFrame,
         prepared, schedule, Path(output).with_name("revroute_pools.csv"),
         min_pool_rows=min_pool_rows, preserve_existing=preserve_existing,
         pool_rule=pool_rule, pool_workers=pool_workers, pool_resolution=pool_resolution,
-        progress_total=progress_total, episode_cache=episode_cache)
+        progress_total=progress_total, episode_cache=episode_cache,
+        current_output=current_output)
 
 
 __all__ = ["PRIMARY_METHODS", "PRIMARY_METHOD_ID",

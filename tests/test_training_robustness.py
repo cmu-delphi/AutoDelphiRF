@@ -60,6 +60,19 @@ def test_unrepresented_tasks_do_not_add_training_rows_to_their_pool():
     assert "merge(testing, fold_pools[, .(geo_value, lag, pool)]" in SOURCE
 
 
+def test_one_origin_r_fit_releases_full_tables_before_model_fitting_and_provenance():
+    assert "visible <- all_data" not in SOURCE
+    assert "rm(all_data)" in SOURCE
+    assert "rm(genuine_rows)" in SOURCE
+    assert "w_orig <-" not in SOURCE
+    assert "w_key <- copy(" not in SOURCE
+    assert "train_data = w_key" in SOURCE
+    assert "drop_train_columns <- setdiff(names(w_key), fit_train_columns)" in SOURCE
+    assert "test_data = testing_fit" in SOURCE
+    assert "model_params(as.data.frame(all_data))" not in SOURCE
+    assert "effective_base_params = effective_base_params" in SOURCE
+
+
 def test_only_the_thesis_geometry_is_available():
     with pytest.raises(ValueError, match="task prototypes only"):
         build_task_geometry(pd.DataFrame(), 7, distance_backend="scalar")

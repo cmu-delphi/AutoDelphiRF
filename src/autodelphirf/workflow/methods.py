@@ -84,16 +84,21 @@ def _train_by_origin(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     episode_cache = EpisodeSummaryCache(rolling=True)
     for k in range(total):
         began = perf_counter()
+        current_pools = origin_dir / f"origin_{k + 1:03d}.pools.csv"
         pools = prepare_revroute_delphirf(prepared, schedule.iloc[:k + 1], output,
                                           preserve_existing=k > 0, progress_total=total,
-                                          episode_cache=episode_cache, **_pool_options(config))
+                                          episode_cache=episode_cache, current_output=current_pools,
+                                          **_pool_options(config))
         pooled = perf_counter() - began
         part = origin_dir / f"origin_{k + 1:03d}.csv.gz"
-        with warnings.catch_warnings():  # reported once, for all origins, below
-            warnings.simplefilter("ignore", RuntimeWarning)
-            _, fit_seconds, provenance = train_delphirf(
-                config, prepared, schedule.iloc[[k]].assign(fold_id=k + 1), labels, part,
-                pools=pools, model_dir=model_dir, latest_fold=total, origin_dir=origin_dir)
+        try:
+            with warnings.catch_warnings():  # reported once, for all origins, below
+                warnings.simplefilter("ignore", RuntimeWarning)
+                _, fit_seconds, provenance = train_delphirf(
+                    config, prepared, schedule.iloc[[k]].assign(fold_id=k + 1), labels, part,
+                    pools=pools, model_dir=model_dir, latest_fold=total, origin_dir=origin_dir)
+        finally:
+            current_pools.unlink(missing_ok=True)
         seconds += fit_seconds
         parts.append(part); provenances.append(provenance)
         print(f"Origin {k + 1} of {total} ({pd.Timestamp(schedule.test_date.iloc[k]).date()}): "

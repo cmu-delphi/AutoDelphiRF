@@ -319,8 +319,8 @@ calendar_candidates <- function() {
   unique(c(base, grouped))[is_calendar_indicator(unique(c(base, grouped)))]
 }
 genuine_rows <- all_data[genuine_event == TRUE]
-constant_calendar_in_triangle <- constant_columns(as.data.frame(genuine_rows),
-                                                  calendar_candidates())
+constant_calendar_in_triangle <- constant_columns(genuine_rows, calendar_candidates())
+rm(genuine_rows)
 if (length(constant_calendar_in_triangle)) {
   message("Calendar indicators constant in the prepared triangle, excluded: ",
           paste(constant_calendar_in_triangle, collapse = ", "))
@@ -338,9 +338,10 @@ model_params <- function(train) {
   params <- unique(c(base, grouped))
   calendar <- params[is_calendar_indicator(params)]
   excluded <- union(constant_calendar_in_triangle,
-                    constant_columns(as.data.frame(train), calendar))
+                    constant_columns(train, calendar))
   setdiff(params, excluded)
 }
+effective_base_params <- model_params(all_data)
 target_column <- as.character(schedule$target_column[[1]])
 # DelphiRF's `smoothed_target` picks the response column: TRUE ->
 # log_value_target_7dav, FALSE -> log_value_target. Deriving it from the
@@ -754,17 +755,19 @@ for (fold in fold_ids) {
     cutoff + as.integer(schedule$testing_days[[fold]])
   } else if (fold < nrow(schedule)) schedule$test_date[[fold + 1L]] else
     as.Date(schedule$experiment_end_date[[fold]])
-  visible <- all_data[report_date < next_cutoff]
   # The forecast context of this origin: for every location and lag, the
   # latest row reported on or before the cutoff, whether or not its target has
   # matured or it is a genuine release. Training weights are measured from it.
-  anchors <- DelphiRF::create_weight_anchors(as.data.frame(all_data), cutoff,
-                                             by = "geo_value")
-  training <- visible[
+  anchor_columns <- c("geo_value", "report_date", "lag", "log_value_7dav",
+                      "log_value_7dav_lag7")
+  anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]
+  anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")
+  rm(anchor_source)
+  training <- all_data[
     # The update ingests the current day's release before fitting. Targets
     # observable on the origin date are therefore valid training outcomes;
     # report-state feature rows released on the origin are also observable.
-    report_date <= cutoff & target_date <= cutoff &
+    report_date < next_cutoff & report_date <= cutoff & target_date <= cutoff &
       target_date > cutoff - schedule$training_days[[fold]] &
       !is.na(get(target_column)) & is.finite(value_7dav)
   ]
@@ -772,8 +775,8 @@ for (fold in fold_ids) {
   # A reference date whose trailing 7-day window is still incomplete has no
   # 7-day-average features (DelphiRF leaves them missing), so it can neither
   # train nor be forecast; build_cases drops the same rows.
-  testing <- visible[report_date >= cutoff & report_date < next_cutoff &
-                       is.finite(value_7dav)]
+  testing <- all_data[report_date >= cutoff & report_date < next_cutoff &
+                        is.finite(value_7dav)]
   if (genuine_testing) testing <- testing[genuine_event == TRUE]
   if (unresolved_only) {
     # Unresolved: the stored target date is after the as-of date recorded at
@@ -792,6 +795,12 @@ for (fold in fold_ids) {
       issued[, geo_value := as.character(geo_value)]
       testing <- testing[!issued, on = .(geo_value, reference_date, report_date, lag)]
     }
+  }
+  # A by-origin run starts one R process for one fold. Once its anchors and two working subsets
+  # exist, the complete triangle is dead weight during fitting; provenance uses the cached params.
+  if (length(fold_ids) == 1L) {
+    rm(all_data)
+    invisible(gc(FALSE))
   }
   if (!nrow(training)) next
   # RevRoute persists every pool at its scheduled origin even when no report
@@ -869,11 +878,17 @@ for (fold in fold_ids) {
     # the whole training frame gives every row the value a per-pool call would.
     # Rows keyed by (geo_value, lag) give each pool's rows in the order of
     # merge(training, members).
-    w_orig <- as.data.table(DelphiRF::add_weights_related(as.data.frame(training), anchors))
-    w_key <- copy(w_orig)[, .row_orig := .I]
+    w_key <- as.data.table(DelphiRF::add_weights_related(as.data.frame(training), anchors))
+    # Preserve the pre-key row order for the two sparse-pool fallbacks.  The
+    # previous implementation selected those rows before mapping them into the
+    # keyed table; keeping two integer vectors retains that exact fit order
+    # without retaining a second copy of the weighted training table.
+    original_lag <- w_key$lag[]
+    w_key[, .original_row := .I]
     setkeyv(w_key, c("geo_value", "lag"))
-    pos_in_key <- integer(nrow(w_key)); pos_in_key[w_key$.row_orig] <- seq_len(nrow(w_key))
-    w_key[, .row_orig := NULL]
+    pos_in_key <- integer(nrow(w_key))
+    pos_in_key[w_key$.original_row] <- seq_len(nrow(w_key))
+    w_key[, .original_row := NULL]
     # model_params() reads only lag and the calendar indicators.
     mp_cols <- c("lag", names(w_key)[is_calendar_indicator(names(w_key))])
     t_key <- copy(testing)[, .row_t := .I]
@@ -906,8 +921,10 @@ for (fold in fold_ids) {
       # assigned to this fit (learned members and attached test tasks), whether or not each of
       # those lags has a test row at this origin; then, if still sparse, to all rows.
       fallback_lags <- unique(sp$assigned$lag)
-      if (length(train_rows) < 10L) train_rows <- pos_in_key[which(w_orig$lag %in% fallback_lags)]
-      if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_len(nrow(w_orig))]
+      if (length(train_rows) < 10L) {
+        train_rows <- pos_in_key[which(original_lag %in% fallback_lags)]
+      }
+      if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_along(original_lag)]
       pool_train <- w_key[train_rows, ..mp_cols]
       # revision_forecast takes a test frame even when predictions are
       # disabled; a training row (all columns) supplies it and is never forecast.
@@ -930,6 +947,9 @@ for (fold in fold_ids) {
       basic_columns <- c("reference_date", "lag", "report_date")
       basic_aligned_test <- test[stats::complete.cases(as.data.frame(test)[, basic_columns, drop = FALSE]), ,
                                  drop = FALSE]
+      alignment_keys <- c("geo_value", basic_columns)
+      aligned_test <- as.data.frame(aligned_test)[, alignment_keys, drop = FALSE]
+      basic_aligned_test <- as.data.frame(basic_aligned_test)[, alignment_keys, drop = FALSE]
       key <- paste(method, "origin", origin_key, "g", gsub("-", "_", group),
                    "p", make.names(sp$label), sep = "_")
       # Quantiles that serve the same tasks share one output frame (with no missing
@@ -946,8 +966,39 @@ for (fold in fold_ids) {
         taus = fit_taus, params_list = alignment_params, geo = key,
         test_lag_group = group, make_predictions = !train_only)
     }
+    rm(original_lag, pos_in_key)
+    # All keyed lookups are complete. DelphiRF's multi-fit path reads only the union of model,
+    # response, date and fitting-contract columns; remove everything else by reference before the
+    # table crosses the fitting boundary.
+    fit_params <- unique(unlist(lapply(fit_specs, function(sp) sp$params_list), use.names = FALSE))
+    fit_train_columns <- intersect(names(w_key), unique(c(
+      "reference_date", "lag", "report_date", "target_date", target_column, offset_column,
+      "value_slope_diff", "value_7dav_diff", "target_lag", "ref_7dav_value",
+      "ref_slope_value", fit_params)))
+    drop_train_columns <- setdiff(names(w_key), fit_train_columns)
+    if (length(drop_train_columns)) w_key[, (drop_train_columns) := NULL]
+    fit_test_columns <- intersect(names(testing), unique(c(
+      "geo_value", "reference_date", "lag", "report_date", target_column, offset_column,
+      fit_params)))
+    if (identical(requested_methods, "RevRoute DelphiRF")) {
+      testing_fit <- testing
+      drop_test_columns <- setdiff(names(testing_fit), fit_test_columns)
+      if (length(drop_test_columns)) testing_fit[, (drop_test_columns) := NULL]
+      rm(testing)
+    } else {
+      testing_fit <- testing[, ..fit_test_columns]
+    }
+    # Dropping data.table's class by reference avoids another complete conversion copy.
+    setDF(w_key)
+    setDF(testing_fit)
+    if (identical(requested_methods, "RevRoute DelphiRF")) {
+      rm(training)
+      rm(list = intersect(c("t_key", "pool_train", "pool_test", "test", "fp_all", "specs"), ls()))
+      if (length(fold_ids) == 1L) rm(pool_assignments)
+      invisible(gc(FALSE))
+    }
     results <- if (length(fit_specs)) do.call(forecast_specs, c(list(
-      train_data = as.data.frame(w_key), test_data = as.data.frame(testing), specs = fit_specs,
+      train_data = w_key, test_data = testing_fit, specs = fit_specs,
       n_cores = fit_cores, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
       temporal_resol = temporal_resol, lambda = .1, gamma = .1, lp_solver = lp_solver,
       value_type = value_type, working_scale = working_scale, model_save_dir = model_save_dir,
@@ -1058,7 +1109,7 @@ for (fold in fold_ids) {
     if (!is.null(z)) out[[length(out) + 1L]] <- z
   }
 
-  for (group in lag_groups) {
+  if (any(c("Naive DelphiRF", "Similarity-weighted DelphiRF") %in% requested_methods)) for (group in lag_groups) {
     bounds <- parse_group(group)
     train_group <- training[lag >= bounds[[1]] - 1L & lag <= bounds[[2]] + 1L]
     test_group <- testing[lag >= bounds[[1]] & lag <= bounds[[2]]]
@@ -1165,6 +1216,6 @@ jsonlite::write_json(list(
   fold_seconds_file = fold_timing_path,
   weekday_groups = weekday_groups,
   calendar_indicators_constant_in_triangle = I(constant_calendar_in_triangle),
-  effective_base_params = model_params(as.data.frame(all_data)),
+  effective_base_params = effective_base_params,
   taus = experiment_taus
 ), paste0(output_path, ".provenance.json"), auto_unbox = TRUE, pretty = TRUE)

@@ -21,11 +21,14 @@ def test_each_origin_is_pooled_fitted_and_written_before_the_next(tmp_path, monk
 
     def fake_pools(prepared, schedule_part, output, *, preserve_existing, progress_total, **options):
         events.append(("pools", len(schedule_part), preserve_existing, progress_total))
-        return Path(output).with_name("revroute_pools_by_quantile.csv")
+        current = Path(options["current_output"])
+        current.write_text("fold,geo_value,lag,pool,threshold,tau\n")
+        return current
 
     def fake_fit(config, prepared, schedule_part, labels, part, *, pools, model_dir, latest_fold,
                  origin_dir):
         fold = int(schedule_part.fold_id.iloc[0])
+        assert Path(pools).name == f"origin_{fold:03d}.pools.csv"
         events.append(("fit", fold, latest_fold, Path(origin_dir).name))
         # Origin 2 has an extra column and a dropped row; values keep R's text.
         rows = {"method": ["RevRoute DelphiRF"], "fold": [fold], "q0.5": ["1.10"]}
@@ -63,6 +66,7 @@ def test_each_origin_is_pooled_fitted_and_written_before_the_next(tmp_path, monk
     assert provenance["primary_method_id"] == methods.PRIMARY_METHOD_ID
     by_origin = sorted(p.name for p in Path(str(output) + ".by_origin").glob("origin_*.csv.gz"))
     assert by_origin == ["origin_001.csv.gz", "origin_002.csv.gz", "origin_003.csv.gz"]
+    assert not list(Path(str(output) + ".by_origin").glob("*.pools.csv"))
 
 
 @pytest.mark.parametrize("model_mode, extra", [("auto", {}), ("train", {"unresolved_only": True})])

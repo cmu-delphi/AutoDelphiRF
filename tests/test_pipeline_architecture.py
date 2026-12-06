@@ -91,10 +91,10 @@ def test_revroute_trains_pools_without_immediate_forecast_rows():
 
 def test_similarity_weights_are_anchored_at_each_forecast_origin():
     source = resource_path("train_delphirf.R").read_text()
-    # One set of anchors per origin, from all data reported by the cutoff and
-    # kept per location, passed explicitly to every weighted fit.
-    assert ('anchors <- DelphiRF::create_weight_anchors(as.data.frame(all_data), cutoff,'
-            in source)
+    # One set of anchors per origin, from all data reported by the cutoff and kept per location.
+    # Only the five columns the DelphiRF helper reads cross its data-frame boundary.
+    assert 'anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]' in source
+    assert 'anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")' in source
     assert 'by = "geo_value")' in source
     assert "DelphiRF::add_weights_related(as.data.frame(train), anchors)" in source
     assert source.count("anchors = anchors") == 5

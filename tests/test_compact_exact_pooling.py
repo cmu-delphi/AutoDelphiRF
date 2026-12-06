@@ -476,3 +476,82 @@ def test_linkage_without_candidates():
     assert np.array_equal(want, got)
     want, got = _both_linkages(_tasks_n(5), [[0, 1]], [np.inf], 1.0)       # only an inadmissible pair
     assert np.array_equal(want, got)
+
+
+# ------------------------------------------------- stage 1 without stored pairs (opt-in best candidate)
+def _tied_geometry(seed):
+    rng = np.random.default_rng(seed)
+    return template_geometry(seed, int(rng.integers(3, 40)), sorted(rng.choice(np.arange(1, 25), 5, replace=False).tolist()),
+                             templates=int(rng.integers(1, 4)))
+
+
+STAGE1_PROBLEMS = [random_geometry(**case) for case in MORE] + [_tied_geometry(seed) for seed in range(8)]
+
+
+def _pairs_read(g, setup, runs):
+    """The admissible pairs implied by the walk runs: read by a search, D finite and <= T_NN."""
+    from autodelphirf.revroute.pooling.compact import stage1_best_candidate as bc
+    lo, hi, position, task_geo = runs
+    n = len(g.tasks)
+    i, j = np.triu_indices(n, 1)
+    nb = cl.LagNeighbours.from_geometry(g)
+    adj = np.full((n, 2), -1, np.int64)
+    for t, a in enumerate(nb.adjacent):
+        adj[t, :len(a)] = a
+    read = (nb.group[i] == nb.group[j]) | (adj[i, 0] == j) | (adj[i, 1] == j)
+    read |= (lo[i, task_geo[j]] <= position[j]) & (position[j] <= hi[i, task_geo[j]])
+    read |= (lo[j, task_geo[i]] <= position[i]) & (position[i] <= hi[j, task_geo[i]])
+    scales, threshold = setup[0], setup[3]
+    prof, traj, tlen, tfin, stg = cl._pair_arrays(g)
+    d = kernels.pair_distances(i.astype(np.int64), j.astype(np.int64), prof, traj, tlen, tfin, stg, scales["proc"],
+                               scales["curve"], scales["stage"], np.inf, np.full(len(i), np.inf))
+    keep = read & np.isfinite(d) & (d <= threshold)
+    return np.stack([i[keep], j[keep]], 1).astype(np.int64), d[keep]
+
+
+@numba_only
+@pytest.mark.parametrize("problem", range(len(STAGE1_PROBLEMS)))
+@pytest.mark.parametrize("workers", [1, 3])
+def test_best_candidate_stage1_reads_the_same_pairs_and_merges_as_the_reference(problem, workers):
+    from autodelphirf.revroute.pooling.compact import stage1_best_candidate as bc
+    make = STAGE1_PROBLEMS[problem]
+    ref = ref_cl.search_admissible_pairs(make())
+    g = _compact_geometry(make)
+    setup = cl._calibrate_and_threshold(g)
+    if not len(setup[1]) or not bc.available(g, setup[3]):
+        pytest.skip("the opt-in path does not apply (no calibration or T_NN = 0)")
+    runs = bc.walk_runs(g, setup, workers)
+    pairs, values = _pairs_read(g, setup, runs)
+    assert np.array_equal(pairs, ref[4]) and values.tobytes() == ref[5].tobytes()
+    cl.LAST_LINKAGE_MERGES = None
+    want = cl._sparse_complete_linkage(g, setup[3], ref[4], ref[5])
+    assert np.array_equal(want, ref_cl._sparse_complete_linkage(make(), ref[3], ref[4], ref[5]))
+    root, merges = bc.best_candidate_linkage(g, setup, *runs)
+    assert np.array_equal(cl._labels_from_roots(g, root), want)
+    if cl.LAST_LINKAGE_MERGES is not None:
+        ta, tb, tv = cl.LAST_LINKAGE_MERGES
+        assert [(a, b) for a, b, _ in merges] == list(zip(ta.tolist(), tb.tolist()))
+        assert np.array([v for _, _, v in merges], float).tobytes() == tv.tobytes()
+    else:
+        assert not merges
+
+
+@numba_only
+@pytest.mark.parametrize("problem", range(len(STAGE1_PROBLEMS)))
+def test_best_candidate_switch_gives_the_reference_pools(problem, monkeypatch):
+    make = STAGE1_PROBLEMS[problem]
+    monkeypatch.delenv("AUTODELPHIRF_STAGE1_LINKAGE", raising=False)
+    want = cl.sparse_task_pooling(None, 40, prototypes=make())          # the stored-pairs path (tested above)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE1_LINKAGE", "best_candidate")
+    got = cl.sparse_task_pooling(None, 40, prototypes=make(), workers=2)
+    assert np.array_equal(got[1], want[1]) and got[2] == want[2]
+    assert np.array_equal(np.asarray(got[3], float), np.asarray(want[3], float), equal_nan=True)
+
+
+def test_stage1_linkage_switch_rejects_unknown_values(monkeypatch):
+    monkeypatch.setenv("AUTODELPHIRF_STAGE1_LINKAGE", "nearest")
+    with pytest.raises(ValueError):
+        cl.stage1_linkage()
+    monkeypatch.delenv("AUTODELPHIRF_STAGE1_LINKAGE")
+    assert cl.stage1_linkage() == "pairs"
+

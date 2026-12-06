@@ -918,8 +918,28 @@ def _calibrate_and_threshold(geometry: SparseTaskGeometry):
     return scales, nearest, members, threshold, edges
 
 
+class _VisitedRuns:
+    """For ``stage1_best_candidate``: instead of the pairs, the run of stage positions each task's walks
+    visited over each location (min and max position per row of the lag and location)."""
+
+    def __init__(self, n_rows, stages):
+        self.stages = stages
+        self.lo = np.full((n_rows, len(stages.geos)), np.iinfo(np.int16).max, np.int16)
+        self.hi = np.full((n_rows, len(stages.geos)), -1, np.int16)
+
+    def record(self, rows, tasks):
+        from .stage1_best_candidate import record_runs
+        tasks = np.asarray(tasks, np.int64)
+        record_runs(self.lo, self.hi, np.asarray(rows, np.int64), self.stages.task_geo[tasks],
+                    self.stages.position[tasks].astype(np.int16))
+
+
 def _visit(visited, rows, tasks, values, threshold):
-    """Record the evaluated pairs within ``threshold`` (all a search returns), in evaluation order."""
+    """Record the evaluated pairs within ``threshold`` (all a search returns), in evaluation order.
+    With ``_VisitedRuns``, every evaluated position (its run, not the pair)."""
+    if isinstance(visited, _VisitedRuns):
+        visited.record(rows, tasks)
+        return
     keep = np.isfinite(values) & (values <= threshold)
     visited.append((rows[keep], tasks[keep], values[keep]))
 
@@ -961,11 +981,12 @@ def _walk(rows, D, stages, start, step, threshold, valley, running=None, visited
         cursor = cursor + step
 
 
-def _search_lag(geometry, lag, scale_tuple, stages, threshold):
-    """One lag of ``search_admissible_pairs``: its queried pairs within ``threshold`` as (i, j, D)."""
+def _search_lag(geometry, lag, scale_tuple, stages, threshold, runs=False):
+    """One lag of ``search_admissible_pairs``: its queried pairs within ``threshold`` as (i, j, D);
+    with ``runs``, the walks' visited runs instead, (lo, hi) per task of the lag and location."""
     tasks = geometry.by_lag[lag]
     D = _LagDistances(geometry, lag, scale_tuple, threshold)
-    visited = []
+    visited = _VisitedRuns(len(tasks), stages) if runs else []
     own = stages.task_geo[tasks]
     # Same location: from the task's own stage, both directions.
     origin = np.array([geometry.stages_of[geometry.tasks[t][0]].index(lag) for t in tasks], np.int64)
@@ -1005,6 +1026,8 @@ def _search_lag(geometry, lag, scale_tuple, stages, threshold):
         for start, step in ((a - 1, -1), (a, 1)):
             _walk({"row": r, "geo": g}, D, stages, start, step, threshold, valley=True,
                   visited=visited)
+    if runs:
+        return visited.lo, visited.hi
     if visited:
         vr = np.concatenate([v[0] for v in visited]); vt = np.concatenate([v[1] for v in visited])
         vd = np.concatenate([v[2] for v in visited])
@@ -1014,12 +1037,12 @@ def _search_lag(geometry, lag, scale_tuple, stages, threshold):
     return None
 
 
-_SEARCH_JOB = None  # (geometry, scale_tuple, stages, threshold, as_bits) shared with forked workers
+_SEARCH_JOB = None  # (geometry, scale_tuple, stages, threshold, as_bits, runs) shared with forked workers
 
 
 def _search_lag_job(lag):
-    geometry, scale_tuple, stages, threshold, as_bits = _SEARCH_JOB
-    found = _search_lag(geometry, lag, scale_tuple, stages, threshold)
+    geometry, scale_tuple, stages, threshold, as_bits, runs = _SEARCH_JOB
+    found = _search_lag(geometry, lag, scale_tuple, stages, threshold, runs=runs)
     if not as_bits:
         return found
     # One lag's admissible pairs as bit rows (its tasks x all tasks): ~2 MB instead of the pair arrays.
@@ -1032,12 +1055,12 @@ def _search_lag_job(lag):
     return _merge_kernels.rows_to_bits(len(tasks), words, local.astype(np.int64), found[1].astype(np.int64))
 
 
-def _map_lags(geometry, scale_tuple, stages, threshold, workers, as_bits):
+def _map_lags(geometry, scale_tuple, stages, threshold, workers, as_bits, runs=False):
     """Each lag's search result, in lag order (forked processes when ``workers`` > 1)."""
     global _SEARCH_JOB
     lags = sorted(geometry.by_lag)
     workers = min(int(workers or 1), len(lags))
-    _SEARCH_JOB = (geometry, scale_tuple, stages, threshold, as_bits)
+    _SEARCH_JOB = (geometry, scale_tuple, stages, threshold, as_bits, runs)
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():
             with mp.get_context("fork").Pool(workers) as pool:
@@ -1140,6 +1163,17 @@ def search_admissible_pairs(geometry: SparseTaskGeometry, workers: int = 1, setu
     return scales, nearest, members, threshold, pairs, d[first]
 
 
+def stage1_linkage() -> str:
+    """The Stage-1 linkage: ``AUTODELPHIRF_STAGE1_LINKAGE`` = ``pairs`` (default: the admissible pairs are
+    stored and linked by ``_sparse_complete_linkage``) or ``best_candidate`` (opt-in, the same pools without
+    storing the pairs: ``stage1_best_candidate``; used where it applies, see its ``available``)."""
+    import os
+    value = os.environ.get("AUTODELPHIRF_STAGE1_LINKAGE", "pairs")
+    if value not in ("pairs", "best_candidate"):
+        raise ValueError(f"AUTODELPHIRF_STAGE1_LINKAGE must be 'pairs' or 'best_candidate', got {value!r}")
+    return value
+
+
 def sparse_task_pooling(training: pd.DataFrame | None, target_lag: int, search: str = "batched", workers: int = 1,
                         prototypes=None, **kwargs):
     """Build prototypes, calibrate locally, search sparsely, pool coherently.
@@ -1169,6 +1203,11 @@ def sparse_task_pooling(training: pd.DataFrame | None, target_lag: int, search: 
                 labels = coherence_preserving_pools(geometry, threshold, pairs=np.zeros((0, 2), np.int64),
                                                     values=np.zeros(0))
             return geometry, labels, threshold, nearest, prototypes
+        if stage1_linkage() == "best_candidate" and len(setup[1]):
+            from . import stage1_best_candidate
+            if stage1_best_candidate.available(geometry, setup[3]):
+                labels, _ = stage1_best_candidate.stage1_labels(geometry, setup, workers)
+                return geometry, labels, setup[3], setup[1], prototypes
         scales, nearest, members, threshold, pairs, values = search_admissible_pairs(geometry, workers=workers,
                                                                                      setup=setup)
         if not len(nearest):

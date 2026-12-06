@@ -689,7 +689,35 @@ def _members_by_label(labels):
     return {int(k): order[i:j] for k, i, j in zip(keys, starts, np.r_[starts[1:], len(order)])}
 
 
-def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, initial_states=None, scorer=None):
+#: Selective Stage 2 (opt-in, AUTODELPHIRF_STAGE2_SELECTIVE=1): pools with at least this many episodes
+#: (unique location x reference date) never start a merge; they stay candidates of sparser pools.
+DEFAULT_INITIATOR_EPISODES = 1440
+
+
+def stage2_initiator_episodes():
+    """I* for selective Stage 2, or None (the default: every pool may start a merge).
+    ``AUTODELPHIRF_STAGE2_SELECTIVE=1`` turns it on; ``AUTODELPHIRF_STAGE2_INITIATOR_EPISODES`` sets I*
+    (default ``DEFAULT_INITIATOR_EPISODES``)."""
+    if _os.environ.get("AUTODELPHIRF_STAGE2_SELECTIVE", "0") != "1":
+        return None
+    value = float(_os.environ.get("AUTODELPHIRF_STAGE2_INITIATOR_EPISODES", DEFAULT_INITIATOR_EPISODES))
+    if not value > 0:
+        raise ValueError(f"AUTODELPHIRF_STAGE2_INITIATOR_EPISODES must be positive, got {value!r}")
+    return value
+
+
+def task_episode_keys(tasks, rows, case_days):
+    """Each task's sorted unique episodes as int64 keys (location code << 21 | day)."""
+    codes = {}
+    out = []
+    for (geo, _), r in zip(tasks, rows):
+        code = codes.setdefault(geo, len(codes))
+        out.append(np.unique(np.asarray(case_days[r], np.int64)) + (np.int64(code) << 21))
+    return out
+
+
+def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, initial_states=None, scorer=None,
+                 initiator=None):
     """Greedy stage 2 for one quantile, starting from ``labels``.
 
     Each step's uncached candidates are scored in one ``delta_batch(state_a, [states])`` call. Pair
@@ -702,6 +730,10 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     ``nbrs`` a ``LagNeighbours``, they are kept implicitly -- the open pools of each lag group the
     pool has a task in, plus the owners of its tasks' adjacent-lag neighbours -- instead of one
     explicit set per pool; the candidate sets, hence every choice, are the same.
+
+    ``initiator`` (opt-in selective Stage 2): ``(task_episodes, threshold)``. A pool whose support -- its
+    unique episodes, the union of its tasks' ``task_episodes`` keys -- is at least ``threshold`` never starts
+    a merge (it is not put on the heap) but stays a candidate of other pools. None: every pool may start one.
     """
     owner = np.asarray(labels, int).copy()
     members = _members_by_label(owner)
@@ -718,7 +750,21 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     # The open pool with the fewest rows (ties: earliest first task) from a min-heap with lazy deletion.
     # The key (rows, first) is unique per pool (first tasks differ), so this is the pool that min() over
     # all open pools picks. Entries of merged or blocked pools are skipped; unblocked pools are pushed again.
-    heap = [(rows[l], first[l], l) for l in members]
+    if initiator is not None:
+        task_episodes, min_support = initiator
+        # Episodes of the pools still below min_support; support only grows by merging, so a pool that
+        # reaches it is marked sufficient and its episodes are dropped.
+        episodes, sufficient = {}, set()
+        for l, m in members.items():
+            e = np.unique(np.concatenate([task_episodes[i] for i in m])) if len(m) else np.zeros(0, np.int64)
+            if len(e) >= min_support:
+                sufficient.add(l)
+            else:
+                episodes[l] = e
+        initiates = lambda l: l not in sufficient
+    else:
+        initiates = lambda l: True
+    heap = [(rows[l], first[l], l) for l in members if initiates(l)]
     heapq.heapify(heap)
     if scorer is not None:
         from . import _merge_kernels as _mk
@@ -839,6 +885,17 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
             scorer.register(new, state[new])
         rows[new] = rows.pop(a) + rows.pop(best); first[new] = int(m.min())
         first.pop(a); first.pop(best)
+        if initiator is not None:
+            ea, eb = episodes.pop(a, None), episodes.pop(best, None)
+            if a in sufficient or best in sufficient:
+                sufficient.add(new)
+            else:
+                e = np.union1d(ea, eb)
+                if len(e) >= min_support:
+                    sufficient.add(new)
+                else:
+                    episodes[new] = e
+            sufficient -= {a, best}
         blocked -= {a, best}
         gone = {a, best}
         for x in (a, best):  # retired ids: their cached pairs can never be read again
@@ -866,9 +923,11 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
             # neighbours another merged task (it is not blocked, so that makes no difference below).
             affected = out_new
         for l in affected & blocked:  # unblocked: open again
-            heapq.heappush(heap, (rows[l], first[l], l))
+            if initiates(l):
+                heapq.heappush(heap, (rows[l], first[l], l))
         blocked -= affected
-        heapq.heappush(heap, (rows[new], first[new], new))
+        if initiates(new):
+            heapq.heappush(heap, (rows[new], first[new], new))
         n_merges += 1
     out = np.zeros(len(owner), int)
     for k, l in enumerate(sorted(members, key=lambda l: first[l])):
@@ -879,7 +938,7 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     return out, stats
 
 
-_JOB = None  # (labels, nbrs, rows_of, model, initial states) shared with forked workers
+_JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator) shared with forked workers
 
 #: Above this many tasks on the sparse representation, suggest installing numba (once per process).
 NUMBA_SUGGEST_TASKS = 5000
@@ -910,15 +969,20 @@ def _warm_compiled_scoring():
 
 
 def _one_quantile(tau):
-    labels, nbrs, rows_of, model, initial_states = _JOB
+    labels, nbrs, rows_of, model, initial_states, initiator = _JOB
     scorer = BoundScorer(model, tau) if (PRUNE_NONNEGATIVE and getattr(model, "numba", False)) else None
     return greedy_merge(labels, nbrs, rows_of,
                         lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
-                        model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer)
+                        model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
+                        initiator=initiator)
 
 
-def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1):
+def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
+                                 initiator=None):
     """One partition per quantile level, each grown greedily from the stage-1 ``labels``.
+
+    ``initiator``: opt-in selective Stage 2, ``(task_episodes, I*)`` (see ``greedy_merge``); None (default):
+    the reference rule.
 
     ``workers`` > 1 runs the quantiles in that many forked processes (where ``fork`` is available);
     each quantile's result does not depend on it.
@@ -932,7 +996,7 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     # with forked workers) instead of once per quantile. init_state is deterministic, so the states
     # are the ones each quantile would build.
     initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
-    _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states)
+    _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator)
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():
             if model.numba:

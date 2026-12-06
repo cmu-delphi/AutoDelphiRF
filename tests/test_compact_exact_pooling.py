@@ -555,3 +555,117 @@ def test_stage1_linkage_switch_rejects_unknown_values(monkeypatch):
     monkeypatch.delenv("AUTODELPHIRF_STAGE1_LINKAGE")
     assert cl.stage1_linkage() == "pairs"
 
+
+# ------------------------------------------- selective stage 2 (opt-in: sparse pools initiate merges)
+def _selective_reference(labels, nbrs, rows_of, delta_batch, merge_state, init_state, task_episodes, threshold):
+    """The reference greedy (revroute.pooling.bv_pinball.greedy_merge) with one change: a pool with at least
+    ``threshold`` unique episodes never starts a merge (it stays a candidate). Written plainly, for the test."""
+    owner = np.asarray(labels, int).copy()
+    members = {int(l): np.flatnonzero(owner == l) for l in np.unique(owner)}
+    state = {l: init_state(m) for l, m in members.items()}
+    rows = {l: rows_of(m) for l, m in members.items()}
+    first = {l: int(m.min()) for l, m in members.items()}
+    support = lambda m: len(set(np.concatenate([task_episodes[i] for i in m]).tolist()))
+    sup = {l: support(m) for l, m in members.items()}
+    next_id = max(members) + 1
+    cache, blocked, merges = {}, set(), 0
+    while True:
+        open_ = [l for l in members if l not in blocked and sup[l] < threshold]
+        if not open_:
+            break
+        a = min(open_, key=lambda l: (rows[l], first[l]))
+        cands = sorted(set(owner[np.concatenate([nbrs[i] for i in members[a]] or [np.zeros(0, int)])].tolist()) - {a})
+        todo = [c for c in cands if (min(a, c), max(a, c)) not in cache]
+        if todo:
+            for c, v in zip(todo, delta_batch(state[a], [state[c] for c in todo])):
+                cache[(min(a, c), max(a, c))] = float(v)
+        best, bestc = None, 0.0
+        for c in cands:
+            ch = cache[(min(a, c), max(a, c))]
+            if ch < bestc - 1e-12 * abs(bestc):
+                best, bestc = c, ch
+        if best is None:
+            blocked.add(a); continue
+        new = next_id; next_id += 1
+        m = np.sort(np.r_[members.pop(a), members.pop(best)])
+        members[new] = m; owner[m] = new
+        state[new] = merge_state(state.pop(a), state.pop(best))
+        rows[new] = rows.pop(a) + rows.pop(best); first[new] = int(m.min()); first.pop(a); first.pop(best)
+        sup[new] = support(m); sup.pop(a); sup.pop(best)
+        # pools neighbouring the new pool may now find a merge again
+        touched = set(owner[np.concatenate([nbrs[i] for i in m] or [np.zeros(0, int)])].tolist())
+        touched |= {l for l, mm in members.items() if len(np.intersect1d(np.concatenate([nbrs[i] for i in mm] or [np.zeros(0, int)]), m))}
+        blocked -= touched | {a, best}
+        merges += 1
+    out = np.zeros(len(owner), int)
+    for k, l in enumerate(sorted(members, key=lambda l: first[l])):
+        out[members[l]] = k
+    return out, merges
+
+
+def _episode_problem(seed, n_tasks):
+    rng = np.random.default_rng(1000 + seed)
+    return [np.unique(rng.integers(0, 60, int(rng.integers(0, 25)))).astype(np.int64) + (np.int64(i % 5) << 21)
+            for i in range(n_tasks)]
+
+
+def test_selective_stage2_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_SELECTIVE", raising=False)
+    assert bv.stage2_initiator_episodes() is None
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SELECTIVE", "1")
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_INITIATOR_EPISODES", raising=False)
+    assert bv.stage2_initiator_episodes() == 1440 == bv.DEFAULT_INITIATOR_EPISODES
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_INITIATOR_EPISODES", "720")
+    assert bv.stage2_initiator_episodes() == 720
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_INITIATOR_EPISODES", "0")
+    with pytest.raises(ValueError):
+        bv.stage2_initiator_episodes()
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("threshold", [np.inf, 1, 25, 60, 120])
+def test_selective_greedy_equals_the_plain_rule(seed, threshold):
+    geometry, ys = _tasks_problem(seed, max_rows=15)
+    n = np.array([len(y) for y in ys])
+    labels = np.arange(len(ys)) // 2
+    episodes = _episode_problem(seed, len(ys))
+    explicit = _explicit(geometry)
+    for tau in (0.1, 0.5, 0.9):
+        model = bv.ExactPinballRisk(ys, _implicit(geometry), 2.0)
+        got = bv.greedy_merge(labels, _implicit(geometry), lambda m: int(n[m].sum()),
+                              lambda sa, scs: bv.exact_delta_batch(model, sa, scs, tau), model.merge_state,
+                              model.init_state, initiator=(episodes, threshold))
+        rmodel = ref_bv.ExactPinballRisk(ys, explicit, 2.0)
+        want = _selective_reference(labels, explicit, lambda m: int(n[m].sum()),
+                                    lambda sa, scs: ref_bv.exact_delta_batch(rmodel, sa, scs, tau),
+                                    rmodel.merge_state, rmodel.init_state, episodes, threshold)
+        assert np.array_equal(got[0], want[0]) and got[1]["merges"] == want[1]
+        if threshold == np.inf:     # the reference rule itself
+            ref = ref_bv.greedy_merge(labels, explicit, lambda m: int(n[m].sum()),
+                                      lambda sa, scs: ref_bv.exact_delta_batch(rmodel, sa, scs, tau),
+                                      rmodel.merge_state, rmodel.init_state)
+            assert np.array_equal(got[0], ref[0]) and got[1] == ref[1]
+
+
+@pytest.mark.skipif(not (kernels.AVAILABLE and kernels.HAVE_C_BETAINC), reason="numba / scipy betainc")
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("workers", [1, 3])
+def test_selective_partitions_with_pruning_equal_without(seed, workers, monkeypatch):
+    geometry, ys = _tasks_problem(seed, n_geo=12, max_rows=30, levels=40)
+    labels = np.arange(len(ys)) // 2
+    initiator = (_episode_problem(seed, len(ys)), 40)
+    monkeypatch.setattr(bv, "PRUNE_NONNEGATIVE", False)
+    want = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, initiator=initiator)
+    monkeypatch.setattr(bv, "PRUNE_NONNEGATIVE", True)
+    got = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, workers=workers, initiator=initiator)
+    for tau in want:
+        assert np.array_equal(want[tau][0], got[tau][0]) and want[tau][1]["merges"] == got[tau][1]["merges"]
+
+
+def test_task_episode_keys_count_location_and_date():
+    tasks = [("a", 1), ("a", 2), ("b", 1)]
+    days = np.array([10, 11, 10, 12, 10, 10], np.int32)
+    rows = [np.array([0, 1]), np.array([2, 3]), np.array([4, 5])]
+    keys = bv.task_episode_keys(tasks, rows, days)
+    assert [len(k) for k in keys] == [2, 2, 1]
+    assert len(np.unique(np.concatenate(keys))) == 4          # a: 10, 11, 12; b: 10

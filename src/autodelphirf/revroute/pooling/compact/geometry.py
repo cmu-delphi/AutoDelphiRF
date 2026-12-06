@@ -305,6 +305,9 @@ class TaskGeometry:
     # inputs it was built from, so ``bv_pinball.revision_targets`` need not rebuild the same table.
     case_revisions: np.ndarray | None = None
     case_key: tuple | None = None
+    # Each case row's reference date (days since 1970-01-01, int32): the episodes of a task's rows, for the
+    # support of a pool (unique location x reference date), read by opt-in selective Stage 2 only.
+    case_days: np.ndarray | None = None
 
 
 
@@ -406,7 +409,8 @@ def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="lo
     if not tasks:
         return None
     return {"tasks": tasks, "rows": rowsets, "raw_profiles": raw_profiles, "trajectories": trajectories,
-            "stages": stages, "case_revisions": (cases[target_column] - cases[value_column]).to_numpy(float)}
+            "stages": stages, "case_revisions": (cases[target_column] - cases[value_column]).to_numpy(float),
+            "case_days": pd.to_datetime(cases.reference_date).to_numpy().astype("datetime64[D]").astype(np.int32)}
 
 
 def assemble_task_geometry(parts) -> TaskGeometry | None:
@@ -418,7 +422,7 @@ def assemble_task_geometry(parts) -> TaskGeometry | None:
     parts = [p for p in parts if p is not None]
     if not parts:
         return None
-    tasks, rowsets, raw_profiles, trajectories, stages, revisions = [], [], [], [], [], []
+    tasks, rowsets, raw_profiles, trajectories, stages, revisions, days = [], [], [], [], [], [], []
     offset = 0
     for part in parts:
         tasks += part["tasks"]
@@ -427,6 +431,7 @@ def assemble_task_geometry(parts) -> TaskGeometry | None:
         trajectories += part["trajectories"]
         stages += part["stages"]
         revisions.append(part["case_revisions"])
+        days.append(part.get("case_days"))
         offset += len(part["case_revisions"])
     # One frame's tasks are already in its groupby order. Several frames' tasks are sorted by (location
     # text, lag): the groupby order of text locations (``PreparedChunks`` reads locations as text).
@@ -447,7 +452,8 @@ def assemble_task_geometry(parts) -> TaskGeometry | None:
     return TaskGeometry(tasks, rowsets, profiles, trajectories,
                         np.asarray(stages), {}, np.empty((0, 0)), None,
                         np.array([]), [], 0, np.zeros(n, int),
-                        case_revisions=np.concatenate(revisions), case_key=None)
+                        case_revisions=np.concatenate(revisions), case_key=None,
+                        case_days=np.concatenate(days) if all(d is not None for d in days) else None)
 
 
 __all__ = ["EpisodeSummaryCache", "TaskGeometry", "assemble_task_geometry", "build_task_geometry",

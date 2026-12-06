@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility, pooled_kappa,
-                         revision_targets, round_targets)
+                         revision_targets, round_targets, stage2_initiator_episodes, task_episode_keys)
 from .clustering import LagNeighbours, enforce_minimum_pool_rows, sparse_task_pooling
 from .geometry import EpisodeSummaryCache, assemble_task_geometry, task_summaries
 from ....core.history import rolling_completed_training
@@ -305,6 +305,13 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             # N_0 of every task, implicitly (LagNeighbours): nbrs[i] is structural_candidates(geometry, i).
             nbrs = LagNeighbours.from_geometry(geometry)
             lag_groups = geometry.lags
+            # Opt-in selective Stage 2: each task's episodes, for the support of the pools.
+            min_support = stage2_initiator_episodes()
+            initiator = None
+            if min_support is not None:
+                if prototypes.case_days is None:
+                    raise ValueError("selective Stage 2 needs the case reference dates of the task summaries")
+                initiator = (task_episode_keys(geometry.tasks, prototypes.rows, prototypes.case_days), min_support)
             # Quantile pooling needs only these compact extracts. Drop the training frame and both
             # geometry objects before its much larger risk states are allocated.
             del training, prototypes, geometry
@@ -316,7 +323,8 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             window = sorted((c, w, h) for c, w, h in kappa_history
                             if cutoff - pd.Timedelta(days=window_days) < c <= cutoff)
             kappa = pooled_kappa([(w, h) for _, w, h in window])
-            partitions = quantile_adaptive_partitions(labels, ys, nbrs, kappa, workers=pool_workers)
+            partitions = quantile_adaptive_partitions(labels, ys, nbrs, kappa, workers=pool_workers,
+                                                      initiator=initiator)
             quantile_labels = {tau: part for tau, (part, _) in partitions.items()}
             labels = quantile_labels[0.5]
             kappa_record = {
@@ -327,6 +335,7 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
                 "kappa_origins_with_H": int(sum(np.isfinite(h) for _, _, h in window)),
                 "kappa_estimable_at_origin": bool(info["estimable"]),
                 "kappa_full_borrowing": bool(not np.isfinite(kappa)),
+                **({"stage2_initiator_episodes": float(min_support)} if min_support is not None else {}),
                 "pool_resolution": pool_resolution, "pool_resolution_step": delta,
                 "pool_target_values_exact": distinct_exact,
                 "pool_target_values": int(np.unique(np.concatenate(ys)).size) if len(ys) else 0,

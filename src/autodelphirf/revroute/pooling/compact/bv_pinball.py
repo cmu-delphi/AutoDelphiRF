@@ -457,6 +457,74 @@ def exact_delta_batch(model, sa, scs, tau):
     return _exact_delta_batch_numpy(model, sa, scs, tau)
 
 
+#: Skip the exact score of candidates that provably cannot change the greedy selection (Delta >= 0,
+#: or dominated by an earlier candidate's upper bound); see ``BoundScorer`` and ``greedy_merge``. ``PRUNE_CHECK`` also scores every pruned pair exactly and asserts Delta >= 0.
+import os as _os
+# EXPERIMENTAL, off by default: the proof that a pruned pair has Delta >= 0 rests on a rounding margin
+# (1e-9 of the risk scale) that is verified empirically, not bounded formally. Enable with
+# AUTODELPHIRF_STAGE2_PRUNE=1; AUTODELPHIRF_STAGE2_PRUNE_CHECK=1 also scores every pruned pair and asserts.
+PRUNE_NONNEGATIVE = _os.environ.get("AUTODELPHIRF_STAGE2_PRUNE", "0") == "1"
+PRUNE_CHECK = _os.environ.get("AUTODELPHIRF_STAGE2_PRUNE_CHECK", "0") == "1"
+
+
+def own_quantile(model, st, tau):
+    """A sparse state's tau-quantile grid index (its first support point with CDF >= tau, where its
+    pinball risk is smallest) and its normalized risk there (cached in the state)."""
+    key = ("q*", tau)
+    if key not in st[5]:
+        F = st[3] / st[3][-1]
+        j = st[1][min(int(np.searchsorted(F, tau, side="left")), len(F) - 1)]
+        st[5][key] = (int(j), float(_risk_at(model, st, np.array([j]), tau)[0] / st[3][-1]))
+    return st[5][key]
+
+
+class BoundScorer:
+    """Scores for the greedy merge with pruning (``PRUNE_NONNEGATIVE``): cheap safe bounds of every
+    candidate's Delta, and exact Deltas only where the selection needs them (see ``greedy_merge``).
+
+    ``bounds`` returns (lower, upper) with the rounding margin applied outward, so the true Delta lies
+    in [lower, upper]; (-inf, +inf) where the fused kernel's conditions do not hold. ``PRUNE_CHECK``
+    scores every candidate exactly as well and asserts that it lies within its bounds.
+    """
+
+    def __init__(self, model, tau):
+        self.model, self.tau = model, tau
+
+    def bounds(self, sa, scs):
+        from . import _merge_kernels
+        out = None
+        if getattr(self.model, "numba", False) and len(scs):
+            out = _merge_kernels.delta_bounds(self.model, sa, scs, self.tau, exact_own_risk,
+                                              lambda st, t: own_quantile(self.model, st, t))
+        if out is None:
+            return np.full(len(scs), -np.inf), np.full(len(scs), np.inf)
+        lb, ub, margin = out
+        lower, upper = lb - margin, ub + margin
+        if PRUNE_CHECK:
+            exact = exact_delta_batch(self.model, sa, scs, self.tau)
+            if np.any(exact < lower) or np.any(exact > upper):
+                raise AssertionError("an exact Delta lies outside its bounds")
+        return lower, upper
+
+    def exact(self, sa, scs):
+        return exact_delta_batch(self.model, sa, scs, self.tau)
+
+
+def _needs_exact(lower, upper, exact_known):
+    """Candidates (in selection order) whose exact Delta can change the selection.
+
+    The selection replaces its running best b (starting at 0) by a candidate only if Delta < b - 1e-12 |b|.
+    After any candidate e has been considered, b <= Delta_e / (1 + 1e-12) when Delta_e < 0 (b <= 0 always),
+    so a later candidate c can replace b only if Delta_c < Delta_e <= upper_e. Hence c never replaces the
+    running best, and its value cannot matter, if lower_c >= min(0, min over earlier e of upper_e). This
+    uses only earlier candidates: a temporary best changes later decisions, so later ones cannot be used.
+    """
+    prefix = np.minimum.accumulate(np.r_[0.0, upper[:-1]]) if len(upper) else upper
+    bound = np.minimum(prefix, 0.0)
+    skip = lower >= bound
+    return ~skip & ~exact_known, skip
+
+
 def _exact_delta_batch_numpy(model, sa, scs, tau):
     """``Delta_tau(A, C)`` for every candidate state in ``scs``.
 
@@ -596,7 +664,7 @@ def _members_by_label(labels):
     return {int(k): order[i:j] for k, i, j in zip(keys, starts, np.r_[starts[1:], len(order)])}
 
 
-def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, initial_states=None):
+def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, initial_states=None, scorer=None):
     """Greedy stage 2 for one quantile, starting from ``labels``.
 
     Each step's uncached candidates are scored in one ``delta_batch(state_a, [states])`` call. Pair
@@ -621,7 +689,7 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     next_id = max(members) + 1
     cache, blocked = {}, set()
     partners = {}  # pool id -> pool ids it has a cached pair value with (stale ids allowed)
-    n_merges = n_evals = 0
+    n_merges = n_evals = n_bounds = 0
     # The open pool with the fewest rows (ties: earliest first task) from a min-heap with lazy deletion.
     # The key (rows, first) is unique per pool (first tasks differ), so this is the pool that min() over
     # all open pools picks. Entries of merged or blocked pools are skipped; unblocked pools are pushed again.
@@ -680,19 +748,46 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
             break
         a = heap[0][2]
         cands = sorted(candidates(a))
-        todo = [c for c in cands if ((a, c) if a < c else (c, a)) not in cache]
-        if todo:
-            vals = delta_batch(state[a], [state[c] for c in todo])
-            pa_ = partners.setdefault(a, [])
-            for c, v in zip(todo, vals):
-                cache[(a, c) if a < c else (c, a)] = float(v)
-                pa_.append(c); partners.setdefault(c, []).append(a)
-            n_evals += len(todo)
-        best, bestc = None, 0.0
-        for c in cands:
-            ch = cache[(a, c) if a < c else (c, a)]
-            if ch < bestc - 1e-12 * abs(bestc):
-                best, bestc = c, ch
+        if scorer is None:
+            todo = [c for c in cands if ((a, c) if a < c else (c, a)) not in cache]
+            if todo:
+                vals = delta_batch(state[a], [state[c] for c in todo])
+                pa_ = partners.setdefault(a, [])
+                for c, v in zip(todo, vals):
+                    cache[(a, c) if a < c else (c, a)] = float(v)
+                    pa_.append(c); partners.setdefault(c, []).append(a)
+                n_evals += len(todo)
+            best, bestc = None, 0.0
+            for c in cands:
+                ch = cache[(a, c) if a < c else (c, a)]
+                if ch < bestc - 1e-12 * abs(bestc):
+                    best, bestc = c, ch
+        else:
+            # Bounds first; exact Deltas only for the candidates that can change the selection
+            # (_needs_exact). The cache holds [lower, upper, exact or NaN] per pair.
+            keys = [(a, c) if a < c else (c, a) for c in cands]
+            todo = [i for i, k in enumerate(keys) if k not in cache]
+            if todo:
+                lo_, up_ = scorer.bounds(state[a], [state[cands[i]] for i in todo])
+                pa_ = partners.setdefault(a, [])
+                for i, l, u in zip(todo, lo_, up_):
+                    cache[keys[i]] = [float(l), float(u), np.nan]
+                    pa_.append(cands[i]); partners.setdefault(cands[i], []).append(a)
+                n_bounds += len(todo)
+            rec = np.array([cache[k] for k in keys], float).reshape(-1, 3)
+            known = ~np.isnan(rec[:, 2])
+            need, skip = _needs_exact(np.where(known, rec[:, 2], rec[:, 0]), np.where(known, rec[:, 2], rec[:, 1]), known)
+            idx = np.flatnonzero(need)
+            if len(idx):
+                vals = scorer.exact(state[a], [state[cands[i]] for i in idx])
+                for i, v in zip(idx, vals):
+                    cache[keys[i]][2] = float(v); rec[i, 2] = float(v)
+                n_evals += len(idx)
+            best, bestc = None, 0.0
+            for i in np.flatnonzero(~skip):   # the reference fold over the candidates that can matter
+                ch = rec[i, 2]
+                if ch < bestc - 1e-12 * abs(bestc):
+                    best, bestc = cands[i], ch
         if best is None:
             blocked.add(a); continue
         new = next_id; next_id += 1
@@ -732,7 +827,10 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     out = np.zeros(len(owner), int)
     for k, l in enumerate(sorted(members, key=lambda l: first[l])):
         out[members[l]] = k
-    return out, {"merges": n_merges, "pair_evaluations": n_evals}
+    stats = {"merges": n_merges, "pair_evaluations": n_evals}
+    if scorer is not None:
+        stats["pair_bounds"] = n_bounds
+    return out, stats
 
 
 _JOB = None  # (labels, nbrs, rows_of, model, initial states) shared with forked workers
@@ -767,9 +865,10 @@ def _warm_compiled_scoring():
 
 def _one_quantile(tau):
     labels, nbrs, rows_of, model, initial_states = _JOB
+    scorer = BoundScorer(model, tau) if (PRUNE_NONNEGATIVE and getattr(model, "numba", False)) else None
     return greedy_merge(labels, nbrs, rows_of,
                         lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
-                        model.merge_state, model.init_state, initial_states=initial_states)
+                        model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer)
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1):

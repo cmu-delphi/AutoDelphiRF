@@ -10,8 +10,9 @@ default. Every function here reproduces the reference's values bit for bit (see 
 * compact admissible pairs and a compiled array complete linkage;
 * optional location-chunked task summaries (``chunks.PreparedChunks``).
 
-Stage-2 lower-bound pruning was studied and kept out of the package (its proof rests on an empirical
-rounding margin); the patch is kept with the experiment (exact_pooling/patches/stage2_pruning.patch).
+Stage-2 bound pruning (``bv_pinball.BoundScorer``: candidates with Delta >= 0 or dominated by an earlier
+candidate's upper bound are not scored exactly) is opt-in (AUTODELPHIRF_STAGE2_PRUNE=1); its bounds use
+a rounding margin verified empirically.
 """
 from .plan import learn_task_pools
 

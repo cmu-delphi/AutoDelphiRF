@@ -395,6 +395,100 @@ if AVAILABLE:
                 rb[c] = _numpy_sum(termC, 0, k, bufsize)
 
     @numba.njit(cache=True)
+    def _prev_union(idxA, idxC, b):
+        """The largest union point (of the two sorted supports) below grid index b, or -1."""
+        prev = -1
+        ia = np.searchsorted(idxA, b, side="left")
+        if ia > 0:
+            prev = idxA[ia - 1]
+        ic = np.searchsorted(idxC, b, side="left")
+        if ic > 0 and idxC[ic - 1] > prev:
+            prev = idxC[ic - 1]
+        return prev
+
+    @numba.njit(cache=True)
+    def _risk_norm(grid, tau, idx, cw, cwx, tw, twx, j):
+        """Normalized pinball risk of a reference at grid index j, from its running sums (O(log n))."""
+        x = grid[j]
+        if j > 0:
+            w, wx = _running_at(idx, cw, cwx, j - 1)
+        else:
+            w, wx = 0.0, 0.0
+        return (tau * (twx - x * tw) - (wx - x * w)) / tw
+
+    if HAVE_C_BETAINC:
+        @numba.njit(cache=False)  # calls scipy through a function pointer: not cacheable on disk
+        def _delta_bound_sums_bs(grid, tau, idxA, cwA, cwxA, twA, twxA, a_idx, a_cw, a_cwx, lens, pa, pb, denom,
+                                 lo_b, hi_b, aa, bb, twC, twxC, qA, qvA, qC, qvC, segments, todo, sumA, sumC,
+                                 supA, supC):
+            """Lower bounds of the two window sums of ``_delta_fused``, ``sum_i m_i r_i >= sum_run M_run min_run r``,
+            without walking the window: run boundaries by binary search on the merged
+            CDF at evenly spaced levels between its values at the window ends, each run's first and last
+            union points by binary search, risks there from the running sums. O(segments log n) per
+            candidate. Only candidates with ``todo[c]`` are computed."""
+            nA = len(idxA)
+            for c in range(len(pa)):
+                if not todo[c]:
+                    continue
+                sumA[c] = 0.0; sumC[c] = 0.0; supA[c] = 0.0; supC[c] = 0.0
+                s1 = lens[c]
+                idxC = _view_i64(a_idx[c], s1); cwC = _view_f64(a_cw[c], s1); cwxC = _view_f64(a_cwx[c], s1)
+                if nA == 0 and s1 == 0:
+                    continue
+                umin = idxA[0] if nA else idxC[0]
+                if s1 > 0 and idxC[0] < umin:
+                    umin = idxC[0]
+                umax = idxA[nA - 1] if nA else idxC[s1 - 1]
+                if s1 > 0 and idxC[s1 - 1] > umax:
+                    umax = idxC[s1 - 1]
+                u0 = _first_reaching(lo_b[c], umin, umax, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                if u0 > umax:
+                    continue
+                u1 = _first_reaching(hi_b[c], umin, umax, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                if u1 > umax:
+                    u1 = umax
+                if u1 < u0:
+                    continue
+                prev = _prev_union(idxA, idxC, u0)
+                Fprev = _F_at(prev, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c]) if prev >= 0 else 0.0
+                prevB = _betainc_c(aa[c], bb[c], _clip01(Fprev), 0)
+                F0 = _F_at(u0, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                F1 = _F_at(u1, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                start = u0
+                sa_ = 0.0; sc_ = 0.0; ha_ = 0.0; hc_ = 0.0
+                for g in range(1, segments + 1):
+                    if g < segments:
+                        level = F0 + (F1 - F0) * g / segments
+                        end = _first_reaching(level, start, u1, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                    else:
+                        end = u1 + 1
+                    if end <= start:
+                        continue
+                    last = _prev_union(idxA, idxC, end)       # last union point of the run [start, end)
+                    if last < start:
+                        start = end
+                        continue
+                    F = _F_at(last, idxA, cwA, idxC, cwC, 0, s1, pa[c], pb[c], denom[c])
+                    B = _betainc_c(aa[c], bb[c], _clip01(F), 0)
+                    m = B - prevB
+                    prevB = B
+                    ra0 = _risk_norm(grid, tau, idxA, cwA, cwxA, twA, twxA, start)
+                    ra1 = _risk_norm(grid, tau, idxA, cwA, cwxA, twA, twxA, last)
+                    ma = ra0 if ra0 < ra1 else ra1
+                    if start <= qA and qA <= last and qvA < ma:
+                        ma = qvA
+                    rc0 = _risk_norm(grid, tau, idxC, cwC, cwxC, twC[c], twxC[c], start)
+                    rc1 = _risk_norm(grid, tau, idxC, cwC, cwxC, twC[c], twxC[c], last)
+                    mc = rc0 if rc0 < rc1 else rc1
+                    if start <= qC[c] and qC[c] <= last and qvC[c] < mc:
+                        mc = qvC[c]
+                    sa_ += m * ma; sc_ += m * mc
+                    # upper: a convex function's largest value over a run is at one of its ends
+                    ha_ += m * (ra0 if ra0 > ra1 else ra1); hc_ += m * (rc0 if rc0 > rc1 else rc1)
+                    start = end
+                sumA[c] = sa_; sumC[c] = sc_; supA[c] = ha_; supC[c] = hc_
+
+    @numba.njit(cache=True)
     def pairs_to_bits(n, pi, pj):
         """Symmetric adjacency bit matrix (n x ceil(n/64) words) of the pairs (pi, pj)."""
         words = (n + 63) >> 6
@@ -825,3 +919,72 @@ def delta_batch_sparse(model, sa, scs, tau, exact_own_risk):
     for r, c in enumerate(idx):
         out[c] = pa[r] * (ra[r] - ownA) + pb[r] * (rb[r] - exact_own_risk(model, scs[c], tau))
     return out
+
+
+#: Window runs per bound in ``delta_bounds`` (each costs one betainc).
+BOUND_SEGMENTS = 8
+
+
+def _bound_record(model, st, tau, exact_own_risk, own_quantile):
+    """A sparse state's fixed inputs to the bound, cached in the state: integers (n, support length,
+    tau-quantile index, three array addresses) and floats (total weight, total weighted value, risk at the
+    tau-quantile, own risk); None when its arrays cannot be read in place."""
+    key = ("bound", tau)
+    rec = st[5].get(key)
+    if rec is None:
+        if not _viewable(st):
+            rec = st[5][key] = (None, None)
+        else:
+            q, qv = own_quantile(st, tau)
+            a0, a1, a2 = _addresses(st)
+            rec = st[5][key] = ((st[0], len(st[1]), q, a0, a1, a2),
+                                (st[3][-1], st[4][-1], qv, exact_own_risk(model, st, tau)))
+    return rec
+
+
+def delta_bounds(model, sa, scs, tau, exact_own_risk, own_quantile):
+    """Lower and upper bounds of ``Delta_tau(A, C)`` for the candidate states ``scs`` (sparse states,
+    compiled scoring available), with the rounding margin of each; None when the fused kernel's
+    conditions do not hold (then nothing is pruned).
+
+    ``Delta = pa (R_A(AuC) - R_A(A)) + pb (R_C(AuC) - R_C(C))``, where ``R_P(AuC)`` is the window sum of
+    ``_delta_fused``; each is bounded below by ``_delta_bound_sums_bs``. ``own_quantile(state, tau)`` gives a
+    state's tau-quantile grid index and its normalized risk there.
+    """
+    if not (AVAILABLE and HAVE_C_BETAINC and FUSED and _fused_available()) or not scs or sa[0] == 0 \
+            or model._betainc is not _scipy_betainc():
+        return None
+    recA = _bound_record(model, sa, tau, exact_own_risk, own_quantile)
+    recs = [_bound_record(model, s, tau, exact_own_risk, own_quantile) for s in scs]
+    if recA[0] is None or any(r[0] is None for r in recs):
+        return None
+    ints = np.array([r[0] for r in recs], np.int64)
+    flts = np.array([r[1] for r in recs])
+    nb, lens, qC = ints[:, 0], ints[:, 1], ints[:, 2]
+    addr = ints[:, 3:6]
+    twC, twxC, qvC, ownC = flts[:, 0], flts[:, 1], flts[:, 2], flts[:, 3]
+    nA, _, qA, _, _, _ = recA[0]
+    twA, twxA, qvA, ownA = recA[1]
+    if np.any(nb == 0):
+        return None
+    n = nA + nb
+    pa = nA / n; pb = nb / n
+    denom = pa * twA + pb * twC
+    k = np.maximum(np.ceil(n * tau - 1e-9).astype(np.int64), 1); a_ = k; b_ = n - k + 1
+    bounds = np.array([model._bounds(int(x), int(y)) for x, y in zip(a_, b_)])
+    if not (np.all(np.isfinite(denom) & (denom > 0)) and np.all(np.isfinite(bounds))):
+        return None
+    idxA = np.asarray(sa[1], np.int64)
+    k_ = len(scs)
+    sumA = np.zeros(k_); sumC = np.zeros(k_); supA = np.zeros(k_); supC = np.zeros(k_)
+    _delta_bound_sums_bs(model.grid, float(tau), idxA, sa[3], sa[4], twA, twxA, addr[:, 0], addr[:, 1],
+                         addr[:, 2], lens, pa, pb, denom, bounds[:, 0], bounds[:, 1], a_.astype(float),
+                         b_.astype(float), twC, twxC, int(qA), float(qvA), qC, qvC, int(BOUND_SEGMENTS),
+                         np.ones(k_, np.bool_), sumA, sumC, supA, supC)
+    lb = pa * (sumA - ownA) + pb * (sumC - ownC)
+    ub = pa * (supA - ownA) + pb * (supC - ownC)
+    # The exact Delta and the bounds are each computed with rounding errors of order 1e-15 relative to
+    # the risks involved (window sums of a few hundred terms, betainc to ~1e-15): every comparison uses a
+    # margin far above that.
+    margin = 1e-9 * (pa * (np.abs(supA) + abs(ownA)) + pb * (np.abs(supC) + np.abs(ownC)))
+    return lb, ub, margin

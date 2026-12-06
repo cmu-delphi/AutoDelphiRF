@@ -297,6 +297,59 @@ def test_the_reference_backend_is_the_default(monkeypatch):
         ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv", min_pool_rows=0)
 
 
+# ------------------------------------------------- stage-2 pruning (experimental, off by default)
+def test_stage2_pruning_is_off_by_default():
+    assert bv.PRUNE_NONNEGATIVE is False
+
+
+@pytest.mark.parametrize("seed", range(400))
+def test_dominance_rule_never_changes_the_selection(seed):
+    """The reference fold over all candidates equals the fold over the candidates _needs_exact keeps,
+    for any values within their bounds, including near-ties at the selection tolerance."""
+    rng = np.random.default_rng(seed)
+    m = int(rng.integers(1, 30))
+    base = -rng.random(m) * 10.0 ** rng.integers(-8, 0)
+    v = base.copy()
+    tie = rng.random(m) < 0.3                        # near-ties: within a few 1e-12 relative steps
+    v[tie] = v[rng.integers(0, m, tie.sum())] * (1 + rng.integers(-3, 4, tie.sum()) * 1e-12)
+    v[rng.random(m) < 0.3] = rng.random() * 1e-6    # some non-negative
+    width = rng.random(m) * np.abs(v) * 10.0 ** rng.integers(-6, 1)
+    lower, upper = v - width * rng.random(m), v + width * rng.random(m)
+    known = rng.random(m) < 0.2
+    lower[known] = upper[known] = v[known]
+
+    def fold(vals, use):
+        best, bestc = None, 0.0
+        for i in np.flatnonzero(use):
+            if vals[i] < bestc - 1e-12 * abs(bestc):
+                best, bestc = i, vals[i]
+        return best
+
+    need, skip = bv._needs_exact(lower, upper, known)
+    assert fold(v, np.ones(m, bool)) == fold(v, ~skip)
+
+
+@pytest.mark.skipif(not (kernels.AVAILABLE and kernels.HAVE_C_BETAINC), reason="numba / scipy betainc")
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("tau", [0.01, 0.5, 0.99])
+def test_pruned_greedy_keeps_the_reference_partitions(seed, tau, monkeypatch):
+    geometry, ys = _tasks_problem(seed, n_geo=12, max_rows=30, levels=40)
+    n = np.array([len(y) for y in ys])
+    labels = np.arange(len(ys)) // 2
+    monkeypatch.setattr(bv, "PRUNE_CHECK", True)      # every bound is checked against the exact Delta
+    ref_model = ref_bv.ExactPinballRisk(ys, _explicit(geometry), 2.0, representation="sparse")
+    want = ref_bv.greedy_merge(labels, _explicit(geometry), lambda m: int(n[m].sum()),
+                               lambda sa, scs: ref_bv.exact_delta_batch(ref_model, sa, scs, tau),
+                               ref_model.merge_state, ref_model.init_state)
+    nbrs = _implicit(geometry)
+    model = bv.ExactPinballRisk(ys, nbrs, 2.0, representation="sparse")
+    got = bv.greedy_merge(labels, nbrs, lambda m: int(n[m].sum()),
+                          lambda sa, scs: bv.exact_delta_batch(model, sa, scs, tau),
+                          model.merge_state, model.init_state, scorer=bv.BoundScorer(model, tau))
+    assert np.array_equal(got[0], want[0]) and got[1]["merges"] == want[1]["merges"]
+    assert got[1]["pair_evaluations"] <= want[1]["pair_evaluations"]
+
+
 # ------------------------------------------------------------- stage-1 merge sequences and heights
 def reference_linkage_merges(n, threshold, pairs, values):
     """The reference ``_sparse_complete_linkage`` (dict version) verbatim, recording each merge as

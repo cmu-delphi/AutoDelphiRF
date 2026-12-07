@@ -47,13 +47,11 @@ def test_a_skipped_location_is_reported_everywhere(tmp_path, capsys):
     assert "cc: fewer than 100 archive rows" in output
 
     results = work / "results"
-    recorded = pd.read_csv(results / "skipped_locations.csv")
-    assert recorded.geo_value.tolist() == ["cc"]
+    prepared = list(work.rglob("skipped_locations.csv"))           # written once, by preparation
+    assert len(prepared) == 1 and results not in prepared[0].parents
+    assert pd.read_csv(prepared[0]).geo_value.tolist() == ["cc"]
     manifest = json.loads((results / "run_manifest.json").read_text())
     assert [row["geo_value"] for row in manifest["skipped_locations"]] == ["cc"]
-    report = (results / "report" / "report.html").read_text()
-    assert "Locations skipped during preparation" in report
-    assert "fewer than 100 archive rows" in report
     page = results_summary(results)
     assert [row["geo_value"] for row in page["tables"]["skipped_locations"]] == ["cc"]
 

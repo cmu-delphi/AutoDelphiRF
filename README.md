@@ -29,19 +29,22 @@ upload data or run models.
 - R and `Rscript`
 - The R package [DelphiRF](https://github.com/cmu-delphi/DelphiRF/tree/refactor-clean)
 - The R packages `jsonlite` and `data.table`
-- The R package `arrow` when using the default Parquet triangle format
+- Optional: the R package `arrow`, only for `--triangle-format parquet`
 
 Install the R dependencies:
 
 ```bash
-Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table", "arrow"), repos="https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'
+Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table"), repos="https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF", dependencies=TRUE)'
 ```
 
 DelphiRF declares its own modeling dependencies, including `quantreg`, so
 `remotes::install_github(..., dependencies=TRUE)` installs them without
-AutoDelphiRF maintaining a duplicate list. If installing R `arrow` is not
-practical, omit it and use `--triangle-format csv`; Python `pyarrow` and R
-`arrow` are separate packages, and the default Parquet workflow needs both.
+AutoDelphiRF maintaining a duplicate list. Prepared triangles are written as
+gzipped CSV by default, so neither R `arrow` nor Python `pyarrow` is needed.
+To write Parquet triangles instead, pass `--triangle-format parquet` (or set
+`"triangle_format": "parquet"`), install R `arrow`, and install AutoDelphiRF
+with the `parquet` extra (`pyarrow`); the extra is also what reads a Parquet
+raw archive.
 
 Create a Python virtual environment and install AutoDelphiRF from GitHub:
 
@@ -49,7 +52,7 @@ Create a Python virtual environment and install AutoDelphiRF from GitHub:
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install "autodelphirf[parquet] @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
+python -m pip install "autodelphirf @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
 ```
 
 Use an installed Python 3.10 or newer to create the environment (replace
@@ -65,7 +68,7 @@ cd AutoDelphiRF
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e ".[parquet]"
+python -m pip install -e .
 ```
 
 ## Retrospective nowcasting setup and diagnosis for a new indicator
@@ -243,24 +246,73 @@ automatic detection. Run the complete analysis with:
 autodelphirf run --raw-config mydata-raw.json
 ```
 
-Three top-level fields control RevRoute training and forecasting:
+The prepared triangle has one row per location, reference date and report date
+on a daily grid. A row is a genuine event when your raw file has a record with a
+usable value for that reference date and report date, whether or not the value
+changed since the previous record; every other row carries the last record
+forward.
 
-- `"genuine_training": true` trains only on actual releases, the rows where a
-  value was reported at that lag.
+RevRoute first groups tasks, a location at one reporting lag, by how their past
+revisions behaved, using three summaries of each task over the training window:
+the typical revision curve from that lag to the target lag, the stage (the
+typical remaining revision at that lag), and the process profile, which is the
+median absolute deviation of the day-to-day revision increments (how erratic
+the revision steps are). The curve and the process profile come from each
+reference date's full daily path, carried-forward days included; the stage and
+the tasks' training rows come from genuine events. Tasks whose combined,
+locally scaled distance is small form similarity pools.
+
+RevRoute then grows the pools separately for each quantile level: a pool
+merges with a structural neighbour only while the merge lowers the expected
+pinball loss of that quantile's estimate, so tail quantiles usually share more
+data and central quantiles less. Each task's revision distribution is first
+shrunk toward its structural neighbours by a credibility weight estimated from
+the data. DelphiRF then fits each distinct pool for the quantiles that use it.
+The per-quantile pools are written to `revroute_pools_by_quantile.csv`;
+`revroute_pools.csv` holds the median's pools, which the pool summaries and
+assessments use.
+
+These top-level fields control RevRoute training and forecasting:
+
+- `"genuine_training": true` trains only on genuine events, the rows with a
+  record in your raw file at that lag.
 - `"genuine_testing"` chooses the rows that are forecast and scored. `true`
-  forecasts only actual releases; `false` also forecasts the rows the daily
-  grid carries forward from an earlier release.
-- `"revroute_min_pool_rows": 200` merges RevRoute pools with fewer than 200
-  training rows into their nearest structural neighbour. Set it to `0` to
-  keep the similarity-derived pools without a minimum size.
+  forecasts only genuine events; `false` also forecasts the rows the daily
+  grid carries forward from an earlier record.
+- `"revroute_pool_resolution"` (default `0`, exact) rounds each task's revision
+  targets to a step of this fraction of their 10th-90th percentile range before
+  the pools are grown, from `0` to `0.1`. Pooling time grows with the number
+  of distinct revision values, so a small value such as `0.001` speeds up
+  large datasets with many distinct values; at `0.001` the weighted interval
+  score changed by less than 0.1% in our checks.
+- `"delphirf_revision_offset": true` (default `false`) fits each DelphiRF model
+  to the remaining revision `R = Z* - Z_l` instead of the target `Z*`, with the
+  provisional value `Z_l` (`log_value_7dav` for a 7-day-average target,
+  `log_value_raw` otherwise) entered as a fixed offset whose coefficient is one
+  and not penalized; the forecasts add `Z_l` back. It needs a DelphiRF with
+  `revision_offset`. On NHSN it changed the weighted interval score by less
+  than 0.1%.
+- `"prepare_workers"` (default `1`) prepares that many locations in parallel
+  (forked processes; not on Windows). It changes only the runtime: every
+  location's triangle is the same as when the locations are prepared in turn.
+- `"revroute_pool_workers"` and `"revroute_fit_cores"` set how many processes
+  are used within one origin for the nine pooling runs and for the DelphiRF
+  fits. Both default to `1`. They change only the runtime, never the results.
+  The fits use DelphiRF's `revision_forecast_multi()` (DelphiRF main).
+- `"backtest_by_origin": true` fits one forecast origin at a time and writes
+  each origin's DelphiRF predictions as soon as they are ready, to
+  `_delphirf_predictions.csv.gz.by_origin/origin_NNN.csv.gz` in the results
+  folder; they are combined into the usual prediction files at the end, identical to a run with all origins at
+  once. Use it for long retrospective runs that you want to check while they
+  run. It changes only how the run is carried out.
 
-The genuine-event fields default to `true`, and the minimum pool size defaults
-to `200`. Every prediction includes a `genuine_event` column
-(`true` for an actual release), so a run with `"genuine_testing": false` can
-later be evaluated on actual releases, on carried-forward rows, or on both.
-These choices are recorded in `preparation.json` and stay fixed for later
-`autodelphirf update` runs. Preparations made by older versions without a
-recorded minimum retain their original behavior, equivalent to a value of `0`.
+The genuine-event fields default to `true`. Every prediction includes a
+`genuine_event` column (`true` for a genuine event), so a run with
+`"genuine_testing": false` can later be evaluated on genuine events, on
+carried-forward rows, or on both. These choices, the pooling resolution and the revision offset
+are recorded in `preparation.json` and stay fixed for later `autodelphirf
+update` runs; the process counts and `backtest_by_origin` can change between
+runs.
 
 Paths inside the raw configuration are resolved relative to the JSON file.
 Every analysis starts from a raw revision archive. `autodelphirf prepare` (or
@@ -321,8 +373,9 @@ file used for its first run. AutoDelphiRF then:
 5. fits one new pooling plan and model set only when a new retraining origin is
    due; otherwise it loads only the latest applicable models;
 6. forecasts only newly received records whose target is not yet observable;
-7. writes prospective calibration and PIT diagnostics for those new
-   forecasts; and
+7. re-assesses earlier forecasts against the new ones (and, only with
+   `--calibration` or `--pit`, writes prospective calibration or PIT
+   diagnostics for the new forecasts); and
 8. atomically appends the new forecasts to the cumulative ledger.
 
 Update cadence and retraining cadence are deliberately different. Invoke
@@ -340,8 +393,8 @@ raw-data ingestion job and schedule the quiet-date command separately.
 
 Realized accuracy and coverage assessments cannot be calculated for an
 unresolved forecast. They are filled in by a later update after its target
-becomes observable. The update-specific `calibration.csv.gz` and
-`forecast_assessment_status.json` therefore describe
+becomes observable. `forecast_assessment_status.json`, and the
+`calibration.csv.gz` of an update run with `--calibration`, therefore describe
 only forecasts issued by the latest update.
 
 If the archive has not changed, the command exits without rebuilding the data
@@ -389,6 +442,12 @@ The important files for a new indicator are:
 - `results/resolved_config.json`: the settings actually used by the run; and
 - `results/run_manifest.json`: the run and input provenance record.
 
+`results/models/` holds every fitted DelphiRF model so that a later
+`autodelphirf update` can reuse them; `results/model_manifest.json` lists them.
+They are saved by default. On large archives they can take a lot of disk space;
+`autodelphirf run --no-save-models` keeps none (the forecasts are identical),
+and a later `update` then starts a new deployment instead of reusing them.
+
 The R training output for each invocation is saved under `results/logs/` as a
 `delphirf_*.log` file. The run manifest records its exact path under
 `delphirf_provenance.training_log_file`. Failed fits and missing-predictor rows
@@ -398,6 +457,15 @@ shows only aggregate warnings with paths to those files in the console.
 
 The saved prediction and assessment tables support comparisons over reporting
 lags, locations, and historical forecast origins.
+
+A run's post-forecast assessment always writes the forecast-to-forecast
+reassessment (below) and `bootstrap_pairwise_comparisons.csv`, the
+episode-clustered bootstrap comparison of DelphiRF with the baseline.
+Interval calibration and PIT diagnostics are optional and off by default; add
+`--calibration` or `--pit` to `autodelphirf run` or `autodelphirf update`, or
+compute them later from the saved forecasts with `autodelphirf assess` (below).
+Prospective calibration re-derives every location-lag stratum on every issue
+date, so on long daily archives it can take hours.
 
 Calibration is model-free post-processing. The existing asymmetric endpoint
 correction remains the `endpoint` baseline; AutoDelphiRF also evaluates
@@ -455,7 +523,7 @@ Selecting `genuine` or `carried` requires the saved predictions to contain the
 `genuine_event` column; AutoDelphiRF fails explicitly if that provenance is
 unavailable.
 
-`quantile_reliability.csv` and `pit_diagnostics.csv.gz` are diagnostic add-ons.
+`quantile_reliability.csv` and `pit_diagnostics.csv.gz` are optional diagnostic add-ons.
 Because DelphiRF exports nine quantiles rather than a continuous predictive
 CDF, PIT is reported as the probability bin containing the observation and
 its midpoint. When the truth ties one or more forecast quantiles within the
@@ -488,8 +556,7 @@ forecasts or `--event-filter all` to include both.
 
 PIT-only assessment writes `quantile_reliability.csv` and
 `pit_diagnostics.csv.gz`. It reads only the columns required from
-`predictions.csv.gz`; it does not load `predictions_wide.csv.gz`, pool
-assignments, runtime tables, or plotting dependencies. Its assessment manifest
+`predictions.csv.gz`; it does not load pool assignments, runtime tables, or plotting dependencies. Its assessment manifest
 therefore lists only the inputs actually consumed by PIT diagnostics.
 Recalibration-only assessment additionally writes
 `calibration.csv.gz`,

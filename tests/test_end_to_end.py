@@ -24,6 +24,7 @@ import pandas as pd
 import pytest
 
 from autodelphirf.app import cli
+from autodelphirf.core.io import triangle_files
 
 from conftest import archive_frame
 
@@ -74,7 +75,8 @@ def test_one_command_turns_a_raw_archive_into_assessment_tables(tmp_path):
     results = work / "results"
 
     # The preparation stage produced one triangle per location plus its schedule.
-    assert sorted(p.stem for p in prepared.glob("*.parquet")) == ["aa", "bb"]
+    assert [p.name for p in triangle_files(prepared)] == ["aa.csv.gz", "bb.csv.gz"]
+    assert not list(prepared.glob("*.parquet"))
     assert (prepared / "test_dates.csv").is_file()
     assert (prepared / "inventory.csv").is_file()
 
@@ -125,8 +127,12 @@ def test_one_command_turns_a_raw_archive_into_assessment_tables(tmp_path):
 
 
 @requires_delphirf
-def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_path):
-    """Every release is ingested; intervening ones reuse the deployed model."""
+@pytest.mark.parametrize("pool_rule", ["min_rows", "quantile_adaptive"])
+def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_path, pool_rule):
+    """Every release is ingested; intervening ones reuse the deployed model.
+
+    With ``quantile_adaptive`` the pools and the models are quantile-specific, and a
+    retraining origin pools its credibility statistics with the stored ones."""
     archive = tmp_path / "archive.csv"
     work = tmp_path / "work"
     raw_config = tmp_path / "dataset.json"
@@ -165,6 +171,7 @@ def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_p
             "first_origin_date": str(initial_as_of.date()), "retrain_days": 30,
         },
         "model_methods": ["baseline_null", "delphirf"],
+        "revroute_pool_rule": pool_rule,
     }, indent=2))
 
     assert cli.main(["update", "--raw-config", str(raw_config),
@@ -228,6 +235,16 @@ def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_p
     assert set(first_models).issubset(final_models)
     assert len(final_models) > len(first_models)
 
+    if pool_rule == "quantile_adaptive":
+        by_tau = pd.read_csv(results / "revroute_pools_by_quantile.csv")
+        assert by_tau.cutoff.nunique() == 2 and by_tau.tau.nunique() == 9
+        summary = pd.read_csv(results / "revroute_pool_summary.csv")
+        assert summary.pool_rule.eq("quantile_adaptive").all()
+        assert summary.kappa_origins_pooled.tolist() == [1, 2]  # 30 days apart, 60-day window
+        after_q = after[after.method.eq("delphirf")]
+        quantiles = after_q.filter(regex=r"^q[0-9.]+$").dropna()
+        assert len(quantiles) and (np.diff(quantiles.to_numpy(), axis=1) >= 0).all()
+
     # Repeating the same update is an idempotent no-op.
     unchanged = ledger_path.read_bytes()
     assert cli.main(["update", "--raw-config", str(raw_config)]) == 0
@@ -253,17 +270,48 @@ def test_diagnosis_only_validates_without_fitting(tmp_path):
 
 
 @requires_delphirf
-def test_a_csv_triangle_runs_the_same_as_a_parquet_one(tmp_path):
-    """--triangle-format csv is the escape hatch for hosts without Arrow."""
+def test_a_gzipped_archive_prepares_the_same_triangles_as_the_plain_csv(tmp_path):
+    """A .csv.gz archive is accepted end to end, with or without R.utils (which fread
+    would need to open it directly), and yields the same triangles as the plain file."""
+    frame = archive_frame(days=200, max_lag=45)
+    triangles = {}
+    for name in ("archive.csv", "archive.csv.gz"):
+        archive = tmp_path / name
+        frame.to_csv(archive, index=False)
+        work = tmp_path / name.replace(".", "_")
+        assert cli.main(["prepare", "--archive", str(archive), "--name", "d",
+                         "--out", str(work), "--target-lag", "19"]) == 0
+        triangles[name] = {p.name: pd.read_csv(p) for p in triangle_files(work / "d")}
+    plain, gzipped = triangles["archive.csv"], triangles["archive.csv.gz"]
+    assert plain and sorted(plain) == sorted(gzipped)
+    for location in plain:
+        pd.testing.assert_frame_equal(plain[location], gzipped[location])
+
+
+def r_arrow_available() -> bool:
+    executable = os.environ.get("AUTODELPHIRF_RSCRIPT") or shutil.which("Rscript")
+    if not executable:
+        return False
+    try:
+        result = subprocess.run([executable, "-e", 'cat(requireNamespace("arrow", quietly=TRUE))'],
+                                capture_output=True, text=True, timeout=120)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return "TRUE" in result.stdout
+
+
+@requires_delphirf
+@pytest.mark.skipif(not r_arrow_available(), reason="needs the R package arrow")
+def test_a_parquet_triangle_is_an_opt_in_format(tmp_path):
+    """CSV is the default; --triangle-format parquet is opt-in and needs R arrow."""
     archive = tmp_path / "archive.csv"
     archive_frame(days=200, max_lag=45).to_csv(archive, index=False)
     work = tmp_path / "work"
 
     assert cli.main(["prepare", "--archive", str(archive), "--name", "d", "--out", str(work),
-                     "--triangle-format", "csv", "--target-lag", "19"]) == 0
+                     "--triangle-format", "parquet", "--target-lag", "19"]) == 0
     prepared = work / "d"
-    assert list(prepared.glob("*.csv.gz"))
-    assert not list(prepared.glob("*.parquet"))
+    assert {p.suffix for p in triangle_files(prepared)} == {".parquet"}
 
     from autodelphirf.core.config import load_dataset_config
     from autodelphirf.core.io import load_prepared_triangles

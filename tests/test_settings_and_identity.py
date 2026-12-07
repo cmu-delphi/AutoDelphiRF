@@ -7,7 +7,7 @@ import pytest
 
 from autodelphirf.app import cli
 from autodelphirf.core.defaults import provisional_column
-from autodelphirf.core.io import load_prepared_triangles, read_csv
+from autodelphirf.core.io import load_prepared_triangles, read_csv, triangle_files
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
 from autodelphirf.pre_diagnosis.preparation import build_spec, diagnose_archive, read_archive
 from autodelphirf.revroute.pooling import plan as pooling_plan
@@ -56,7 +56,8 @@ def test_revroute_trajectories_use_the_targets_smoothing_level(tmp_path, monkeyp
     schedule = pd.DataFrame({"test_date": pd.to_datetime(["2022-03-01"]),
                              "training_days": [180], "target_lag": [14],
                              "target_column": ["log_value_target"]})
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, tmp_path / "pools.csv", min_pool_rows=0)
+    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, tmp_path / "pools.csv", min_pool_rows=0,
+                                  pool_rule="min_rows")
     assert seen["target_column"] == "log_value_target"
     assert seen["value_column"] == "log_value_raw"
 
@@ -98,7 +99,7 @@ def test_preserved_pools_keep_leading_zeros(tmp_path, monkeypatch):
                              "training_days": [30, 30], "target_lag": [28, 28],
                              "target_column": ["target", "target"]})
     pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=0,
-                                  preserve_existing=True)
+                                  preserve_existing=True, pool_rule="min_rows")
     assert read_csv(output).geo_value.tolist() == ["01", "06"]
 
 
@@ -110,7 +111,7 @@ def test_numeric_looking_locations_run_end_to_end(tmp_path):
     work = tmp_path / "work"
     assert cli.main(["run", "--archive", str(archive), "--name", "numeric",
                      "--out", str(work), "--target-lag", "21"]) == 0
-    assert sorted(p.stem for p in (work / "numeric").glob("*.parquet")) == ["01", "06", "1"]
+    assert [p.name for p in triangle_files(work / "numeric")] == ["01.csv.gz", "06.csv.gz", "1.csv.gz"]
     predictions = read_csv(work / "results" / "predictions.csv.gz")
     delphirf = predictions[predictions.method.eq("delphirf")]
     assert set(delphirf.geo_value) == {"01", "1", "06"}

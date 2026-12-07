@@ -43,7 +43,8 @@ import pandas as pd
 
 from .. import __version__
 from ..core.config import load_dataset_config
-from ..core.io import describe_skipped_locations, read_skipped_locations
+from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, LEGACY_REVROUTE_POOL_RULE
+from ..core.io import describe_skipped_locations, read_skipped_locations, triangle_files
 from ..pre_diagnosis.preparation import (DEFAULT_MIN_LOCATION_ROWS, DEFAULT_RETRAIN_DAYS,
                                          DEFAULT_REVROUTE_MIN_POOL_ROWS,
                                          PreparationError, build_spec, diagnose_archive,
@@ -75,7 +76,10 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
         raise ValueError("raw dataset config must contain a JSON object")
     allowed = {"name", "archive", "work_dir", "columns", "value_type",
                "preprocessing", "retraining", "model_methods",
-               "genuine_training", "genuine_testing", "revroute_min_pool_rows"}
+               "genuine_training", "genuine_testing", "revroute_min_pool_rows",
+               "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores",
+               "revroute_pool_resolution", "backtest_by_origin", "delphirf_revision_offset",
+               "prepare_workers"}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -140,7 +144,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     # means the groups are detected from the archive's report dates.
     arguments.weekday_groups = preprocessing.get("weekday_groups")
     arguments.min_location_rows = preprocessing.get("min_location_rows", DEFAULT_MIN_LOCATION_ROWS)
-    arguments.triangle_format = preprocessing.get("triangle_format", "parquet")
+    arguments.triangle_format = preprocessing.get("triangle_format", "csv")
     arguments.first_origin_date = retraining.get("first_origin_date")
     arguments.testing_days = retraining.get("retrain_days")
     arguments.start_date = retraining.get("start_date")
@@ -159,6 +163,33 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
                 or min_pool_rows < 0):
             raise ValueError("raw dataset config revroute_min_pool_rows must be a nonnegative integer")
         arguments.revroute_min_pool_rows = min_pool_rows
+    if "revroute_pool_rule" in raw:
+        from ..core.defaults import REVROUTE_POOL_RULES
+        if raw["revroute_pool_rule"] not in REVROUTE_POOL_RULES:
+            raise ValueError("raw dataset config revroute_pool_rule must be one of "
+                             f"{list(REVROUTE_POOL_RULES)}")
+        arguments.revroute_pool_rule = raw["revroute_pool_rule"]
+    if "revroute_pool_resolution" in raw:
+        from ..core.defaults import check_pool_resolution
+        try:
+            arguments.revroute_pool_resolution = check_pool_resolution(raw["revroute_pool_resolution"])
+        except ValueError as error:
+            raise ValueError(f"raw dataset config {error}") from None
+    if "backtest_by_origin" in raw:
+        if not isinstance(raw["backtest_by_origin"], bool):
+            raise ValueError("raw dataset config backtest_by_origin must be true or false")
+        arguments.backtest_by_origin = raw["backtest_by_origin"]
+    if "delphirf_revision_offset" in raw:
+        if not isinstance(raw["delphirf_revision_offset"], bool):
+            raise ValueError("raw dataset config delphirf_revision_offset must be true or false")
+        arguments.delphirf_revision_offset = raw["delphirf_revision_offset"]
+    # Compute settings: processes only, never results, so they are not frozen.
+    for name in ("revroute_pool_workers", "revroute_fit_cores", "prepare_workers"):
+        if name in raw:
+            value = raw[name]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"raw dataset config {name} must be a positive integer")
+            setattr(arguments, name, value)
     return arguments
 
 
@@ -243,8 +274,9 @@ def preparation_options(include_archive: bool = True) -> argparse.ArgumentParser
                           metavar="N",
                           help=f"skip locations with fewer archive rows "
                                f"(default: {DEFAULT_MIN_LOCATION_ROWS})")
-    advanced.add_argument("--triangle-format", choices=("parquet", "csv"), default="parquet",
-                          help="prepared-triangle file format (default: parquet)")
+    advanced.add_argument("--triangle-format", choices=("csv", "parquet"), default="csv",
+                          help="prepared-triangle file format (default: csv; parquet needs R arrow "
+                               "to write and pyarrow or R arrow to read)")
     return parser
 
 
@@ -288,7 +320,14 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         genuine_training=getattr(arguments, "genuine_training", True),
         genuine_testing=getattr(arguments, "genuine_testing", True),
         revroute_min_pool_rows=getattr(arguments, "revroute_min_pool_rows",
-                                       DEFAULT_REVROUTE_MIN_POOL_ROWS))
+                                       DEFAULT_REVROUTE_MIN_POOL_ROWS),
+        revroute_pool_rule=getattr(arguments, "revroute_pool_rule", DEFAULT_REVROUTE_POOL_RULE),
+        revroute_pool_workers=getattr(arguments, "revroute_pool_workers", 1),
+        revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
+        revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
+        backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
+        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", False),
+        prepare_workers=getattr(arguments, "prepare_workers", 1))
 
 
 def _report_diagnosis(diagnosis: dict) -> None:
@@ -363,6 +402,9 @@ def command_run(arguments: argparse.Namespace) -> int:
     # should not pay for the pipeline's model import chain.
     from ..workflow.run import run_pipeline
 
+    if arguments.no_post_assessment and (arguments.calibration or arguments.pit):
+        raise ValueError("--calibration and --pit are part of the post-assessment; "
+                         "they cannot be combined with --no-post-assessment")
     if arguments.raw_config is not None:
         arguments = _load_raw_config(arguments)
     if arguments.archive is not None:
@@ -380,7 +422,9 @@ def command_run(arguments: argparse.Namespace) -> int:
     config = load_dataset_config(config_file)
     print(f"\nRunning {config.name}: layers {list(config.prediction_layers)}\n")
     summary = run_pipeline(config, diagnosis_only=arguments.diagnosis_only,
-                           post_assessment=not arguments.no_post_assessment)
+                           post_assessment=not arguments.no_post_assessment,
+                           calibration=arguments.calibration, pit=arguments.pit,
+                           save_models=not arguments.no_save_models)
     if arguments.diagnosis_only:
         print(json.dumps(summary, indent=2, default=str))
         print(f"\nInput diagnosis written to {config.output_dir / 'diagnostics'}")
@@ -413,6 +457,14 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
     arguments.smoothed_target = str(frozen.get("target_column", "")).endswith("_7dav")
     arguments.testing_days = int(frozen["testing_days"])
     arguments.first_origin_date = resolved["start_date"]
+    # The triangle format is frozen as well: an update config that omits it
+    # would otherwise default to CSV and re-prepare a Parquet deployment in the
+    # other format. A record that predates the field is read from the files.
+    frozen_format = frozen.get("triangle_format") or resolved.get("triangle_format")
+    if not frozen_format:
+        existing = triangle_files(preparation.parent)
+        frozen_format = "parquet" if existing and existing[0].suffix == ".parquet" else "csv"
+    arguments.triangle_format = str(frozen_format)
     arguments.start_date = None
     arguments.end_date = None
     # The frozen groups are reused exactly (in ISO numbers), keeping whether
@@ -436,6 +488,28 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
         raise ValueError(f"revroute_min_pool_rows is frozen at {frozen_rows} by the first run; "
                          f"the update config says {given_rows}")
     arguments.revroute_min_pool_rows = frozen_rows
+    # The pooling rule decides every pool and model name; a preparation that
+    # predates it used the minimum pool size.
+    frozen_rule = str(selection.get("revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE))
+    given_rule = getattr(arguments, "revroute_pool_rule", frozen_rule)
+    if given_rule != frozen_rule:
+        raise ValueError(f"revroute_pool_rule is frozen at {frozen_rule} by the first run; "
+                         f"the update config says {given_rule}")
+    arguments.revroute_pool_rule = frozen_rule
+    # The rounding step changes pools too; a preparation without it pooled exactly.
+    frozen_resolution = float(selection.get("revroute_pool_resolution", 0.0))
+    given_resolution = float(getattr(arguments, "revroute_pool_resolution", frozen_resolution))
+    if given_resolution != frozen_resolution:
+        raise ValueError(f"revroute_pool_resolution is frozen at {frozen_resolution:g} by the first "
+                         f"run; the update config says {given_resolution:g}")
+    arguments.revroute_pool_resolution = frozen_resolution
+    # The revision offset changes every fit; a preparation without it fitted the target.
+    frozen_offset = bool(selection.get("delphirf_revision_offset", False))
+    given_offset = bool(getattr(arguments, "delphirf_revision_offset", frozen_offset))
+    if given_offset != frozen_offset:
+        raise ValueError(f"delphirf_revision_offset is frozen at {str(frozen_offset).lower()} by the "
+                         f"first run; the update config says {str(given_offset).lower()}")
+    arguments.delphirf_revision_offset = frozen_offset
     return arguments
 
 
@@ -474,10 +548,19 @@ def command_update(arguments: argparse.Namespace) -> int:
     action = "Updating" if initialized else "Initializing real-time deployment for"
     print(f"\n{action} {config.name} from {arguments.archive}\n")
     summary = run_pipeline(config, model_mode=arguments.model_mode,
-                           incremental_update=True)
+                           incremental_update=True, calibration=arguments.calibration,
+                           pit=arguments.pit)
     print(f"\nUpdate complete. Forecast ledger: "
           f"{summary['forecast_ledger']['path']}")
     return 0
+
+
+def _optional_assessment_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--calibration", action="store_true",
+                        help="also run prospective interval calibration (endpoint correction and "
+                             "quantile mapping); off by default, slow on long daily archives")
+    parser.add_argument("--pit", action="store_true",
+                        help="also write quantile reliability and PIT diagnostics; off by default")
 
 
 def command_assess(arguments: argparse.Namespace) -> int:
@@ -566,9 +649,13 @@ def build_parser() -> argparse.ArgumentParser:
                           f"(default: {','.join(DEFAULT_LAYERS)})")
     run.add_argument("--diagnosis-only", action="store_true",
                      help="validate the input and stop before fitting anything")
+    run.add_argument("--no-save-models", action="store_true",
+                     help="do not keep the fitted models (forecasts are the same; a later "
+                          "`autodelphirf update` then starts a new deployment instead of reusing them)")
     run.add_argument("--no-post-assessment", action="store_true",
-                     help="fit, predict and evaluate, then stop before calibration, "
-                          "PIT diagnostics, bootstrap and reassessment")
+                     help="fit, predict and evaluate, then stop before the post-forecast "
+                          "assessment (reassessment and method comparison)")
+    _optional_assessment_options(run)
     run.set_defaults(handler=command_run)
 
     update = subparsers.add_parser(
@@ -584,6 +671,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="calendar date of this operational update; use it for a scheduled "
                              "retraining date with no new raw release (ordinary release-driven "
                              "updates infer the current horizon from the archive)")
+    _optional_assessment_options(update)
     update.set_defaults(model_mode="auto")
     update.set_defaults(handler=command_update, layers=DEFAULT_LAYERS)
 

@@ -50,19 +50,26 @@ def test_primary_dispatch_builds_revroute_pools_without_comparator_adapter(tmp_p
 
     pools = tmp_path / "revroute_pools.csv"
     captured = {}
-    monkeypatch.setattr(dispatcher, "prepare_revroute_delphirf",
-                        lambda prepared, schedule, output, min_pool_rows: pools)
+    rules = {}
 
-    def fake_backend(config, prepared, schedule, labels, output, pools=None):
-        captured.update(labels=labels, pools=pools)
+    def fake_pools(prepared, schedule, output, min_pool_rows, pool_rule, pool_workers, pool_resolution):
+        rules.update(pool_rule=pool_rule, pool_workers=pool_workers, pool_resolution=pool_resolution)
+        return pools
+
+    monkeypatch.setattr(dispatcher, "prepare_revroute_delphirf", fake_pools)
+
+    def fake_backend(config, prepared, schedule, labels, output, pools=None, save_models=True):
+        captured.update(labels=labels, pools=pools, save_models=save_models)
         return Path(output), 1.0, {}
 
     monkeypatch.setattr(dispatcher, "train_delphirf", fake_backend)
     _, _, provenance = dispatcher.train_requested_delphirf(
         SimpleNamespace(revroute_min_pool_rows=0), pd.DataFrame(), pd.DataFrame(), ("delphirf",),
         tmp_path / "predictions.csv.gz")
-    assert captured == {"labels": {"delphirf": "RevRoute DelphiRF"}, "pools": pools}
+    assert captured == {"labels": {"delphirf": "RevRoute DelphiRF"}, "pools": pools, "save_models": True}
     assert provenance["primary_method_id"] == "revroute_delphirf"
+    # A config without the pooling options keeps the minimum pool size.
+    assert rules == {"pool_rule": "min_rows", "pool_workers": 1, "pool_resolution": 0.0}
 
 
 def test_revroute_backend_does_not_enter_delphirf_lag_band_loop():
@@ -77,17 +84,17 @@ def test_revroute_backend_does_not_enter_delphirf_lag_band_loop():
 
 def test_revroute_trains_pools_without_immediate_forecast_rows():
     source = resource_path("train_delphirf.R").read_text()
-    assert "untested_pools <- setdiff" in source
+    assert "untested_pools <- if (keep_models) setdiff" in source   # only when models are kept
     assert "train_only = TRUE" in source
     assert "make_predictions = !train_only" in source
 
 
 def test_similarity_weights_are_anchored_at_each_forecast_origin():
     source = resource_path("train_delphirf.R").read_text()
-    # One set of anchors per origin, from all data reported by the cutoff and
-    # kept per location, passed explicitly to every weighted fit.
-    assert ('anchors <- DelphiRF::create_weight_anchors(as.data.frame(all_data), cutoff,'
-            in source)
+    # One set of anchors per origin, from all data reported by the cutoff and kept per location.
+    # Only the five columns the DelphiRF helper reads cross its data-frame boundary.
+    assert 'anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]' in source
+    assert 'anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")' in source
     assert 'by = "geo_value")' in source
     assert "DelphiRF::add_weights_related(as.data.frame(train), anchors)" in source
     assert source.count("anchors = anchors") == 5

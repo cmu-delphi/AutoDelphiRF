@@ -217,13 +217,13 @@ def _reference_axis_feature_lags(archive: pd.DataFrame) -> tuple[float, list]:
 
     Reference-axis lagged terms compare neighboring reference dates at a
     fixed target lag and must respect the reference-date cadence. The cadence
-    Delta_ref is the
-    typical spacing, in days, between consecutive reference dates for a
-    location; the recommended revision-feature lags are its first two
-    multiples, {Delta_ref, 2*Delta_ref} -- e.g. a weekly-cadence stream
-    (Delta_ref=7) recommends the 7- and 14-day revision-difference features
-    already used by the residual specification. This is a fixed,
-    dataset-agnostic derivation, not a tuned choice.
+    Delta_ref is the median, over locations, of the median spacing in days
+    between consecutive reference dates of a location. The recommended
+    feature lags are a fixed rule of the DelphiRF specification, not a tuned
+    choice: daily reference dates (Delta_ref = 1) use 1 and 7 days, the
+    previous day and the same weekday a week earlier; weekly reference dates
+    (Delta_ref = 7) use 7 and 14 days. Any other spacing uses its first two
+    multiples, {Delta_ref, 2*Delta_ref}.
     """
     per_location_gaps = []
     for _, dates in archive.groupby("geo_value", observed=True)["reference_date"]:
@@ -235,6 +235,8 @@ def _reference_axis_feature_lags(archive: pd.DataFrame) -> tuple[float, list]:
         return float("nan"), []
     cadence = float(np.median(per_location_gaps))
     cadence_days = int(round(cadence)) if cadence >= 1 else 1
+    if cadence_days == 1:
+        return cadence, [1, 7]
     return cadence, [cadence_days, 2 * cadence_days]
 
 

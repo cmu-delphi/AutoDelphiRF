@@ -336,7 +336,13 @@ def test_raw_config_sets_genuine_testing_for_the_run(tmp_path, archive_csv, monk
     recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
     assert recorded["case_selection"] == {"genuine_training": True,
                                           "genuine_testing": genuine_testing,
-                                          "revroute_min_pool_rows": 200}
+                                          "revroute_min_pool_rows": 200,
+                                          # New preparations default to the adaptive rule.
+                                          "revroute_pool_rule": "quantile_adaptive",
+                                          # and to exact pooling,
+                                          "revroute_pool_resolution": 0.0,
+                                          # fitting the target without the revision offset.
+                                          "delphirf_revision_offset": False}
 
 
 def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv, capsys):
@@ -362,6 +368,51 @@ def test_raw_config_sets_revroute_min_pool_rows_for_the_run(tmp_path, archive_cs
     assert dataset["revroute_min_pool_rows"] == 100
     recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
     assert recorded["case_selection"]["revroute_min_pool_rows"] == 100
+
+
+def test_raw_config_can_choose_the_min_rows_pool_rule(tmp_path, archive_csv, monkeypatch):
+    def fake_bridge(spec, on_output=None):
+        spec.output_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr("autodelphirf.pre_diagnosis.preparation.run_r_bridge", fake_bridge)
+    config = tmp_path / "raw.json"
+    config.write_text(json.dumps({
+        "name": "sel", "archive": str(archive_csv), "work_dir": "work",
+        "preprocessing": {"target_lag": 21}, "revroute_pool_rule": "min_rows"}))
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 0
+    dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
+    assert dataset["revroute_pool_rule"] == "min_rows"
+    recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
+    assert recorded["case_selection"]["revroute_pool_rule"] == "min_rows"
+
+
+def test_raw_config_sets_the_quantile_adaptive_pool_rule(tmp_path, archive_csv, monkeypatch):
+    def fake_bridge(spec, on_output=None):
+        spec.output_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr("autodelphirf.pre_diagnosis.preparation.run_r_bridge", fake_bridge)
+    config = tmp_path / "raw.json"
+    config.write_text(json.dumps({
+        "name": "sel", "archive": str(archive_csv), "work_dir": "work",
+        "preprocessing": {"target_lag": 21}, "revroute_pool_rule": "quantile_adaptive",
+        "revroute_pool_workers": 9, "revroute_fit_cores": 2}))
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 0
+    dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
+    assert (dataset["revroute_pool_rule"], dataset["revroute_pool_workers"],
+            dataset["revroute_fit_cores"]) == ("quantile_adaptive", 9, 2)
+    recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
+    assert recorded["case_selection"]["revroute_pool_rule"] == "quantile_adaptive"
+
+
+@pytest.mark.parametrize("field, value", [("revroute_pool_rule", "largest"),
+                                          ("revroute_pool_workers", 0),
+                                          ("revroute_fit_cores", "2")])
+def test_raw_config_rejects_invalid_pooling_settings(tmp_path, archive_csv, capsys, field, value):
+    config = tmp_path / "raw.json"
+    config.write_text(json.dumps({"name": "sel", "archive": str(archive_csv),
+                                  "preprocessing": {"target_lag": 21}, field: value}))
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 2
+    assert field in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, True, "100"])
@@ -505,9 +556,11 @@ def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatc
             "model_methods": list(prediction_layers)}))
         return config_path
 
-    def fake_run(config, diagnosis_only=False, post_assessment=True):
+    def fake_run(config, diagnosis_only=False, post_assessment=True, calibration=False, pit=False,
+                 save_models=True):
         called["run_config"] = config
         called["post_assessment"] = post_assessment
+        called["save_models"] = save_models
         return {}
 
     monkeypatch.setattr(cli, "prepare_dataset", fake_prepare)
@@ -522,6 +575,7 @@ def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatc
     assert called["methods"] == ("baseline_null", "red")
     assert called["run_config"].name == "mine"
     assert called["post_assessment"] is True
+    assert called["save_models"] is True        # models are saved unless --no-save-models
     assert prepared_config.is_file()
     assert cli.main(["run", "--raw-config", str(config), "--no-post-assessment"]) == 0
     assert called["post_assessment"] is False
@@ -564,3 +618,70 @@ def test_update_refuses_a_different_revroute_min_pool_rows(tmp_path):
     with pytest.raises(ValueError, match="revroute_min_pool_rows is frozen at 0"):
         cli._apply_frozen_update_settings(argparse.Namespace(
             out=str(tmp_path), name="sel", revroute_min_pool_rows=200))
+
+
+@pytest.mark.parametrize("case_selection, frozen", [
+    ({"revroute_pool_rule": "quantile_adaptive"}, "quantile_adaptive"),
+    # A first run prepared before the rule existed used the minimum pool size.
+    ({}, "min_rows")])
+def test_update_inherits_the_first_runs_pool_rule(tmp_path, case_selection, frozen):
+    import argparse
+    _frozen_run(tmp_path, case_selection)
+    arguments = cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
+    assert arguments.revroute_pool_rule == frozen
+
+
+def test_update_refuses_a_different_pool_rule(tmp_path):
+    import argparse
+    _frozen_run(tmp_path, {"revroute_pool_rule": "min_rows"})
+    with pytest.raises(ValueError, match="revroute_pool_rule is frozen at min_rows"):
+        cli._apply_frozen_update_settings(argparse.Namespace(
+            out=str(tmp_path), name="sel", revroute_pool_rule="quantile_adaptive"))
+
+
+@pytest.mark.parametrize("case_selection, frozen", [
+    ({"revroute_pool_resolution": 0.001}, 0.001),
+    # A first run prepared before the option existed pooled exactly.
+    ({}, 0.0)])
+def test_update_inherits_the_first_runs_pool_resolution(tmp_path, case_selection, frozen):
+    import argparse
+    _frozen_run(tmp_path, case_selection)
+    arguments = cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
+    assert arguments.revroute_pool_resolution == frozen
+
+
+def test_update_refuses_a_different_pool_resolution(tmp_path):
+    import argparse
+    _frozen_run(tmp_path, {})
+    with pytest.raises(ValueError, match="revroute_pool_resolution is frozen at 0"):
+        cli._apply_frozen_update_settings(argparse.Namespace(
+            out=str(tmp_path), name="sel", revroute_pool_resolution=0.001))
+
+
+@pytest.mark.parametrize("contract_format, recorded_format, files, frozen", [
+    ("parquet", None, [], "parquet"),
+    (None, "parquet", [], "parquet"),
+    # A record that predates the field: the prepared files decide.
+    (None, None, ["ak.parquet"], "parquet"),
+    (None, None, ["ak.csv.gz"], "csv"),
+    (None, None, [], "csv")])
+def test_update_restores_the_first_runs_triangle_format(tmp_path, contract_format, recorded_format,
+                                                        files, frozen):
+    import argparse
+    _frozen_run(tmp_path, {})
+    if recorded_format:
+        path = tmp_path / "sel" / "preparation.json"
+        record = json.loads(path.read_text())
+        record["resolved_preprocessing"]["triangle_format"] = recorded_format
+        path.write_text(json.dumps(record))
+    if contract_format:
+        path = tmp_path / "results" / "analysis_contract.json"
+        contract = json.loads(path.read_text())
+        contract["settings"]["triangle_format"] = contract_format
+        path.write_text(json.dumps(contract))
+    for name in files:
+        (tmp_path / "sel" / name).write_bytes(b"x")
+    # An update config that omits the format defaults to CSV; the frozen one wins.
+    arguments = cli._apply_frozen_update_settings(argparse.Namespace(
+        out=str(tmp_path), name="sel", triangle_format="csv"))
+    assert arguments.triangle_format == frozen

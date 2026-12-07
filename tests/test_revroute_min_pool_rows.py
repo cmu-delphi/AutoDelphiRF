@@ -54,7 +54,8 @@ def test_learned_pools_apply_the_minimum(tmp_path, monkeypatch):
                              "training_days": [189], "target_lag": [63],
                              "target_column": ["log_value_target_7dav"]})
     output = tmp_path / "pools.csv"
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=50)
+    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=50,
+                                  pool_rule="min_rows")
     assert pd.read_csv(output).pool.tolist() == [0, 0, 1]
     summary = pd.read_csv(tmp_path / "revroute_pool_summary.csv")
     assert summary.min_pool_rows.tolist() == [50]

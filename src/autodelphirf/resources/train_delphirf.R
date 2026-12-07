@@ -21,6 +21,7 @@ suppressPackageStartupMessages({
 script_argument <- commandArgs(trailingOnly = FALSE)
 script_path <- sub("^--file=", "", script_argument[grepl("^--file=", script_argument)][1])
 source(file.path(dirname(normalizePath(script_path)), "similarity_pooling.R"), local = TRUE)
+source(file.path(dirname(normalizePath(script_path)), "prediction_quantiles.R"), local = TRUE)
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 4L) {
@@ -70,6 +71,11 @@ model_save_dir <- normalizePath(
   get_flag("model-save-dir", tempfile("delphirf_models_")), mustWork = FALSE)
 dir.create(model_save_dir, recursive = TRUE, showWarnings = FALSE)
 model_mode <- match.arg(get_flag("model-mode", "train"), c("train", "auto"))
+# Saved models let a later update reuse this run's fits (the default). With --save-models false no model
+# is kept: forecasts are the same, and fits that would only save a model for later are skipped.
+keep_models <- tolower(get_flag("save-models", "true")) %in% c("true", "1", "yes")
+if (!keep_models && !identical(model_mode, "train"))
+  stop("--save-models false needs --model-mode train: reusing models needs saved models")
 
 ref_col    <- get_flag("ref-col", "reference_date")
 report_col <- get_flag("report-col", "report_date")
@@ -115,6 +121,14 @@ if (length(missing_revision_args)) {
        paste(missing_revision_args, collapse = ", "), ". Install the current DelphiRF release.")
 }
 model_backend <- match.arg(get_flag("model-backend", "quantreg"), c("quantreg", "quantgen"))
+# --revision-offset true: DelphiRF fits the remaining revision Z* - Z_l with the
+# provisional value Z_l as a fixed offset (DelphiRF's revision_offset). Only
+# passed when on, so an older DelphiRF still runs the default fit.
+revision_offset <- get_bool_flag("revision-offset", FALSE)
+if (revision_offset && !("revision_offset" %in% revision_args)) {
+  stop("--revision-offset needs a DelphiRF whose revision_forecast() has revision_offset.")
+}
+offset_args <- if (revision_offset) list(revision_offset = TRUE) else list()
 lp_solver <- get_flag("lp-solver", "glpk")
 experiment_taus <- sort(as.numeric(strsplit(get_flag("taus", "0.5"), "[,;[:space:]]+")[[1]]))
 if (!length(experiment_taus) || any(!is.finite(experiment_taus)) ||
@@ -125,6 +139,11 @@ if (!any(abs(experiment_taus - 0.5) < 1e-10)) {
   stop("--taus must include 0.5 (comparators are reported at the median).")
 }
 only_fold <- suppressWarnings(as.integer(get_flag("fold", NA_character_)))
+# The origin whose train-only pool fits are kept (later updates reuse them). Default: the last
+# origin run here. A backtest run one origin at a time passes the schedule's last origin.
+latest_fold <- suppressWarnings(as.integer(get_flag("latest-fold", NA_character_)))
+# Folder for the per-origin prediction files (default OUTPUT.by_origin).
+origin_dir_flag <- get_flag("origin-dir", NA_character_)
 # A location is a label, never a number: "01" and "1" are different locations.
 read_with_text_geo <- function(path, column = "geo_value") {
   # fread needs R.utils for gzipped files; base R reads them without it.
@@ -140,6 +159,36 @@ read_with_text_geo <- function(path, column = "geo_value") {
 }
 pool_assignments_path <- get_flag("revroute-pools", "")
 pool_assignments <- if (nzchar(pool_assignments_path)) read_with_text_geo(pool_assignments_path) else NULL
+# Quantile-specific pools (BV-Pinball-Q): the pool file has a `tau` column and a
+# separate partition per quantile level. Each distinct pool is fitted once with
+# the quantiles that use it; each case takes q<tau> from its tau's pool.
+all_taus <- experiment_taus
+quantile_pools <- !is.null(pool_assignments) && "tau" %in% names(pool_assignments)
+pool_taus <- if (quantile_pools) sort(unique(pool_assignments$tau)) else NA_real_
+if (quantile_pools) {
+  missing_taus <- setdiff(round(all_taus, 9), round(pool_taus, 9))
+  if (length(missing_taus)) {
+    stop("quantile-specific pools lack quantile level(s) ", paste(missing_taus, collapse = ", "))
+  }
+  # A fit no longer holds all quantiles, so DelphiRF's within-fit sorting would
+  # sort each quantile only against those sharing its pool. Switch it off; all
+  # quantiles are sorted once per case after they are combined.
+  utils::assignInNamespace("rearrange_quantile_predictions", function(predictions) predictions,
+                           "DelphiRF")
+}
+# Processes for the per-quantile pool fits of one origin (1 = in turn).
+fit_cores <- suppressWarnings(as.integer(get_flag("fit-cores", "1")))
+if (is.na(fit_cores) || fit_cores < 1L) stop("--fit-cores must be a positive integer")
+# All pool fits of an origin in one call: DelphiRF::revision_forecast_multi() (DelphiRF main).
+if (!exists("revision_forecast_multi", envir = asNamespace("DelphiRF"), inherits = FALSE)) {
+  stop("this DelphiRF has no revision_forecast_multi(); install DelphiRF's main branch: ",
+       "remotes::install_github('cmu-delphi/DelphiRF')", call. = FALSE)
+}
+forecast_specs <- function(train_data, test_data, specs, n_cores, ...) {
+  DelphiRF::revision_forecast_multi(
+    train_data = train_data, test_data = test_data, specs = specs, taus = all_taus,
+    save_models = if (keep_models) "per_fit" else "none", n_cores = n_cores, ...)
+}
 issued_forecasts_path <- get_flag("issued-forecasts", "")
 issued_forecasts <- if (nzchar(issued_forecasts_path) && file.exists(issued_forecasts_path)) {
   read_with_text_geo(issued_forecasts_path)
@@ -182,8 +231,22 @@ cover_lags_below_target <- function(groups, target_lag, block) {
 lag_groups <- cover_lags_below_target(lag_groups, as.integer(schedule$target_lag[[1]]),
                                       if (temporal_resol == "weekly") 7L else 14L)
 
-location_files <- list.files(prepared_dir, pattern = "\\.(parquet|csv|csv\\.gz)$", full.names = TRUE)
-location_files <- location_files[!grepl("/(inventory|test_dates|genuine_rows|skipped_locations|cleaned_releases)\\.csv", location_files)]
+# One format only, chosen exactly as Python's core.io.triangle_files does: the
+# first suffix in the order .parquet, .csv.gz, .csv that matches any triangle
+# wins outright, so a stale export in another format cannot load a location twice.
+non_triangle_stems <- c("inventory", "test_dates", "genuine_rows", "raw_source",
+                        "skipped_locations", "cleaned_releases")
+location_files <- character(0)
+for (suffix in c(".parquet", ".csv.gz", ".csv")) {
+  candidates <- list.files(prepared_dir, full.names = TRUE)
+  candidates <- candidates[endsWith(basename(candidates), suffix)]
+  stems <- substr(basename(candidates), 1L, nchar(basename(candidates)) - nchar(suffix))
+  candidates <- candidates[!stems %in% non_triangle_stems]
+  if (length(candidates)) {
+    location_files <- candidates
+    break
+  }
+}
 if (!length(location_files)) stop("No prepared triangles found in ", prepared_dir)
 all_data <- rbindlist(lapply(location_files, function(path) {
   d <- if (grepl("\\.parquet$", path)) {
@@ -249,8 +312,8 @@ calendar_candidates <- function() {
   unique(c(base, grouped))[is_calendar_indicator(unique(c(base, grouped)))]
 }
 genuine_rows <- all_data[genuine_event == TRUE]
-constant_calendar_in_triangle <- constant_columns(as.data.frame(genuine_rows),
-                                                  calendar_candidates())
+constant_calendar_in_triangle <- constant_columns(genuine_rows, calendar_candidates())
+rm(genuine_rows)
 if (length(constant_calendar_in_triangle)) {
   message("Calendar indicators constant in the prepared triangle, excluded: ",
           paste(constant_calendar_in_triangle, collapse = ", "))
@@ -268,9 +331,10 @@ model_params <- function(train) {
   params <- unique(c(base, grouped))
   calendar <- params[is_calendar_indicator(params)]
   excluded <- union(constant_calendar_in_triangle,
-                    constant_columns(as.data.frame(train), calendar))
+                    constant_columns(train, calendar))
   setdiff(params, excluded)
 }
+effective_base_params <- model_params(all_data)
 target_column <- as.character(schedule$target_column[[1]])
 # DelphiRF's `smoothed_target` picks the response column: TRUE ->
 # log_value_target_7dav, FALSE -> log_value_target. Deriving it from the
@@ -283,6 +347,11 @@ smoothed_target <- grepl("_7dav$", target_column)
 smoothed_flag <- get_flag("smoothed-target", NA_character_)
 if (!is.na(smoothed_flag)) smoothed_target <- toupper(smoothed_flag) %in% c("TRUE","T","YES","1")
 message("smoothed_target = ", smoothed_target, " (from target_column '", target_column, "')")
+# The offset column DelphiRF uses with --revision-offset (its revision_offset_column()).
+offset_column <- if (revision_offset) {
+  if (smoothed_target) "log_value_7dav" else "log_value_raw"
+} else NULL
+if (revision_offset) message("revision_offset = TRUE (offset column ", offset_column, ")")
 if (!(target_column %in% names(all_data))) {
   stop("Schedule's target_column '", target_column, "' is not in the prepared data.")
 }
@@ -315,7 +384,7 @@ for (column in target_value_columns) {
 # Raw profile rows, used only for similarity-weighted pooling routes.
 profile_rows <- NULL
 if ("Similarity-weighted DelphiRF" %in% requested_methods) {
-  raw_input <- if (nzchar(constant_geo)) fread(raw_path) else read_with_text_geo(raw_path, geo_col)
+  raw_input <- read_with_text_geo(raw_path, if (nzchar(constant_geo)) "" else geo_col)
   if (nzchar(constant_geo)) raw_input[[geo_col]] <- constant_geo
   if (!(geo_col %in% names(raw_input))) stop("--geo-col '", geo_col, "' is not a column of ", raw_path)
   profile_value <- as.numeric(raw_input[[value_col]])
@@ -483,7 +552,7 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
     alignment_params <- model_params(train)
   }
   alignment_test <- as.data.frame(test)
-  alignment_columns <- unique(c(alignment_params, "reference_date", "lag", "report_date"))
+  alignment_columns <- unique(c(alignment_params, offset_column, "reference_date", "lag", "report_date"))
   alignment_columns <- alignment_columns[alignment_columns %in% names(alignment_test)]
   aligned_test <- test[stats::complete.cases(alignment_test[, alignment_columns, drop = FALSE]), ]
   basic_columns <- c("reference_date", "lag", "report_date")
@@ -496,7 +565,7 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
   key <- paste(method, "origin", origin_key, "g", gsub("-", "_", group),
                "p", make.names(pool_id), sep = "_")
   result <- tryCatch(
-    DelphiRF::revision_forecast(
+    do.call(DelphiRF::revision_forecast, c(list(
       train_data = as.data.frame(train), test_data = as.data.frame(test),
       params_list = alignment_params,
       taus = experiment_taus, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
@@ -511,7 +580,7 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
       # A train-only fit saves the model without forecasting.
       make_predictions = !train_only,
       model_backend = model_backend
-    ), error = function(e) {
+    ), offset_args)), error = function(e) {
       record_failure(method, fold, group, pool_id, if (train_only) 0L else nrow(test),
                      conditionMessage(e), train_only)
     }
@@ -601,6 +670,19 @@ collect_predictions <- function(result, alignment_candidates, test_meta, method,
   out
 }
 
+# Quantile-specific pools: keep only the quantiles this pool serves (a pool
+# that does not serve the median leaves `prediction` empty; it is rebuilt from
+# q0.5 after all pools are combined).
+keep_tau <- function(z, taus) {
+  z <- as.data.table(z)
+  qcols <- grep("^q[0-9.]+(_working)?$", names(z), value = TRUE)
+  keep <- paste0("q", vapply(taus, format, "", trim = TRUE, scientific = FALSE))
+  drop <- setdiff(qcols, c(keep, paste0(keep, "_working")))
+  if (length(drop)) z[, (drop) := NULL]
+  if (!any(abs(taus - 0.5) < 1e-9)) z[, c("prediction", "prediction_working") := NA_real_]
+  z
+}
+
 out <- list()
 fold_ids <- if (is.na(only_fold)) seq_len(nrow(schedule)) else only_fold
 
@@ -614,29 +696,71 @@ close_fold <- function() {
     fold = if ("fold_id" %in% names(schedule)) schedule$fold_id[[open_fold$fold]] else open_fold$fold,
     cutoff = as.Date(schedule$test_date[[open_fold$fold]]),
     seconds = proc.time()[["elapsed"]] - open_fold$started)
+  write_origin_predictions(open_fold$fold, open_fold$first)  # after the timing: not fitting time
   open_fold <<- NULL
+}
+
+# Rows of one or more origins as written: with per-quantile pools, one row per case whose
+# quantiles come from each quantile's pool, sorted per case. Rows are grouped within an origin
+# (the keys include fold), so the origins' files together hold the same rows as the full file.
+assemble_predictions <- function(parts) {
+  result <- rbindlist(parts, fill = TRUE)
+  if (quantile_pools) {
+    # One row per case: each quantile comes from that quantile's pool. Then
+    # sort the quantiles per case (DelphiRF's within-fit sorting is off).
+    keys <- c("method", "fold", "cutoff", "geo_value", "reference_date", "report_date", "lag",
+              "target_date")
+    first_value <- function(x) { x <- x[!is.na(x)]; if (length(x)) x[[1L]] else NA_real_ }
+    result <- result[, lapply(.SD, first_value), by = keys]
+    qn <- paste0("q", vapply(all_taus, format, "", trim = TRUE, scientific = FALSE))
+    for (cols in list(qn, paste0(qn, "_working"))) {
+      cols <- intersect(cols, names(result))
+      if (!length(cols)) next
+      m <- sort_case_quantiles(result[, ..cols])
+      result[, (cols) := as.data.table(m)]
+    }
+    result[, prediction := q0.5]
+    if ("q0.5_working" %in% names(result)) result[, prediction_working := q0.5_working]
+  }
+  result
+}
+
+# Each origin's predictions are written as soon as its fits finish, to
+# OUTPUT.by_origin/origin_NNN.csv.gz, so a long backtest can be checked (and its finished
+# origins kept) while it runs. The combined OUTPUT is written at the end as before.
+origin_dir <- if (is.na(origin_dir_flag)) paste0(output_path, ".by_origin") else origin_dir_flag
+write_origin_predictions <- function(fold, first) {
+  if (length(out) < first) return(invisible())
+  label <- if ("fold_id" %in% names(schedule)) schedule$fold_id[[fold]] else fold
+  dir.create(origin_dir, showWarnings = FALSE, recursive = TRUE)
+  part <- file.path(origin_dir, sprintf("origin_%03d.csv.gz", as.integer(label)))
+  fwrite(assemble_predictions(out[first:length(out)]), paste0(part, ".tmp"), compress = "gzip")
+  file.rename(paste0(part, ".tmp"), part)
+  invisible()
 }
 
 for (fold in fold_ids) {
   close_fold()
-  open_fold <- list(fold = fold, started = proc.time()[["elapsed"]])
+  open_fold <- list(fold = fold, started = proc.time()[["elapsed"]], first = length(out) + 1L)
   cutoff <- schedule$test_date[[fold]]
   next_cutoff <- if ("testing_days" %in% names(schedule) &&
                      is.finite(schedule$testing_days[[fold]])) {
     cutoff + as.integer(schedule$testing_days[[fold]])
   } else if (fold < nrow(schedule)) schedule$test_date[[fold + 1L]] else
     as.Date(schedule$experiment_end_date[[fold]])
-  visible <- all_data[report_date < next_cutoff]
   # The forecast context of this origin: for every location and lag, the
   # latest row reported on or before the cutoff, whether or not its target has
   # matured or it is a genuine release. Training weights are measured from it.
-  anchors <- DelphiRF::create_weight_anchors(as.data.frame(all_data), cutoff,
-                                             by = "geo_value")
-  training <- visible[
+  anchor_columns <- c("geo_value", "report_date", "lag", "log_value_7dav",
+                      "log_value_7dav_lag7")
+  anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]
+  anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")
+  rm(anchor_source)
+  training <- all_data[
     # The update ingests the current day's release before fitting. Targets
     # observable on the origin date are therefore valid training outcomes;
     # report-state feature rows released on the origin are also observable.
-    report_date <= cutoff & target_date <= cutoff &
+    report_date < next_cutoff & report_date <= cutoff & target_date <= cutoff &
       target_date > cutoff - schedule$training_days[[fold]] &
       !is.na(get(target_column)) & is.finite(value_7dav)
   ]
@@ -644,8 +768,8 @@ for (fold in fold_ids) {
   # A reference date whose trailing 7-day window is still incomplete has no
   # 7-day-average features (DelphiRF leaves them missing), so it can neither
   # train nor be forecast; build_cases drops the same rows.
-  testing <- visible[report_date >= cutoff & report_date < next_cutoff &
-                       is.finite(value_7dav)]
+  testing <- all_data[report_date >= cutoff & report_date < next_cutoff &
+                        is.finite(value_7dav)]
   if (genuine_testing) testing <- testing[genuine_event == TRUE]
   if (unresolved_only) {
     # Unresolved: the stored target date is after the as-of date recorded at
@@ -665,6 +789,12 @@ for (fold in fold_ids) {
       testing <- testing[!issued, on = .(geo_value, reference_date, report_date, lag)]
     }
   }
+  # A by-origin run starts one R process for one fold. Once its anchors and two working subsets
+  # exist, the complete triangle is dead weight during fitting; provenance uses the cached params.
+  if (length(fold_ids) == 1L) {
+    rm(all_data)
+    invisible(gc(FALSE))
+  }
   if (!nrow(training)) next
   # RevRoute persists every pool at its scheduled origin even when no report
   # is released that day.  An empty test set therefore means train-only for
@@ -679,7 +809,233 @@ for (fold in fold_ids) {
     )
   } else NULL
 
-  if ("RevRoute DelphiRF" %in% requested_methods) {
+  if ("RevRoute DelphiRF" %in% requested_methods && quantile_pools) {
+    # Per-quantile pools. Each distinct learned pool (same learned members, hence
+    # the same training rows) is fitted once, with every quantile whose partition
+    # contains it plus the median, which DelphiRF requires. The tasks a pool serves
+    # (learned members plus test tasks missing from that quantile's partition) can
+    # differ between quantiles; the fit forecasts their union and each quantile keeps
+    # only its own tasks.
+    pool_cutoff <- as.Date(schedule$test_date[[fold]])
+    fp_all <- if ("cutoff" %in% names(pool_assignments)) {
+      pool_assignments[as.Date(cutoff) == pool_cutoff]
+    } else {
+      pool_assignments[pool_assignments[["fold"]] == fold]
+    }
+    if (!nrow(fp_all)) stop("No RevRoute task pools for fold ", fold)
+    test_tasks <- unique(testing[, .(geo_value = as.character(geo_value), lag = as.integer(lag))])
+    specs <- list()
+    for (pool_tau in pool_taus) {
+      fold_pools <- fp_all[abs(tau - pool_tau) < 1e-9, .(geo_value, lag, pool, threshold)]
+      learned_pools <- copy(fold_pools)
+      missing_tasks <- test_tasks[!fold_pools, on = .(geo_value, lag)]
+      if (nrow(missing_tasks)) {
+        # Same choice as the single-partition path: same location, nearest
+        # lag, first row on ties; a new location takes the nearest lag overall.
+        fp <- copy(fold_pools)[, row_id := .I]
+        cand <- merge(missing_tasks, fp, by = "geo_value", suffixes = c("", ".pool"),
+                      allow.cartesian = TRUE)
+        cand[, d := abs(lag.pool - lag)]
+        setorder(cand, geo_value, lag, d, row_id)
+        chosen <- cand[, .SD[1L], by = .(geo_value, lag)][, .(geo_value, lag, pool, threshold)]
+        rest <- missing_tasks[!chosen, on = .(geo_value, lag)]
+        rest_rows <- lapply(seq_len(nrow(rest)), function(i) {
+          task <- rest[i]
+          pick <- fold_pools[which.min(abs(fold_pools$lag - task$lag))]
+          data.table(geo_value = task$geo_value, lag = task$lag, pool = pick$pool,
+                     threshold = pick$threshold)
+        })
+        fold_pools <- unique(rbindlist(c(list(fold_pools, chosen), rest_rows), fill = TRUE),
+                             by = c("geo_value", "lag"))
+      }
+      lk <- learned_pools[order(geo_value, lag),
+                          .(learned_key = paste(geo_value, lag, sep = ":", collapse = ",")), by = pool]
+      ak <- fold_pools[order(geo_value, lag),
+                       .(assigned_key = paste(geo_value, lag, sep = ":", collapse = ",")), by = pool]
+      keys <- merge(ak, lk, by = "pool", all.x = TRUE)
+      for (i in seq_len(nrow(keys))) {
+        key <- keys$learned_key[i]
+        pid <- keys$pool[i]
+        if (is.null(specs[[key]])) {
+          specs[[key]] <- list(
+            learned = learned_pools[pool == pid, .(geo_value, lag)],
+            label = paste0("revroute_", pid, "_t", pool_tau), taus = numeric(0),
+            served = list(), served_key = character(0))
+        }
+        specs[[key]]$taus <- c(specs[[key]]$taus, pool_tau)
+        specs[[key]]$served[[length(specs[[key]]$served) + 1L]] <- fold_pools[pool == pid, .(geo_value, lag)]
+        specs[[key]]$served_key <- c(specs[[key]]$served_key, keys$assigned_key[i])
+      }
+    }
+    # Weights once per origin: add_weights_related is row-wise, so weighting
+    # the whole training frame gives every row the value a per-pool call would.
+    # Rows keyed by (geo_value, lag) give each pool's rows in the order of
+    # merge(training, members).
+    w_key <- as.data.table(DelphiRF::add_weights_related(as.data.frame(training), anchors))
+    # Preserve the pre-key row order for the two sparse-pool fallbacks.  The
+    # previous implementation selected those rows before mapping them into the
+    # keyed table; keeping two integer vectors retains that exact fit order
+    # without retaining a second copy of the weighted training table.
+    original_lag <- w_key$lag[]
+    w_key[, .original_row := .I]
+    setkeyv(w_key, c("geo_value", "lag"))
+    pos_in_key <- integer(nrow(w_key))
+    pos_in_key[w_key$.original_row] <- seq_len(nrow(w_key))
+    w_key[, .original_row := NULL]
+    # model_params() reads only lag and the calendar indicators.
+    mp_cols <- c("lag", names(w_key)[is_calendar_indicator(names(w_key))])
+    t_key <- copy(testing)[, .row_t := .I]
+    setkeyv(t_key, c("geo_value", "lag"))
+    origin_key <- format(as.Date(schedule$test_date[[fold]]), "%Y%m%d")
+    method <- "RevRoute DelphiRF"; group <- "pool"
+    jobs <- list(); fit_specs <- list()
+    latest_origin <- identical(as.integer(fold),
+                               as.integer(if (is.na(latest_fold)) max(fold_ids) else latest_fold))
+    n_skipped_train_only <- 0L
+    for (sp in specs) {
+      fit_taus <- sort(unique(c(sp$taus, 0.5)))
+      members <- unique(sp$learned)
+      setorderv(members, c("geo_value", "lag"))
+      train_rows <- w_key[members, on = c("geo_value", "lag"), nomatch = NULL, which = TRUE]
+      # Every task this fit serves at any of its quantiles.
+      sp$assigned <- unique(rbindlist(sp$served)[, .(geo_value, lag)])
+      assigned <- copy(sp$assigned)
+      setorderv(assigned, c("geo_value", "lag"))
+      test_rows <- t_key[assigned, on = c("geo_value", "lag"), nomatch = NULL]$.row_t
+      pool_test <- testing[test_rows]
+      setcolorder(pool_test, c("geo_value", "lag"))
+      train_only <- !nrow(pool_test)
+      # A pool with no test rows forecasts nothing here. Its model is needed only
+      # if a later release can still be forecast from this origin, which is true
+      # only of the latest origin of the run (the deployed one; an update runs
+      # just that origin). Earlier origins skip these fits.
+      if (train_only && (!latest_origin || !keep_models)) {
+        n_skipped_train_only <- n_skipped_train_only + 1L; next
+      }
+      # Fewer than 10 rows from the learned members: widen to every training row at the lags
+      # assigned to this fit (learned members and attached test tasks), whether or not each of
+      # those lags has a test row at this origin; then, if still sparse, to all rows.
+      fallback_lags <- unique(sp$assigned$lag)
+      if (length(train_rows) < 10L) {
+        train_rows <- pos_in_key[which(original_lag %in% fallback_lags)]
+      }
+      if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_along(original_lag)]
+      pool_train <- w_key[train_rows, ..mp_cols]
+      # revision_forecast takes a test frame even when predictions are
+      # disabled; a training row (all columns) supplies it and is never forecast.
+      test <- if (train_only) w_key[train_rows[1L]] else pool_test
+      if (nrow(pool_train) < 10L) {
+        record_failure(method, fold, group, sp$label, if (train_only) 0L else nrow(test),
+                       paste0("fewer than 10 training rows (", nrow(pool_train), ")"), train_only)
+        next
+      }
+      # As fit_one(): the test rows DelphiRF will keep, to map predictions back.
+      test_meta <- data.frame(
+        geo_value = as.character(test$geo_value), reference_date = test$reference_date,
+        report_date = test$report_date, lag = test$lag, target_date = test$target_date,
+        stringsAsFactors = FALSE)
+      alignment_params <- model_params(pool_train)
+      alignment_test <- as.data.frame(test)
+      alignment_columns <- unique(c(alignment_params, offset_column, "reference_date", "lag", "report_date"))
+      alignment_columns <- alignment_columns[alignment_columns %in% names(alignment_test)]
+      aligned_test <- test[stats::complete.cases(alignment_test[, alignment_columns, drop = FALSE]), ]
+      basic_columns <- c("reference_date", "lag", "report_date")
+      basic_aligned_test <- test[stats::complete.cases(as.data.frame(test)[, basic_columns, drop = FALSE]), ,
+                                 drop = FALSE]
+      alignment_keys <- c("geo_value", basic_columns)
+      aligned_test <- as.data.frame(aligned_test)[, alignment_keys, drop = FALSE]
+      basic_aligned_test <- as.data.frame(basic_aligned_test)[, alignment_keys, drop = FALSE]
+      key <- paste(method, "origin", origin_key, "g", gsub("-", "_", group),
+                   "p", make.names(sp$label), sep = "_")
+      # Quantiles that serve the same tasks share one output frame (with no missing
+      # tasks, all of the fit's quantiles do).
+      served_groups <- lapply(split(seq_along(sp$taus), factor(sp$served_key, levels = unique(sp$served_key))),
+                              function(j) list(taus = sp$taus[j], tasks = sp$served[[j[1L]]]))
+      jobs[[length(jobs) + 1L]] <- list(
+        taus = sp$taus, served_groups = served_groups, fit_taus = fit_taus, train_only = train_only,
+        n_test = nrow(test),
+        pool_id = sp$label, test_meta = test_meta, aligned_test = aligned_test,
+        basic_aligned_test = basic_aligned_test)
+      fit_specs[[length(fit_specs) + 1L]] <- list(
+        train_rows = train_rows, test_rows = if (train_only) integer(0) else test_rows,
+        taus = fit_taus, params_list = alignment_params, geo = key,
+        test_lag_group = group, make_predictions = !train_only)
+    }
+    rm(original_lag, pos_in_key)
+    # All keyed lookups are complete. DelphiRF's multi-fit path reads only the union of model,
+    # response, date and fitting-contract columns; remove everything else by reference before the
+    # table crosses the fitting boundary.
+    fit_params <- unique(unlist(lapply(fit_specs, function(sp) sp$params_list), use.names = FALSE))
+    fit_train_columns <- intersect(names(w_key), unique(c(
+      "reference_date", "lag", "report_date", "target_date", target_column, offset_column,
+      "value_slope_diff", "value_7dav_diff", "target_lag", "ref_7dav_value",
+      "ref_slope_value", fit_params)))
+    drop_train_columns <- setdiff(names(w_key), fit_train_columns)
+    if (length(drop_train_columns)) w_key[, (drop_train_columns) := NULL]
+    fit_test_columns <- intersect(names(testing), unique(c(
+      "geo_value", "reference_date", "lag", "report_date", target_column, offset_column,
+      fit_params)))
+    if (identical(requested_methods, "RevRoute DelphiRF")) {
+      testing_fit <- testing
+      drop_test_columns <- setdiff(names(testing_fit), fit_test_columns)
+      if (length(drop_test_columns)) testing_fit[, (drop_test_columns) := NULL]
+      rm(testing)
+    } else {
+      testing_fit <- testing[, ..fit_test_columns]
+    }
+    # Dropping data.table's class by reference avoids another complete conversion copy.
+    setDF(w_key)
+    setDF(testing_fit)
+    if (identical(requested_methods, "RevRoute DelphiRF")) {
+      rm(training)
+      rm(list = intersect(c("t_key", "pool_train", "pool_test", "test", "fp_all", "specs"), ls()))
+      if (length(fold_ids) == 1L) rm(pool_assignments)
+      invisible(gc(FALSE))
+    }
+    results <- if (length(fit_specs)) do.call(forecast_specs, c(list(
+      train_data = w_key, test_data = testing_fit, specs = fit_specs,
+      n_cores = fit_cores, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
+      temporal_resol = temporal_resol, lambda = .1, gamma = .1, lp_solver = lp_solver,
+      value_type = value_type, working_scale = working_scale, model_save_dir = model_save_dir,
+      indicator = "revroute_comparator", signal = method,
+      training_end_date = as.character(schedule$test_date[[fold]]),
+      training_days = schedule$training_days[[fold]],
+      train_models = identical(model_mode, "train"), model_backend = model_backend),
+      offset_args)) else list()
+    for (i in seq_along(jobs)) {
+      jb <- jobs[[i]]; result <- results[[i]]
+      experiment_taus <- jb$fit_taus  # collect_predictions() reads the taus of this fit
+      if (inherits(result, "error")) {
+        result <- record_failure(method, fold, group, jb$pool_id, if (jb$train_only) 0L else jb$n_test,
+                                 conditionMessage(result), jb$train_only)
+      }
+      if (jb$train_only) next
+      dropped <- attr(result, "dropped_test_rows")
+      if (!is.null(dropped) && nrow(dropped)) record_dropped(dropped, method, fold, group, jb$pool_id)
+      if (is.null(result) || !nrow(result)) next
+      z <- tryCatch(collect_predictions(
+        result, list(feature_complete = jb$aligned_test, basic_complete = jb$basic_aligned_test),
+        jb$test_meta, method, fold),
+        error = function(e) record_failure(method, fold, group, jb$pool_id, jb$n_test,
+                                           conditionMessage(e), FALSE))
+      if (is.null(z)) next
+      if (length(jb$served_groups) == 1L) {
+        out[[length(out) + 1L]] <- keep_tau(z, jb$taus)
+      } else {
+        z <- as.data.table(z)
+        for (grp in jb$served_groups) {
+          tasks <- unique(grp$tasks[, .(geo_value = as.character(geo_value), lag = as.integer(lag))])
+          zg <- z[tasks, on = .(geo_value, lag), nomatch = NULL]
+          if (nrow(zg)) out[[length(out) + 1L]] <- keep_tau(zg, grp$taus)
+        }
+      }
+    }
+    if (n_skipped_train_only) {
+      message("  fold ", fold, ": skipped ", n_skipped_train_only,
+              " pool fit(s) without test rows (only the latest origin keeps them)")
+    }
+    experiment_taus <- all_taus
+  } else if ("RevRoute DelphiRF" %in% requested_methods) {
     if (is.null(pool_assignments)) {
       stop("RevRoute DelphiRF requires --revroute-pools generated by the RevRoute stage.")
     }
@@ -724,8 +1080,8 @@ for (fold in fold_ids) {
     # pools have no forecast row in the archive yet; train those pools now so
     # a later release can remain prediction-only instead of fitting a model
     # after the origin at which its parameters were supposed to be frozen.
-    untested_pools <- setdiff(sort(unique(fold_pools$pool)),
-                              sort(unique(test_pooled$pool)))
+    untested_pools <- if (keep_models) setdiff(sort(unique(fold_pools$pool)),
+                                               sort(unique(test_pooled$pool))) else integer(0)
     for (pool_id in untested_pools) {
       pool_train <- train_pooled[pool == pool_id]
       pool_lags <- unique(fold_pools[pool == pool_id]$lag)
@@ -748,7 +1104,7 @@ for (fold in fold_ids) {
     if (!is.null(z)) out[[length(out) + 1L]] <- z
   }
 
-  for (group in lag_groups) {
+  if (any(c("Naive DelphiRF", "Similarity-weighted DelphiRF") %in% requested_methods)) for (group in lag_groups) {
     bounds <- parse_group(group)
     train_group <- training[lag >= bounds[[1]] - 1L & lag <= bounds[[2]] + 1L]
     test_group <- testing[lag >= bounds[[1]] & lag <= bounds[[2]]]
@@ -794,13 +1150,18 @@ if (!length(out)) {
     result[[paste0("q", format(tau, trim = TRUE, scientific = FALSE))]] <- numeric()
   }
 } else {
-  result <- rbindlist(out, fill = TRUE)
+  result <- assemble_predictions(out)
 }
+# Written to a temporary file and renamed, so a reader never sees a partial file. In one-origin-at-
+# a-time mode the main output is the same path as the origin file write_origin_predictions has already
+# written; a non-atomic rewrite here let a concurrent reader score a truncated file.
+output_tmp <- paste0(output_path, ".tmp")
 if (grepl("\\.gz$", output_path)) {
-  fwrite(result, output_path, compress = "gzip")
+  fwrite(result, output_tmp, compress = "gzip")
 } else {
-  fwrite(result, output_path)
+  fwrite(result, output_tmp)
 }
+if (!file.rename(output_tmp, output_path)) stop("could not move ", output_tmp, " to ", output_path)
 message("Wrote ", nrow(result), " comparator rows to ", output_path)
 failure_table <- if (length(fit_failures)) rbindlist(fit_failures, fill = TRUE) else
   data.table(method = character(), fold = integer(), group = character(),
@@ -836,7 +1197,8 @@ jsonlite::write_json(list(
   genuine_training = genuine_training,
   genuine_testing = genuine_testing,
   model_backend = model_backend,
-  model_save_dir = model_save_dir,
+  model_save_dir = if (keep_models) model_save_dir else NA_character_,
+  models_saved = keep_models,
   model_mode = model_mode,
   fit_status = if (prediction_failures) "partial_failure" else "complete",
   fit_failure_count = prediction_failures,
@@ -850,6 +1212,6 @@ jsonlite::write_json(list(
   fold_seconds_file = fold_timing_path,
   weekday_groups = weekday_groups,
   calendar_indicators_constant_in_triangle = I(constant_calendar_in_triangle),
-  effective_base_params = model_params(as.data.frame(all_data)),
+  effective_base_params = effective_base_params,
   taus = experiment_taus
 ), paste0(output_path, ".provenance.json"), auto_unbox = TRUE, pretty = TRUE)

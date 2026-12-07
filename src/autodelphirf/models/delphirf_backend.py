@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 from time import perf_counter
 from uuid import uuid4
 import warnings
@@ -24,12 +26,46 @@ def _preparation_metadata(prepared_dir: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def warn_incomplete(provenance: dict, output: Path) -> None:
+    """Warn about failed fits and unforecast test rows recorded in a DelphiRF provenance."""
+    failure_count = int(provenance.get("fit_failure_count", 0))
+    if failure_count:
+        failure_file = provenance.get("fit_failures_file", str(output) + ".fit_failures.csv")
+        warnings.warn(
+            f"DelphiRF completed with {failure_count} failed fit(s); "
+            f"predictions are incomplete. Details: {failure_file}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    dropped_count = int(provenance.get("dropped_test_row_count", 0))
+    if dropped_count:
+        dropped_file = provenance.get("dropped_test_rows_file",
+                                      str(output) + ".dropped_test_rows.csv")
+        warnings.warn(
+            f"DelphiRF left {dropped_count} test row(s) unforecast because a predictor is "
+            f"missing; they are reported as unavailable. Details: {dropped_file}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
 def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                     method_labels: dict[str, str], output: Path,
                     pools: Path | None = None, *, model_dir: Path | None = None,
                     model_mode: str = "train", issued_forecasts: Path | None = None,
-                    unresolved_only: bool = False) -> tuple[Path, float, dict]:
-    """Fit already-resolved method strategies with the installed DelphiRF package."""
+                    unresolved_only: bool = False, latest_fold: int | None = None,
+                    origin_dir: Path | None = None, save_models: bool = True) -> tuple[Path, float, dict]:
+    """Fit already-resolved method strategies with the installed DelphiRF package.
+
+    Each origin's predictions are also written, as soon as its fits finish, to
+    ``origin_dir`` (default ``OUTPUT.by_origin``) as ``origin_NNN.csv.gz``. ``latest_fold``
+    names the origin whose train-only pool fits are kept (default: the last origin of this
+    call); a backtest run one origin at a time passes the schedule's last origin.
+
+    ``save_models`` (default True) keeps the fitted models in ``model_dir`` for later updates. False keeps
+    none: DelphiRF saves nothing it need not, any file it must write goes to a temporary folder removed
+    after the fit, and fits that would only save a model for later are skipped. Forecasts are the same.
+    """
     if not method_labels:
         raise ValueError("at least one DelphiRF method is required")
     metadata = _preparation_metadata(config.prepared_dir)
@@ -52,9 +88,14 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     genuine_testing = bool(getattr(config, "genuine_testing", True))
     if model_mode not in {"train", "auto"}:
         raise ValueError("model_mode must be 'train' or 'auto'")
-    default_model_dir = Path(getattr(config, "output_dir", Path(output).parent)) / "models"
-    model_dir = Path(model_dir or default_model_dir).resolve()
-    model_dir.mkdir(parents=True, exist_ok=True)
+    if not save_models and model_mode != "train":
+        raise ValueError("model_mode 'auto' reuses saved models, so it needs save_models=True")
+    if save_models:
+        default_model_dir = Path(getattr(config, "output_dir", Path(output).parent)) / "models"
+        model_dir = Path(model_dir or default_model_dir).resolve()
+        model_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        model_dir = Path(tempfile.mkdtemp(prefix="autodelphirf_models_"))
     command = [rscript_executable(), str(resource_path("train_delphirf.R")),
                str(config.prepared_dir), str(raw),
                str(Path(config.prepared_dir) / config.schedule_file), str(output),
@@ -68,11 +109,15 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                "--genuine-training", str(genuine_training).lower(),
                "--genuine-testing", str(genuine_testing).lower(),
                "--model-save-dir", str(model_dir), "--model-mode", model_mode,
+               "--save-models", "true" if save_models else "false",
                "--taus", ".01,.025,.1,.25,.5,.75,.9,.975,.99"]
     if len(resolved["value_cols"]) > 1:
         command += ["--denom-col", resolved["value_cols"][1]]
     if pools is not None:
-        command += ["--revroute-pools", str(pools)]
+        command += ["--revroute-pools", str(pools),
+                    "--fit-cores", str(int(getattr(config, "revroute_fit_cores", 1)))]
+    if getattr(config, "delphirf_revision_offset", False):
+        command += ["--revision-offset", "true"]
     if issued_forecasts is not None:
         command += ["--issued-forecasts", str(issued_forecasts)]
     if unresolved_only:
@@ -85,13 +130,21 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
         if len(folds) != 1:
             raise ValueError("a selected update schedule must contain exactly one origin")
         command += ["--fold", str(int(folds[0]))]
+    if latest_fold is not None:
+        command += ["--latest-fold", str(int(latest_fold))]
+    if origin_dir is not None:
+        command += ["--origin-dir", str(origin_dir)]
     log_dir = Path(output).parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     log_path = log_dir / f"delphirf_{stamp}_{uuid4().hex[:8]}.log"
     began = perf_counter()
-    with log_path.open("w", encoding="utf-8") as log:
-        result = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            result = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT)
+    finally:
+        if not save_models:
+            shutil.rmtree(model_dir, ignore_errors=True)
     if result.returncode:
         raise PreparationError(
             f"DelphiRF model training failed (Rscript exit {result.returncode}); "
@@ -99,29 +152,12 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     seconds = perf_counter() - began
     provenance_path = Path(str(output) + ".provenance.json")
     provenance = json.loads(provenance_path.read_text()) if provenance_path.is_file() else {}
-    provenance["model_save_dir"] = str(model_dir)
+    provenance["model_save_dir"] = str(model_dir) if save_models else None
+    provenance["models_saved"] = save_models
     provenance["model_mode"] = model_mode
     provenance["training_log_file"] = str(log_path)
-    failure_count = int(provenance.get("fit_failure_count", 0))
-    if failure_count:
-        failure_file = provenance.get("fit_failures_file", str(output) + ".fit_failures.csv")
-        warnings.warn(
-            f"DelphiRF completed with {failure_count} failed fit(s); "
-            f"predictions are incomplete. Details: {failure_file}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    dropped_count = int(provenance.get("dropped_test_row_count", 0))
-    if dropped_count:
-        dropped_file = provenance.get("dropped_test_rows_file",
-                                      str(output) + ".dropped_test_rows.csv")
-        warnings.warn(
-            f"DelphiRF left {dropped_count} test row(s) unforecast because a predictor is "
-            f"missing; they are reported as unavailable. Details: {dropped_file}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    warn_incomplete(provenance, output)
     return Path(output), seconds, provenance
 
 
-__all__ = ["train_delphirf"]
+__all__ = ["train_delphirf", "warn_incomplete"]

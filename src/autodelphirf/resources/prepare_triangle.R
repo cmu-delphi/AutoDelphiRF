@@ -18,29 +18,37 @@ suppressPackageStartupMessages({
 })
 
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 1) stop("usage: prepare_triangle.R SPEC_JSON", call. = FALSE)
+if (!length(args) %in% 1:2) stop("usage: prepare_triangle.R SPEC_JSON [WORKERS]", call. = FALSE)
 spec <- fromJSON(args[[1]], simplifyVector = TRUE)
+# Processes preparing locations in parallel (forked; 1 = in turn). Runtime only:
+# every location is prepared and written exactly as in turn.
+prepare_workers <- if (length(args) == 2) as.integer(args[[2]]) else 1L
+if (is.na(prepare_workers) || prepare_workers < 1L) {
+  stop("WORKERS must be a positive integer", call. = FALSE)
+}
 
 # --- DelphiRF -------------------------------------------------------------
 # Always the DelphiRF installed in R's library, never a source checkout, so the
 # triangle is built by the same package version that trains the models.
 if (!requireNamespace("DelphiRF", quietly = TRUE)) {
   stop("DelphiRF is not installed; install it as the AutoDelphiRF README describes, e.g. ",
-       "remotes::install_github('cmu-delphi/DelphiRF@refactor-clean').", call. = FALSE)
+       "remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
 }
 suppressPackageStartupMessages(library(DelphiRF))
 
 preprocess <- DelphiRF::data_preprocessing
+# The triangle keeps only the archive's own reference dates (see
+# drop_synthetic_reference_dates() below); real_reference_dates_only builds only those.
 # revision_start_lag: revision magnitudes are measured from the initial report
 # (l_min, Ch. 2), not from the lag-0 row that grid completion fills in.
 required_arguments <- c("ref_lag", "lagged_term_list", "value_type", "temporal_resol",
-                        "smoothed", "revision_start_lag")
+                        "smoothed", "revision_start_lag", "real_reference_dates_only")
 missing_arguments <- setdiff(required_arguments, names(formals(preprocess)))
 if (length(missing_arguments) > 0) {
   stop("the available DelphiRF::data_preprocessing() does not accept: ",
        paste(missing_arguments, collapse = ", "),
-       ". This is an older DelphiRF than AutoDelphiRF requires; reinstall it as the ",
-       "AutoDelphiRF README describes.", call. = FALSE)
+       ". This is an older DelphiRF than AutoDelphiRF requires; install DelphiRF's main branch: ",
+       "remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
 }
 
 normalize_weekly <- NULL
@@ -49,7 +57,7 @@ if (identical(spec$temporal_resol, "weekly")) {
                                error = function(e) NULL)
   if (is.null(normalize_weekly)) {
     stop("a weekly archive needs DelphiRF's normalize_weekly_observations(), which this ",
-         "DelphiRF install does not provide. Install a current DelphiRF release.",
+         "DelphiRF install does not provide. Install DelphiRF's main branch.",
          call. = FALSE)
   }
 }
@@ -60,6 +68,23 @@ if (identical(spec$temporal_resol, "weekly")) {
 read_archive <- function(path, geo_col = NULL) {
   text <- if (!is.null(geo_col) && nzchar(geo_col)) setNames(list(geo_col), "character") else NULL
   if (requireNamespace("data.table", quietly = TRUE)) {
+    # fread opens a gzipped archive only through R.utils. Without it, the file is
+    # decompressed with base R to a temporary CSV that fread then reads, so the
+    # parsed archive is exactly what fread gives for the uncompressed file.
+    if (grepl("\\.gz$", path, ignore.case = TRUE) && !requireNamespace("R.utils", quietly = TRUE)) {
+      plain <- tempfile(fileext = ".csv")
+      on.exit(unlink(plain), add = TRUE)
+      source <- gzfile(path, "rb")
+      target <- file(plain, "wb")
+      repeat {
+        chunk <- readBin(source, "raw", n = 16L * 1024L * 1024L)
+        if (!length(chunk)) break
+        writeBin(chunk, target)
+      }
+      close(source)
+      close(target)
+      path <- plain
+    }
     return(as.data.frame(data.table::fread(path, showProgress = FALSE, colClasses = text)))
   }
   utils::read.csv(path, stringsAsFactors = FALSE,
@@ -94,9 +119,12 @@ if (is.null(spec$raw_contract_version) ||
 # is ignored, never converted. Anything else is invalid (removed below), not
 # an error. Python's calendar_dates() applies the same rule.
 calendar_dates <- function(values) {
-  text <- trimws(as.character(values))
+  # Parsed once per distinct value (an archive repeats few dates over many rows)
+  # and mapped back to the rows; the same dates as parsing every row.
+  distinct <- unique(values)
+  text <- trimws(as.character(distinct))
   text[!grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}($|[T ])", text)] <- NA_character_
-  as.Date(substr(text, 1L, 10L), format = "%Y-%m-%d")
+  as.Date(substr(text, 1L, 10L), format = "%Y-%m-%d")[match(values, distinct)]
 }
 raw_all[[reference_col]] <- calendar_dates(raw_all[[reference_col]])
 raw_all[[report_col]] <- calendar_dates(raw_all[[report_col]])
@@ -170,8 +198,12 @@ raw_all <- keep_rows(raw_all, raw_all$lag <= effective_max_lag, "over_lag_limit_
 # Several rows for one (location, reference date, report date) are one release
 # reported more than once. Keep the last in file order, the same rule as the
 # Python diagnosis (drop_duplicates(keep="last")), so DelphiRF sees one value.
-raw_all <- keep_rows(raw_all, !duplicated(raw_all[, c("geo_value", reference_col, report_col)],
-                                          fromLast = TRUE),
+release_keys <- raw_all[, c("geo_value", reference_col, report_col)]
+# data.table's duplicated() flags the same rows without pasting every row into a string.
+if (requireNamespace("data.table", quietly = TRUE)) {
+  release_keys <- data.table::as.data.table(release_keys)
+}
+raw_all <- keep_rows(raw_all, !duplicated(release_keys, fromLast = TRUE),
                      "duplicate_rows_removed")
 audit$retained_rows <- nrow(raw_all)
 audit$retained_locations <- length(unique(raw_all$geo_value))
@@ -258,8 +290,14 @@ if (nrow(raw_all) == 0) {
 output_dir <- spec$output_dir
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
+# CSV is the default and needs no extra package; Parquet is opt-in and needs
+# the R package arrow (and pyarrow or R arrow to read the triangles back).
+triangle_format <- if (is.null(spec$triangle_format)) "csv" else spec$triangle_format
+if (!triangle_format %in% c("csv", "parquet")) {
+  stop("triangle_format must be \"csv\" or \"parquet\", not ", triangle_format, call. = FALSE)
+}
 write_triangle <- function(frame, stem) {
-  if (identical(spec$triangle_format, "csv")) {
+  if (identical(triangle_format, "csv")) {
     path <- file.path(output_dir, paste0(stem, ".csv.gz"))
     utils::write.csv(frame, gzfile(path), row.names = FALSE)
     return(path)
@@ -268,9 +306,9 @@ write_triangle <- function(frame, stem) {
   arrow::write_parquet(frame, path, compression = "zstd")
   path
 }
-if (!identical(spec$triangle_format, "csv") && !requireNamespace("arrow", quietly = TRUE)) {
-  stop("writing Parquet triangles needs the 'arrow' R package; install it, or pass ",
-       "--triangle-format csv.", call. = FALSE)
+if (identical(triangle_format, "parquet") && !requireNamespace("arrow", quietly = TRUE)) {
+  stop("writing Parquet triangles needs the 'arrow' R package; install it, or use the ",
+       "default --triangle-format csv.", call. = FALSE)
 }
 
 # DelphiRF's daily mode lays reference dates out day by day. Days absent from
@@ -282,18 +320,17 @@ drop_synthetic_reference_dates <- function(prepared, raw) {
 }
 
 locations <- sort(unique(raw_all$geo_value))
-inventory <- list()
-skipped <- list()
-for (i in seq_along(locations)) {
+# Each location's rows, in archive order, without comparing the whole archive per location.
+rows_of <- split(seq_len(nrow(raw_all)), raw_all$geo_value)
+prepare_location <- function(i) {
   location <- locations[[i]]
-  raw <- raw_all[raw_all$geo_value == location, , drop = FALSE]
+  raw <- raw_all[rows_of[[location]], , drop = FALSE]
   # Too few rows to build lagged features and a target from; recorded in the
   # inventory rather than silently dropped.
   if (nrow(raw) < spec$min_location_rows) {
-    skipped[[length(skipped) + 1]] <- data.frame(
+    return(list(skipped = data.frame(
       geo_value = location, raw_rows = nrow(raw),
-      reason = paste0("fewer than ", spec$min_location_rows, " archive rows"))
-    next
+      reason = paste0("fewer than ", spec$min_location_rows, " archive rows"))))
   }
   raw <- raw[order(raw[[reference_col]], raw[[report_col]]), , drop = FALSE]
   if (identical(spec$temporal_resol, "weekly")) {
@@ -301,31 +338,59 @@ for (i in seq_along(locations)) {
   }
 
   prepared <- tryCatch(
-    preprocess(raw, value_col = value_cols, refd_col = reference_col, lag_col = "lag",
-               ref_lag = spec$ref_lag, lagged_term_list = as.numeric(spec$lag_terms),
-               value_type = spec$value_type, temporal_resol = spec$temporal_resol,
-               smoothed = spec$smoothed,
-               target_as_of_date = max_report),
+    do.call(preprocess, c(list(
+      raw, value_col = value_cols, refd_col = reference_col, lag_col = "lag",
+      ref_lag = spec$ref_lag, lagged_term_list = as.numeric(spec$lag_terms),
+      value_type = spec$value_type, temporal_resol = spec$temporal_resol,
+      smoothed = spec$smoothed,
+      target_as_of_date = max_report, real_reference_dates_only = TRUE))),
     error = function(e) {
       message("  ", location, ": data_preprocessing() failed -- ", conditionMessage(e))
       NULL
     })
   if (is.null(prepared) || nrow(prepared) == 0) {
-    skipped[[length(skipped) + 1]] <- data.frame(
+    return(list(skipped = data.frame(
       geo_value = location, raw_rows = nrow(raw),
-      reason = "data_preprocessing() produced no rows")
-    next
+      reason = "data_preprocessing() produced no rows")))
   }
   prepared$geo_value <- location
   prepared <- drop_synthetic_reference_dates(prepared, raw)
 
   write_triangle(prepared, location)
-  inventory[[length(inventory) + 1]] <- data.frame(
+  list(inventory = data.frame(
     dataset = spec$name, geo_value = location, raw_rows = nrow(raw),
     prepared_rows = nrow(prepared), genuine_rows = sum(prepared$genuine_event, na.rm = TRUE),
-    min_report = min(prepared$report_date), max_report = max(prepared$report_date))
-  if (i %% 5 == 0) message("Prepared ", i, " of ", length(locations), " locations")
+    min_report = min(prepared$report_date), max_report = max(prepared$report_date)))
 }
+if (prepare_workers > 1L && .Platform$OS.type != "windows") {
+  results <- parallel::mclapply(seq_along(locations), prepare_location,
+                                mc.cores = prepare_workers, mc.preschedule = FALSE)
+  failed <- vapply(results, function(result) inherits(result, "try-error") || is.null(result),
+                   logical(1))
+  if (any(failed)) {
+    # mclapply() returns a try-error for an error inside the worker, but NULL
+    # when the worker died without one (for example, killed for memory).
+    first <- results[[which(failed)[1]]]
+    reason <- if (is.null(first)) {
+      "the worker process returned no result (it may have been killed, e.g. for lack of memory)"
+    } else {
+      condition <- attr(first, "condition")
+      if (inherits(condition, "condition")) conditionMessage(condition) else trimws(as.character(first))
+    }
+    stop("preparing location(s) ", paste(locations[failed], collapse = ", "), " failed: ",
+         reason, call. = FALSE)
+  }
+  message("Prepared ", length(locations), " locations with ", prepare_workers, " processes")
+} else {
+  results <- vector("list", length(locations))
+  for (i in seq_along(locations)) {
+    results[[i]] <- prepare_location(i)
+    if (i %% 5 == 0) message("Prepared ", i, " of ", length(locations), " locations")
+  }
+}
+# In location order, as preparing them in turn records them.
+inventory <- Filter(Negate(is.null), lapply(results, `[[`, "inventory"))
+skipped <- Filter(Negate(is.null), lapply(results, `[[`, "skipped"))
 
 # Stage-specific scope: locations too small to prepare (or that DelphiRF could
 # not prepare) are skipped; their rows are recorded in the audit.

@@ -1,0 +1,64 @@
+"""Opt-in switches of the ``compact_exact`` pooling backend, all environment variables and all off by default.
+
+The backend itself is chosen with ``AUTODELPHIRF_POOL_BACKEND=compact_exact`` (``revroute.pooling.plan``).
+Within it:
+
+=====================================  =========================================================  ===============
+Variable                               Effect                                                     Results
+=====================================  =========================================================  ===============
+``AUTODELPHIRF_STAGE1_LINKAGE``        ``best_candidate``: stage 1 without storing the            same
+                                       admissible pairs (``stage1_best_candidate``)
+``AUTODELPHIRF_STAGE2_PRUNE``          ``1``: skip exact scores that cannot change the greedy's   same
+                                       choice (bounds with a 1e-9 rounding margin that is
+                                       checked empirically, not bounded formally);
+                                       ``AUTODELPHIRF_STAGE2_PRUNE_CHECK=1`` also scores every
+                                       pruned pair and asserts
+``AUTODELPHIRF_STAGE2_STATE_DIR``      a directory: stage-2 pool states in memory-mapped files    same
+                                       there instead of in memory
+``AUTODELPHIRF_STAGE2_SELECTIVE``      ``1``: pools with at least I* episodes never start a       **different**
+                                       stage-2 merge; I* is ``AUTODELPHIRF_STAGE2_INITIATOR_
+                                       EPISODES`` (default ``DEFAULT_INITIATOR_EPISODES``)
+=====================================  =========================================================  ===============
+"""
+from __future__ import annotations
+
+import os
+
+#: Selective stage 2: the default I* (unique location x reference date episodes of a pool).
+DEFAULT_INITIATOR_EPISODES = 1440
+
+
+def stage1_linkage() -> str:
+    """``pairs`` (default: the admissible pairs are stored and linked) or ``best_candidate``."""
+    value = os.environ.get("AUTODELPHIRF_STAGE1_LINKAGE", "pairs")
+    if value not in ("pairs", "best_candidate"):
+        raise ValueError(f"AUTODELPHIRF_STAGE1_LINKAGE must be 'pairs' or 'best_candidate', got {value!r}")
+    return value
+
+
+def stage2_prune() -> bool:
+    return os.environ.get("AUTODELPHIRF_STAGE2_PRUNE", "0") == "1"
+
+
+def stage2_prune_check() -> bool:
+    return os.environ.get("AUTODELPHIRF_STAGE2_PRUNE_CHECK", "0") == "1"
+
+
+def stage2_state_dir():
+    """The directory for memory-mapped stage-2 states, or None (in memory)."""
+    value = os.environ.get("AUTODELPHIRF_STAGE2_STATE_DIR")
+    if not value:
+        return None
+    if not os.path.isdir(value):
+        raise ValueError(f"AUTODELPHIRF_STAGE2_STATE_DIR is not a directory: {value!r}")
+    return value
+
+
+def stage2_initiator_episodes():
+    """I* for selective stage 2, or None (every pool may start a merge)."""
+    if os.environ.get("AUTODELPHIRF_STAGE2_SELECTIVE", "0") != "1":
+        return None
+    value = float(os.environ.get("AUTODELPHIRF_STAGE2_INITIATOR_EPISODES", DEFAULT_INITIATOR_EPISODES))
+    if not value > 0:
+        raise ValueError(f"AUTODELPHIRF_STAGE2_INITIATOR_EPISODES must be positive, got {value!r}")
+    return value

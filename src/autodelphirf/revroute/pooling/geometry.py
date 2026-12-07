@@ -8,7 +8,7 @@ import pandas as pd
 
 
 def _robust_scale(x):
-    """Median centre and a scale for one process feature across tasks.
+    """Median centre and a scale for the process feature across tasks.
 
     The scale is the MAD; when the MAD is zero, the IQR; when that is zero
     too but the feature still varies, its range. A feature with no range is
@@ -39,12 +39,9 @@ def _positive_median(x):
 def _exact_median(values: np.ndarray) -> float:
     """``float(np.median(values))`` for a 1-D array, without its dispatch cost.
 
-    ``np.median`` spends ~0.44 s per 20k calls regardless of array length --
-    essentially all overhead (asanyarray, axis/keepdims handling, the
-    ``_median_nancheck`` path) -- and the profile calculation calls it four
-    times per episode-lag suffix, 2.42M times and ~88 s on a chng fold. A direct sort
-    with exact middle indexing measured 7-14x faster at lengths 5-60 and
-    agrees to 0.0e+00 on finite input.
+    ``np.median``'s cost is almost all call overhead, and the profile calculation
+    calls it twice per episode-lag suffix; a direct sort with exact middle
+    indexing gives the same value on finite input.
 
     NaN is NOT equivalent: ``np.sort`` orders NaN last, so the middle elements
     shift and ``np.median([1, nan, 3])`` would return 3.0 instead of nan. Any
@@ -61,38 +58,95 @@ def _exact_median(values: np.ndarray) -> float:
     return float(ordered[half - 1] + ordered[half]) / 2.
 
 
-def _profile_statistics(delta, gaps, zero_count=None):
-    """The five process-profile coordinates from precomputed increments.
+def _profile_statistics(delta):
+    """The process profile of one task-lag suffix: the MAD of its revision increments.
 
-    ``_summarize_episode`` passes suffix slices of one episode-wide ``diff``
-    instead of re-differencing per suffix:
-    ``diff(x[k:])`` is exactly ``diff(x)[k:]``. ``zero_count`` likewise lets
-    the caller supply the number of zero increments in this suffix from a
-    reverse cumulative sum; omitted, it is computed here as before.
+    ``median(|delta - median(delta)|)`` over the day-to-day increments of the
+    episode's working-scale value on the daily grid (carried-forward days
+    included, as for the curve): how erratic the revision steps are around their
+    typical step. ``_summarize_episode`` passes suffix slices of one
+    episode-wide ``diff``; ``diff(x[k:])`` is exactly ``diff(x)[k:]``.
 
-    Four medians on four DIFFERENT arrays: gaps, delta, |delta| and
-    |delta - med|. ``abs`` is not a permutation of ``delta`` and the MAD
-    depends on ``med``, so no sort is shareable between them -- only ``med``
-    itself is reused (it is also element 3).
+    The MAD is the only coordinate: the typical step is already carried by the
+    revision curve, and grid-gap or zero-increment features mostly measure
+    reporting cadence and volume rather than revision behaviour.
     """
     if not len(delta):
         raise ValueError("a completed task realization needs the task-lag release and target-lag release")
     med = _exact_median(delta)
-    share = (float(zero_count) / delta.size if zero_count is not None
-             else float(np.mean(delta == 0)))
-    return np.array([_exact_median(gaps), share, med,
-                     _exact_median(np.abs(delta)), _exact_median(np.abs(delta - med))], float)
+    return np.array([_exact_median(np.abs(delta - med))], float)
+
+def _suffix_medians(values: np.ndarray, starts: np.ndarray, pad) -> np.ndarray:
+    """``_exact_median(values[k:])`` for every k in ``starts`` (each suffix non-empty), at once.
+
+    Every suffix is one row of a matrix padded with ``pad`` (sorted after every value), the rows
+    are sorted together, and each median is taken from the row's own length exactly as
+    ``_exact_median`` takes it: the middle element, or the two middle elements added and then
+    halved. Callers fall back to ``_exact_median`` when a NaN is present.
+    """
+    n = values.size
+    index = starts[:, None] + np.arange(n)[None, :]
+    inside = index < n
+    matrix = np.where(inside, values[np.minimum(index, n - 1)], pad)
+    matrix.sort(axis=1)
+    lengths = n - starts
+    half = lengths >> 1
+    rows = np.arange(len(starts))
+    upper = matrix[rows, half]
+    lower = matrix[rows, np.maximum(half - 1, 0)]
+    odd = (lengths & 1).astype(bool)
+    out = np.empty(len(starts), float)
+    out[odd] = upper[odd].astype(float)
+    even = ~odd
+    out[even] = (lower[even] + upper[even]).astype(float) / 2.
+    return out
+
+
+def _suffix_profile_statistics(delta, starts):
+    """``_profile_statistics(delta[k:])`` for every k in ``starts`` at once, one row each;
+    identical to the one-suffix computation (finite input; the caller falls back to the
+    one-suffix path when a NaN is present)."""
+    starts = np.asarray(starts, np.intp)
+    n = delta.size
+    med = _suffix_medians(delta, starts, np.inf)
+    # |delta - med| per suffix: each row centred on its own median, padding kept last
+    index = starts[:, None] + np.arange(n)[None, :]
+    inside = index < n
+    centred = np.where(inside, np.abs(delta[np.minimum(index, n - 1)] - med[:, None]), np.inf)
+    centred.sort(axis=1)
+    lengths = n - starts
+    half = lengths >> 1
+    rows = np.arange(len(starts))
+    upper = centred[rows, half]; lower = centred[rows, np.maximum(half - 1, 0)]
+    odd = (lengths & 1).astype(bool)
+    mad = np.where(odd, upper, (lower + upper) / 2.)
+    return mad[:, None]
+
 
 @dataclass(frozen=True)
 class EpisodeSummary:
-    """Reusable completed-revision quantities indexed by genuinely observed lag."""
+    """Reusable quantities of one episode, keyed by start lag.
+
+    An episode is the path of one location and reference date on the prepared
+    triangle's daily grid, from its first row up to the target lag. It includes
+    the carried-forward days: grid days without a raw record, which repeat the
+    last record's value. On the working scale (a 7-day average) such a day's
+    increment is 0 unless another reference date in its 7-day window received a
+    record that day.
+
+    ``profiles`` and ``trajectories`` hold, for every lag of the episode below the
+    target lag, the process profile (MAD of the day-to-day increments from that
+    lag on) and the curve (the spline's daily increments from that lag to the
+    target lag). ``build_task_geometry`` reads a task's entries only for the
+    reference dates where the task's lag is a genuine row.
+    """
     profiles: dict[int, np.ndarray]
     trajectories: dict[int, np.ndarray]
 
 
 def _summarize_episode(request):
     """Fit one spline through the target lag and derive every task-lag suffix."""
-    key, lags, values, days, target_value, target_lag = request
+    key, lags, values, target_value, target_lag = request
     from scipy.interpolate import CubicSpline
     # Built with numpy rather than a per-episode DataFrame. Each step is the
     # exact equivalent of what the pandas version did:
@@ -100,15 +154,12 @@ def _summarize_episode(request):
     #   sort_values("lag", kind="mergesort")        -> argsort(kind="stable")
     #   drop_duplicates("lag", keep="last")         -> last index of each equal-lag run
     #   frame.loc[len(frame)] = [...] then re-sort  -> concatenate then stable re-sort
-    # The pandas path cost a DataFrame construction, two sorts, a dedupe and a
-    # row append per episode (the append alone was ~10 s on a chng fold).
     lag_array = np.asarray(lags, float)
     value_array = np.asarray(values, float)
-    day_array = np.asarray(days, np.int64)
     keep = np.isfinite(lag_array) & np.isfinite(value_array)
-    lag_array, value_array, day_array = lag_array[keep], value_array[keep], day_array[keep]
+    lag_array, value_array = lag_array[keep], value_array[keep]
     order = np.argsort(lag_array, kind="stable")
-    lag_array, value_array, day_array = lag_array[order], value_array[order], day_array[order]
+    lag_array, value_array = lag_array[order], value_array[order]
     if len(lag_array):
         # keep="last" after a stable sort: retain the final row of each run of
         # equal lags, which is the latest in the original order.
@@ -118,59 +169,46 @@ def _summarize_episode(request):
             last_of_run[:-1] = lag_array[1:] != lag_array[:-1]
         lag_array = lag_array[last_of_run]
         value_array = value_array[last_of_run]
-        day_array = day_array[last_of_run]
     endpoint_lag = int(target_lag)
     observed_lags = lag_array.astype(int)
     if len(lag_array) and endpoint_lag not in set(observed_lags.tolist()) and np.isfinite(target_value):
         # The target endpoint is the lag-L release carried by the target column.
-        reference_day = int(day_array[0] - lag_array[0])
         lag_array = np.concatenate([lag_array, [float(endpoint_lag)]])
         value_array = np.concatenate([value_array, [float(target_value)]])
-        day_array = np.concatenate([day_array, np.array([reference_day + endpoint_lag], np.int64)])
         order = np.argsort(lag_array, kind="stable")
-        lag_array, value_array, day_array = lag_array[order], value_array[order], day_array[order]
+        lag_array, value_array = lag_array[order], value_array[order]
     if len(lag_array) < 2 or endpoint_lag not in set(lag_array.astype(int).tolist()):
         return key, None
     lags = lag_array
     values = value_array
-    days = day_array
     # Evaluate once through the complete prescribed target lag. Tasks still use only
     # genuinely observed start lags; values before the first release are never
     # routed, but retaining the full 0..L grid makes every cached episode share
     # the same indexing convention.
     grid = np.arange(0, int(target_lag) + 1, dtype=float)
-    # NOTE: a dense-grid fast path (returning ``values`` directly when every
-    # evaluation lag is already an observed knot) was implemented and REVERTED.
-    # It is mathematically exact -- a spline interpolates at its own knots --
-    # but scipy's evaluation there carries ~1.8e-15 of its own error, and
-    # ``_positive_median``'s ``> 0`` filter turns that into a 5.9e-4 relative
-    # shift in the curve scale: pairs whose curve distance was EXACTLY zero
-    # (identical trajectories) become ~1e-16 and start entering the median.
-    # That moved T_NN (1.757553126 -> 1.757471431), the queried-pair set and
-    # the final pooling. Worth only 5% of prototype runtime, so the reference
-    # spline call is kept.
+    # The spline is evaluated even at its own knots: returning the knot values
+    # directly would differ from scipy's evaluation by rounding, and curve
+    # distances that are exactly zero must stay zero (``_positive_median``
+    # filters them out of the curve scale).
     fitted = (np.interp(grid, lags, values) if len(lags) == 2 else
               CubicSpline(lags, values, bc_type="natural")(grid))
     increments = np.diff(fitted)
-    # One diff per episode; every suffix is a slice of it. Zero-increment
-    # counts per suffix come from a reverse cumulative sum, so the
-    # ``mean(delta == 0)`` coordinate needs no per-suffix pass either.
+    # One diff per episode; every suffix is a slice of it.
     episode_delta = np.diff(values)
-    episode_gaps = np.diff(days)
-    zeros_at_or_after = np.zeros(episode_delta.size + 1, np.int64)
-    if episode_delta.size:
-        zeros_at_or_after[:-1] = np.cumsum((episode_delta == 0)[::-1])[::-1]
     profiles, trajectories = {}, {}
-    for position, lag_value in enumerate(lags):
-        lag = int(lag_value)
-        if lag >= int(target_lag):
-            continue
-        suffix_values, suffix_days = values[position:], days[position:]
-        if len(suffix_values) < 2:
-            continue
-        profiles[lag] = _profile_statistics(
-            episode_delta[position:], episode_gaps[position:],
-            zero_count=int(zeros_at_or_after[position]))
+    positions = [position for position, lag_value in enumerate(lags)
+                 if int(lag_value) < int(target_lag) and len(values) - position >= 2]
+    # All suffix profiles of the episode in one vectorized pass (identical values); a NaN in the
+    # increments keeps the one-suffix path, whose median propagates NaN.
+    batched = None
+    if positions and not np.isnan(episode_delta).any():
+        batched = _suffix_profile_statistics(episode_delta, positions)
+    for row, position in enumerate(positions):
+        lag = int(lags[position])
+        if batched is not None:
+            profiles[lag] = batched[row].copy()
+        else:
+            profiles[lag] = _profile_statistics(episode_delta[position:])
         offset = lag - int(grid[0])
         trajectories[lag] = increments[offset:int(target_lag) - int(grid[0])].copy()
     return key, EpisodeSummary(profiles, trajectories)
@@ -183,19 +221,38 @@ class EpisodeSummaryCache:
     prepare previously unseen episodes; SciPy's spline evaluation releases the
     GIL, while a thread pool avoids copying large episode arrays to processes.
     """
-    def __init__(self):
+    def __init__(self, rolling: bool = False):
         self._summaries = {}
+        self._inputs = {}
+        self.rolling = bool(rolling)
         self.hits = 0
         self.misses = 0
 
+    @staticmethod
+    def _fingerprint(request):
+        """Everything ``_summarize_episode`` reads besides the key, as bytes."""
+        _, lags, values, target_value, target_lag = request
+        return (np.asarray(lags, float).tobytes(), np.asarray(values, float).tobytes(),
+                np.float64(target_value).tobytes(), int(target_lag))
+
     def populate(self, requests, n_jobs=1):
+        """Summaries for ``requests``. A cached summary is reused only when the episode's inputs are
+        byte-identical to those it was computed from (``_summarize_episode`` depends on nothing else),
+        so reuse never changes a value. With ``rolling``, only the episodes of the latest call are kept:
+        consecutive origins of a backtest share most of their training window."""
         missing = []
+        prints = {}
         for request in requests:
-            if request[0] in self._summaries:
+            fp = self._fingerprint(request)
+            prints[request[0]] = fp
+            if request[0] in self._summaries and self._inputs.get(request[0]) == fp:
                 self.hits += 1
             else:
                 self.misses += 1
                 missing.append(request)
+        if self.rolling:
+            self._summaries = {k: v for k, v in self._summaries.items() if k in prints}
+            self._inputs = {k: v for k, v in self._inputs.items() if k in prints}
         if int(n_jobs) < 1:
             raise ValueError("geometry_n_jobs must be at least 1")
         if int(n_jobs) == 1 or len(missing) < 2:
@@ -205,6 +262,7 @@ class EpisodeSummaryCache:
                 completed = list(executor.map(_summarize_episode, missing))
         for key, summary in completed:
             self._summaries[key] = summary
+            self._inputs[key] = prints[key]
 
     def get(self, key):
         return self._summaries.get(key)
@@ -225,6 +283,10 @@ class TaskGeometry:
     selected_k: int
     labels: np.ndarray
     cache_stats: dict[str, int] = field(default_factory=dict)
+    # The case table's ``target - provisional`` (one per case row, the positions ``rows`` index) and the
+    # inputs it was built from, so ``bv_pinball.revision_targets`` need not rebuild the same table.
+    case_revisions: np.ndarray | None = None
+    case_key: tuple | None = None
 
 
 
@@ -236,6 +298,20 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
                         geometry_n_jobs: int = 1,
                         distance_backend: str = "prototypes"):
     """Build the three task prototypes from completed revision history only.
+
+    A task is a location at one lag. Its prototypes, each a median over the
+    task's episodes in the training window:
+
+    - process profile: the MAD of the episode's day-to-day increments from the
+      task's lag on (``_profile_statistics``), scaled across tasks by
+      ``_robust_scale``;
+    - curve: the spline's daily increments from the task's lag to the target lag;
+    - stage: ``|target - baseline|`` over the task's cases.
+
+    Rows: the cases -- which tasks exist, their rows and the stage term -- are
+    genuine rows only (a record in the raw data at that lag, changed or not) when
+    ``train_genuine_events_only``; the episodes the profile and the curve come
+    from are the full daily-grid paths, carried-forward days included.
 
     The prototypes feed RevRoute's calibrated sparse search and coherence-
     preserving pooling (``clustering.sparse_task_pooling``); no dense
@@ -256,8 +332,10 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
     if cases.empty:
         return None
     baseline_column = baseline_column or ("Null" if "Null" in cases else value_column)
-    source = training[training.lag <= target_lag].dropna(subset=[value_column]).copy()
-    source["_day"] = pd.to_datetime(source.report_date).to_numpy("datetime64[D]").astype("int64")
+    # Episodes: every daily-grid row with a value up to the target lag, carried-forward
+    # days included, so every episode shares the same daily indexing. The cases above
+    # (task rows, stage term) are genuine rows only.
+    source = training[training.lag <= target_lag].dropna(subset=[value_column])
     cache = episode_cache if episode_cache is not None else EpisodeSummaryCache()
     target_values = (cases.groupby(["geo_value", "reference_date"], observed=True,
                                    sort=False)[target_column].first())
@@ -266,18 +344,18 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
         episode_key = (str(key[0]), pd.Timestamp(key[1]), target_lag, value_column)
         target_value = target_values.get(key, np.nan)
         requests.append((episode_key, frame.lag.to_numpy(float),
-                         frame[value_column].to_numpy(float), frame._day.to_numpy(np.int64),
-                         float(target_value), target_lag))
+                         frame[value_column].to_numpy(float), float(target_value), target_lag))
     cache.populate(requests, n_jobs=geometry_n_jobs)
     tasks, rowsets, raw_profiles, trajectories, stages = [], [], [], [], []
+    # |target - baseline| per case once; ``cases`` has a fresh RangeIndex, so a task's rows
+    # (index labels) are positions into this array -- the values of
+    # ``abs(cases.loc[rows, target] - cases.loc[rows, baseline])``.
+    stage_gap = np.abs(cases[target_column].to_numpy() - cases[baseline_column].to_numpy())
     for (geo, lag), frame in cases.groupby(["geo_value", "lag"], observed=True, sort=True):
         profiles, curves = [], []
         valid_rows = []
-        # ``iterrows`` built a pandas Series per row -- 620k Series objects and
-        # ~88 s on a chng fold -- purely to read reference_date and the index.
-        # Pre-extracting both as arrays is the same computation with none of
-        # that object churn. Index VALUES are preserved because they feed
-        # ``cases.loc[valid_rows]`` below.
+        # Reference dates and index values as arrays (not per-row Series); the
+        # index VALUES feed ``cases.loc[valid_rows]`` below.
         reference_dates = frame.reference_date.to_numpy()
         row_index = frame.index.to_numpy()
         geo_text, lag_int = str(geo), int(lag)
@@ -295,8 +373,7 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
         rowsets.append(np.asarray(valid_rows, int))
         raw_profiles.append(np.median(np.vstack(profiles), axis=0))
         trajectories.append(np.median(np.vstack(curves), axis=0))
-        f = cases.loc[valid_rows]
-        stages.append(float(np.median(np.abs(f[target_column] - f[baseline_column]))))
+        stages.append(float(np.median(stage_gap[np.asarray(valid_rows, int)])))
     if not tasks:
         return None
     raw_profiles = np.vstack(raw_profiles)
@@ -313,7 +390,10 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
     # subset of task pairs, so only the prototypes are returned here.
     return TaskGeometry(tasks, rowsets, profiles, trajectories,
                         np.asarray(stages), {}, np.empty((0, 0)), None,
-                        np.array([]), [], 0, np.zeros(n, int))
+                        np.array([]), [], 0, np.zeros(n, int),
+                        case_revisions=(cases[target_column] - cases[value_column]).to_numpy(float),
+                        case_key=(id(training), len(training), target_lag, target_column, value_column,
+                                  bool(train_genuine_events_only)))
 
 
 __all__ = ["EpisodeSummaryCache", "TaskGeometry", "build_task_geometry"]

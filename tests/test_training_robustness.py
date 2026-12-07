@@ -60,6 +60,41 @@ def test_unrepresented_tasks_do_not_add_training_rows_to_their_pool():
     assert "merge(testing, fold_pools[, .(geo_value, lag, pool)]" in SOURCE
 
 
+def test_one_origin_r_fit_releases_full_tables_before_model_fitting_and_provenance():
+    assert "visible <- all_data" not in SOURCE
+    assert "rm(all_data)" in SOURCE
+    assert "rm(genuine_rows)" in SOURCE
+    assert "w_orig <-" not in SOURCE
+    assert "w_key <- copy(" not in SOURCE
+    assert "train_data = w_key" in SOURCE
+    assert "drop_train_columns <- setdiff(names(w_key), fit_train_columns)" in SOURCE
+    assert "test_data = testing_fit" in SOURCE
+    assert "model_params(as.data.frame(all_data))" not in SOURCE
+    assert "effective_base_params = effective_base_params" in SOURCE
+
+
 def test_only_the_thesis_geometry_is_available():
     with pytest.raises(ValueError, match="task prototypes only"):
         build_task_geometry(pd.DataFrame(), 7, distance_backend="scalar")
+
+
+def quantile_pool_block() -> str:
+    start = SOURCE.index('if ("RevRoute DelphiRF" %in% requested_methods && quantile_pools) {')
+    return SOURCE[start:SOURCE.index('} else if ("RevRoute DelphiRF" %in% requested_methods) {', start)]
+
+
+def test_per_quantile_fits_are_keyed_by_learned_members_only():
+    # One fit per learned pool, whatever tasks each quantile attaches to it; the attached
+    # tasks of every quantile are kept so its predictions are restricted to them.
+    block = quantile_pool_block()
+    assert "key <- keys$learned_key[i]" in block
+    assert 'paste(keys$learned_key[i], keys$assigned_key[i], sep = "|")' not in block
+    assert "specs[[key]]$served[[length(specs[[key]]$served) + 1L]] <- fold_pools[pool == pid" in block
+    assert "sp$assigned <- unique(rbindlist(sp$served)[, .(geo_value, lag)])" in block
+    assert "out[[length(out) + 1L]] <- keep_tau(zg, grp$taus)" in block
+
+
+def test_sparse_fallback_widens_to_every_lag_assigned_to_the_fit():
+    block = quantile_pool_block()
+    assert "fallback_lags <- unique(sp$assigned$lag)" in block
+    assert "unique(pool_test$lag)" not in block

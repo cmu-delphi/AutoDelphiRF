@@ -1186,8 +1186,8 @@ label > .hint { display: block; margin-top: 3px; font-weight: 400; }
         </label>
         <label>Triangle format
           <select id="triangle-format">
-            <option value="parquet">Parquet</option>
-            <option value="csv">CSV (no Arrow needed)</option>
+            <option value="csv">CSV</option>
+            <option value="parquet">Parquet (needs Arrow)</option>
           </select>
         </label>
       </div>
@@ -1434,7 +1434,7 @@ label > .hint { display: block; margin-top: 3px; font-weight: 400; }
     reference_col: 'reference_date', report_col: 'report_date', geo_col: 'location',
     value_cols: ['value'], value_type: 'count', target_lag: 28,
     confirm_target_lag: false, retrain_days: 7, first_origin_date: '2023-01-07',
-    training_days: 180, min_location_rows: 100, triangle_format: 'parquet',
+    training_days: 180, min_location_rows: 100, triangle_format: 'csv',
     layers: methods,
   };
   const archive = {
@@ -1660,7 +1660,7 @@ async function loadEnvironment() {
       body.insertAdjacentHTML('afterend', notice('warn',
         `You can still drop an archive and see the full diagnosis. Building a prepared
          triangle needs R and DelphiRF:<br>
-         <code>Rscript -e 'install.packages(c("remotes","jsonlite","data.table","arrow")); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'</code><br>
+         <code>Rscript -e 'install.packages(c("remotes","jsonlite","data.table")); remotes::install_github("cmu-delphi/DelphiRF", dependencies=TRUE)'</code><br>
          then reload this page.`));
     }
     if (report.build) {

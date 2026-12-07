@@ -12,6 +12,7 @@ import tempfile
 
 import pandas as pd
 
+from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, REVROUTE_POOL_RULES, check_pool_resolution
 from ..core.io import read_csv
 from .diagnosis import WEEKDAYS, weekday_groups_from_share
 from .archive import (CLEANING_CONTRACT_VERSION, DEFAULT_TRAINING_WINDOW_DAYS,
@@ -180,6 +181,19 @@ class PreparationSpec:
     genuine_testing: bool = True
     #: Smallest number of training rows a RevRoute pool may have (0: no minimum).
     revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS
+    #: RevRoute second-stage rule ("quantile_adaptive" or "min_rows"); frozen by the first run.
+    revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE
+    #: Processes for per-quantile pooling and for per-quantile DelphiRF fits of one origin.
+    revroute_pool_workers: int = 1
+    revroute_fit_cores: int = 1
+    #: Rounding step of the quantile_adaptive targets (fraction of their spread; 0: exact); frozen.
+    revroute_pool_resolution: float = 0.0
+    #: Backtest one origin at a time, writing each origin's predictions as it finishes (runtime only).
+    backtest_by_origin: bool = False
+    #: DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset (changes results).
+    delphirf_revision_offset: bool = False
+    #: Processes preparing locations in parallel (runtime only; not part of the R spec).
+    prepare_workers: int = 1
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -366,7 +380,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                training_days: int | None = None, testing_days: int | None = None,
                first_origin_date: str | None = None,
                start_date: str | None = None,
-               end_date: str | None = None, triangle_format: str = "parquet",
+               end_date: str | None = None, triangle_format: str = "csv",
                min_location_rows: int = DEFAULT_MIN_LOCATION_ROWS,
                weekday_groups: dict | None = None,
                confirm_target_lag: bool = False,
@@ -374,7 +388,12 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                smoothed_target: bool | None = None,
                genuine_training: bool = True,
                genuine_testing: bool = True,
-               revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS) -> PreparationSpec:
+               revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS,
+               revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, revroute_pool_workers: int = 1,
+               revroute_fit_cores: int = 1, revroute_pool_resolution: float = 0.0,
+               backtest_by_origin: bool = False,
+               delphirf_revision_offset: bool = False,
+               prepare_workers: int = 1) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -391,6 +410,23 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
             or revroute_min_pool_rows < 0):
         raise PreparationError("revroute_min_pool_rows must be a nonnegative integer, "
                                f"got {revroute_min_pool_rows!r}")
+    if revroute_pool_rule not in REVROUTE_POOL_RULES:
+        raise PreparationError(f"revroute_pool_rule must be one of {list(REVROUTE_POOL_RULES)}, "
+                               f"got {revroute_pool_rule!r}")
+    for setting, value in (("revroute_pool_workers", revroute_pool_workers),
+                           ("revroute_fit_cores", revroute_fit_cores),
+                           ("prepare_workers", prepare_workers)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise PreparationError(f"{setting} must be a positive integer, got {value!r}")
+    if not isinstance(backtest_by_origin, bool):
+        raise PreparationError(f"backtest_by_origin must be true or false, got {backtest_by_origin!r}")
+    if not isinstance(delphirf_revision_offset, bool):
+        raise PreparationError("delphirf_revision_offset must be true or false, "
+                               f"got {delphirf_revision_offset!r}")
+    try:
+        revroute_pool_resolution = check_pool_resolution(revroute_pool_resolution)
+    except ValueError as error:
+        raise PreparationError(str(error)) from None
     if value_type == "fraction" and len(value_cols) not in (1, 2):
         raise PreparationError(
             "a fraction signal needs either one precomputed rate column or two columns, "
@@ -535,6 +571,11 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         as_of_date=None if as_of_date is None else str(pd.Timestamp(as_of_date).date()),
         genuine_training=genuine_training, genuine_testing=genuine_testing,
         revroute_min_pool_rows=revroute_min_pool_rows,
+        revroute_pool_rule=revroute_pool_rule, revroute_pool_workers=revroute_pool_workers,
+        revroute_fit_cores=revroute_fit_cores, revroute_pool_resolution=revroute_pool_resolution,
+        backtest_by_origin=backtest_by_origin,
+        delphirf_revision_offset=delphirf_revision_offset,
+        prepare_workers=prepare_workers,
         overrides=tuple(dict.fromkeys(overrides)),
         diagnosis={**diagnosis, "user_confirmed_target_lag": bool(confirm_target_lag),
                    "final_target_lag": resolved_lag})
@@ -549,7 +590,7 @@ def rscript_executable() -> str:
             "prepared triangle from a raw archive:\n"
             "  1. install R          https://cran.r-project.org\n"
             "  2. install R packages as shown in the AutoDelphiRF README (jsonlite, "
-            "data.table, arrow, and DelphiRF with its dependencies)\n"
+            "data.table, and DelphiRF with its dependencies; arrow only for Parquet triangles)\n"
             "Set AUTODELPHIRF_RSCRIPT to use a specific Rscript. If you already have a prepared "
             "triangle, skip this stage and run `autodelphirf run --config <dataset>.json` instead.")
     return executable
@@ -571,6 +612,8 @@ def run_r_bridge(spec: PreparationSpec, on_output=None, should_stop=None) -> Non
         json.dump(spec.to_r_spec(), handle, indent=2)
         spec_path = Path(handle.name)
     command = [executable, str(script), str(spec_path)]
+    if getattr(spec, "prepare_workers", 1) > 1:
+        command.append(str(int(spec.prepare_workers)))
     try:
         if on_output is None:
             returncode = subprocess.run(command, check=False).returncode
@@ -628,6 +671,12 @@ def write_dataset_config(spec: PreparationSpec, config_path: Path,
         "genuine_training": spec.genuine_training,
         "genuine_testing": spec.genuine_testing,
         "revroute_min_pool_rows": spec.revroute_min_pool_rows,
+        "revroute_pool_rule": spec.revroute_pool_rule,
+        "revroute_pool_workers": spec.revroute_pool_workers,
+        "revroute_fit_cores": spec.revroute_fit_cores,
+        "revroute_pool_resolution": spec.revroute_pool_resolution,
+        "backtest_by_origin": spec.backtest_by_origin,
+        "delphirf_revision_offset": spec.delphirf_revision_offset,
         "model_methods": list(prediction_layers),
         "prediction_layers": list(prediction_layers),
         "method_params": {},
@@ -673,7 +722,10 @@ def prepare_dataset(spec: PreparationSpec, *, prediction_layers: tuple[str, ...]
         "user_overrides": list(spec.overrides),
         "case_selection": {"genuine_training": spec.genuine_training,
                            "genuine_testing": spec.genuine_testing,
-                           "revroute_min_pool_rows": spec.revroute_min_pool_rows},
+                           "revroute_min_pool_rows": spec.revroute_min_pool_rows,
+                           "revroute_pool_rule": spec.revroute_pool_rule,
+                           "revroute_pool_resolution": spec.revroute_pool_resolution,
+                           "delphirf_revision_offset": spec.delphirf_revision_offset},
         "diagnosis": spec.diagnosis,
         # Both stages' cleaning audits. Their retained rows differ by scope
         # (lag bound, as-of date, experiment window), which each records.

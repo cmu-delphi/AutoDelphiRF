@@ -689,6 +689,59 @@ def _members_by_label(labels):
     return {int(k): order[i:j] for k, i, j in zip(keys, starts, np.r_[starts[1:], len(order)])}
 
 
+def stage2_scan_record() -> bool:
+    """Opt-in (``AUTODELPHIRF_STAGE2_SCAN_RECORD=1``): Stage 2 without the pair cache (see ``greedy_merge``)."""
+    return _os.environ.get("AUTODELPHIRF_STAGE2_SCAN_RECORD", "0") == "1"
+
+
+def stage2_state_dir():
+    """Opt-in (``AUTODELPHIRF_STAGE2_STATE_DIR``, a directory): keep the stage-1 pools' states in
+    memory-mapped files there (``_mapped_initial_states``). Unset: in memory."""
+    value = _os.environ.get("AUTODELPHIRF_STAGE2_STATE_DIR")
+    if not value:
+        return None
+    if not _os.path.isdir(value):
+        raise ValueError(f"AUTODELPHIRF_STAGE2_STATE_DIR is not a directory: {value!r}")
+    return value
+
+
+def _mapped_initial_states(model, members, directory):
+    """The stage-1 pools' sparse states, each built by ``init_state`` as usual, written to four anonymous
+    files in ``directory`` (positions, weights and the two running sums, each pool's run contiguous) and
+    read back as arrays over a private memory map of them. The bytes are the states' own, so every value is
+    the same as in memory; the arrays keep fixed addresses for the whole run (the scoring kernels read
+    them in place), forked workers share the mapped pages, and the operating system keeps in memory only
+    the pages in use, dropping clean pages under memory pressure instead of swapping. The weights are read
+    only when a pool merges. Returns (states, the open files and maps, to keep alive)."""
+    import mmap
+    import tempfile
+    names = ("idx", "w", "cw", "cwx")
+    files = {k: tempfile.TemporaryFile(dir=directory) for k in names}   # removed when closed
+    meta, offset = {}, 0
+    for l, m in members.items():
+        st = model.init_state(m)
+        if st[1].dtype != np.int64:
+            raise TypeError("sparse state positions must be int64")
+        for k, arr in zip(names, st[1:5]):
+            files[k].write(np.ascontiguousarray(arr).tobytes())
+        meta[l] = (st[0], offset, len(st[1]))
+        offset += len(st[1])
+    if offset == 0:
+        for f in files.values():
+            f.close()
+        return {l: model.init_state(m) for l, m in members.items()}, None
+    maps = {}
+    for k in names:
+        files[k].flush()
+        maps[k] = mmap.mmap(files[k].fileno(), 0, access=mmap.ACCESS_COPY)
+    dtypes = {"idx": np.int64, "w": np.float64, "cw": np.float64, "cwx": np.float64}
+    states = {}
+    for l, (nP, start, length) in meta.items():
+        arrays = [np.frombuffer(maps[k], dtypes[k], count=length, offset=8 * start) for k in names]
+        states[l] = (nP, *arrays, {})
+    return states, (files, maps)
+
+
 #: Selective Stage 2 (opt-in, AUTODELPHIRF_STAGE2_SELECTIVE=1): pools with at least this many episodes
 #: (unique location x reference date) never start a merge; they stay candidates of sparser pools.
 DEFAULT_INITIATOR_EPISODES = 1440
@@ -717,7 +770,7 @@ def task_episode_keys(tasks, rows, case_days):
 
 
 def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, initial_states=None, scorer=None,
-                 initiator=None):
+                 initiator=None, scan_record=False):
     """Greedy stage 2 for one quantile, starting from ``labels``.
 
     Each step's uncached candidates are scored in one ``delta_batch(state_a, [states])`` call. Pair
@@ -725,6 +778,15 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     dropped from the cache (they can never be read again). Returns relabelled pools (in order of each
     pool's first task) and merge statistics. ``initial_states`` (optional): the states of the
     ``labels`` pools, as ``init_state`` builds them, shared between quantiles.
+
+    ``scan_record`` (optional, opt-in): no pair cache -- memory linear in the number of pools instead of
+    pools x candidates. A pool that finds a candidate merges at once, so only a blocked pool is scanned
+    again, and its scan had no leader: every candidate's Delta was >= 0 (the fold replaces only below
+    ``bestc - 1e-12|bestc|`` from ``bestc = 0``). Its candidates still open then keep their states, hence
+    their Deltas, and still cannot lead; any candidate it gained is a pool made later, whose id exceeds
+    every id that existed at that scan and so comes after them in the id-ordered fold. So the pool keeps
+    only the largest pool id at its last scan, and scores only candidates above it: the same selection as
+    the full scan. Deltas are not reused between the two pools of a pair (more scoring, same pools).
 
     A pool's candidates are the pools owning a structural neighbour of one of its tasks. With
     ``nbrs`` a ``LagNeighbours``, they are kept implicitly -- the open pools of each lag group the
@@ -741,10 +803,14 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
         state = {l: initial_states[l] for l in members}
     else:
         state = {l: init_state(m) for l, m in members.items()}
+
+    def scored(batch, sa, cs):
+        return batch(sa, [state[c] for c in cs])
     rows = {l: rows_of(m) for l, m in members.items()}
     first = {l: int(m.min()) for l, m in members.items()}
     next_id = max(members) + 1
     cache, blocked = {}, set()
+    seen = {}       # scan_record: blocked pool -> the largest pool id when it was last scanned
     partners = {}  # pool id -> pool ids it has a cached pair value with (stale ids allowed)
     n_merges = n_evals = n_bounds = 0
     # The open pool with the fewest rows (ties: earliest first task) from a min-heap with lazy deletion.
@@ -828,10 +894,37 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
             break
         a = heap[0][2]
         cands = sorted(candidates(a))
-        if scorer is None:
+        if scan_record:
+            last = seen.get(a)
+            todo = cands if last is None else [c for c in cands if c > last]
+            best, bestc = None, 0.0
+            if todo and scorer is None:
+                vals = scored(delta_batch, state[a], todo)
+                n_evals += len(todo)
+                for c, ch in zip(todo, vals):
+                    ch = float(ch)
+                    if ch < bestc - 1e-12 * abs(bestc):
+                        best, bestc = c, ch
+            elif todo:
+                ca = np.asarray(todo, np.int64)
+                lo_, up_ = scorer.bounds_ids(a, state[a], ca, state)
+                n_bounds += len(ca)
+                exact_vals = np.full(len(ca), np.nan)
+                need, skip = _needs_exact(lo_, up_, np.zeros(len(ca), bool))
+                idx = np.flatnonzero(need)
+                if len(idx):
+                    exact_vals[idx] = scored(scorer.exact, state[a], [todo[i] for i in idx])
+                    n_evals += len(idx)
+                for i in np.flatnonzero(~skip):   # the reference fold over the candidates that can matter
+                    ch = exact_vals[i]
+                    if ch < bestc - 1e-12 * abs(bestc):
+                        best, bestc = todo[i], ch
+            if best is None:
+                seen[a] = next_id - 1
+        elif scorer is None:
             todo = [c for c in cands if ((a, c) if a < c else (c, a)) not in cache]
             if todo:
-                vals = delta_batch(state[a], [state[c] for c in todo])
+                vals = scored(delta_batch, state[a], todo)
                 pa_ = partners.setdefault(a, [])
                 for c, v in zip(todo, vals):
                     cache[(a, c) if a < c else (c, a)] = float(v)
@@ -867,7 +960,7 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
             need, skip = _needs_exact(np.where(known, rec[:, 2], rec[:, 0]), np.where(known, rec[:, 2], rec[:, 1]), known)
             idx = np.flatnonzero(need)
             if len(idx):
-                vals = scorer.exact(state[a], [state[cands[i]] for i in idx])
+                vals = scored(scorer.exact, state[a], [cands[i] for i in idx])
                 pc_val[slot[idx], 2] = vals; rec[idx, 2] = vals
                 n_evals += len(idx)
             best, bestc = None, 0.0
@@ -877,10 +970,14 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
                     best, bestc = cands[i], ch
         if best is None:
             blocked.add(a); continue
+        if scan_record:
+            seen.pop(a, None); seen.pop(best, None)
         new = next_id; next_id += 1
         m = np.sort(np.r_[members.pop(a), members.pop(best)])
         members[new] = m; owner[m] = new
-        state[new] = merge_state(state.pop(a), state.pop(best))
+        sa_, sb_ = state.pop(a), state.pop(best)
+        state[new] = merge_state(sa_, sb_)
+        del sa_, sb_
         if scorer is not None:
             scorer.register(new, state[new])
         rows[new] = rows.pop(a) + rows.pop(best); first[new] = int(m.min())
@@ -938,7 +1035,7 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     return out, stats
 
 
-_JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator) shared with forked workers
+_JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator, mapped files) shared with forked workers
 
 #: Above this many tasks on the sparse representation, suggest installing numba (once per process).
 NUMBA_SUGGEST_TASKS = 5000
@@ -969,12 +1066,12 @@ def _warm_compiled_scoring():
 
 
 def _one_quantile(tau):
-    labels, nbrs, rows_of, model, initial_states, initiator = _JOB
+    labels, nbrs, rows_of, model, initial_states, initiator, _mapped = _JOB
     scorer = BoundScorer(model, tau) if (PRUNE_NONNEGATIVE and getattr(model, "numba", False)) else None
     return greedy_merge(labels, nbrs, rows_of,
                         lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
                         model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
-                        initiator=initiator)
+                        initiator=initiator, scan_record=stage2_scan_record())
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
@@ -995,8 +1092,15 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     # Every quantile starts from the same stage-1 pools: their states are built once here (and shared
     # with forked workers) instead of once per quantile. init_state is deterministic, so the states
     # are the ones each quantile would build.
-    initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
-    _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator)
+    # Opt-in (AUTODELPHIRF_STAGE2_STATE_DIR): the stage-1 pools' states in memory-mapped files there
+    # (``_mapped_initial_states``) instead of in memory; sparse states only. Same values.
+    directory = stage2_state_dir()
+    mapped = None
+    if directory is not None and not model.dense:
+        initial_states, mapped = _mapped_initial_states(model, _members_by_label(labels), directory)
+    else:
+        initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
+    _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator, mapped)
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():
             if model.numba:

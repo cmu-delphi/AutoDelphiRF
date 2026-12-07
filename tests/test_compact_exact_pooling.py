@@ -669,3 +669,94 @@ def test_task_episode_keys_count_location_and_date():
     keys = bv.task_episode_keys(tasks, rows, days)
     assert [len(k) for k in keys] == [2, 2, 1]
     assert len(np.unique(np.concatenate(keys))) == 4          # a: 10, 11, 12; b: 10
+
+
+# ------------------------------------------- stage 2 without the pair cache (opt-in scan record)
+def test_scan_record_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_SCAN_RECORD", raising=False)
+    assert bv.stage2_scan_record() is False
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SCAN_RECORD", "1")
+    assert bv.stage2_scan_record() is True
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("representation", ["dense", "sparse"])
+def test_scan_record_greedy_equals_the_reference(seed, representation):
+    geometry, ys = _tasks_problem(seed, max_rows=15)
+    n = np.array([len(y) for y in ys])
+    labels = np.arange(len(ys)) // 2
+    for tau in (0.1, 0.5, 0.9):
+        rmodel = ref_bv.ExactPinballRisk(ys, _explicit(geometry), 2.0, representation=representation)
+        want = ref_bv.greedy_merge(labels, _explicit(geometry), lambda m: int(n[m].sum()),
+                                   lambda sa, scs: ref_bv.exact_delta_batch(rmodel, sa, scs, tau),
+                                   rmodel.merge_state, rmodel.init_state)
+        model = bv.ExactPinballRisk(ys, _implicit(geometry), 2.0, representation=representation)
+        got = bv.greedy_merge(labels, _implicit(geometry), lambda m: int(n[m].sum()),
+                              lambda sa, scs: bv.exact_delta_batch(model, sa, scs, tau),
+                              model.merge_state, model.init_state, scan_record=True)
+        assert np.array_equal(got[0], want[0]) and got[1]["merges"] == want[1]["merges"]
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("selective", [False, True])
+def test_scan_record_partitions_equal_the_cached_path(seed, prune, selective, monkeypatch):
+    if prune and not (kernels.AVAILABLE and kernels.HAVE_C_BETAINC):
+        pytest.skip("pruning needs numba and scipy's compiled betainc")
+    geometry, ys = _tasks_problem(seed, n_geo=10, max_rows=30, levels=40)
+    labels = np.arange(len(ys)) // 2
+    initiator = (_episode_problem(seed, len(ys)), 40) if selective else None
+    monkeypatch.setattr(bv, "PRUNE_NONNEGATIVE", prune)
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_SCAN_RECORD", raising=False)
+    want = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, initiator=initiator)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SCAN_RECORD", "1")
+    for workers in (1, 3):
+        got = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, workers=workers, initiator=initiator)
+        for tau in want:
+            assert np.array_equal(want[tau][0], got[tau][0]) and want[tau][1]["merges"] == got[tau][1]["merges"]
+
+
+# ------------------------------------------- stage 2 with memory-mapped stage-1 states (opt-in)
+def test_state_dir_is_off_by_default(monkeypatch, tmp_path):
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_STATE_DIR", raising=False)
+    assert bv.stage2_state_dir() is None
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_STATE_DIR", str(tmp_path))
+    assert bv.stage2_state_dir() == str(tmp_path)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_STATE_DIR", str(tmp_path / "missing"))
+    with pytest.raises(ValueError):
+        bv.stage2_state_dir()
+
+
+def test_mapped_states_are_the_states_byte_for_byte(tmp_path):
+    geometry, ys = _tasks_problem(5, n_geo=10, max_rows=30, levels=40)
+    model = bv.ExactPinballRisk(ys, _implicit(geometry), 2.0, representation="sparse")
+    members = bv._members_by_label(np.arange(len(ys)) // 2)
+    mapped, keep = bv._mapped_initial_states(model, members, str(tmp_path))
+    assert keep is not None and not list(tmp_path.iterdir())          # anonymous files: nothing left behind
+    for l, m in members.items():
+        want = model.init_state(m)
+        got = mapped[l]
+        assert got[0] == want[0]
+        for x, y in zip(want[1:5], got[1:5]):
+            assert x.dtype == y.dtype and x.tobytes() == y.tobytes() and y.flags.c_contiguous
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("selective", [False, True])
+@pytest.mark.parametrize("scan", [False, True])
+def test_mapped_states_give_identical_partitions(seed, prune, selective, scan, monkeypatch, tmp_path):
+    if prune and not (kernels.AVAILABLE and kernels.HAVE_C_BETAINC):
+        pytest.skip("pruning needs numba and scipy's compiled betainc")
+    geometry, ys = _tasks_problem(seed, n_geo=10, max_rows=30, levels=40)
+    labels = np.arange(len(ys)) // 2
+    initiator = (_episode_problem(seed, len(ys)), 40) if selective else None
+    monkeypatch.setattr(bv, "PRUNE_NONNEGATIVE", prune)
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_STATE_DIR", raising=False)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SCAN_RECORD", "1" if scan else "0")
+    want = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, initiator=initiator)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_STATE_DIR", str(tmp_path))
+    for workers in (1, 3):
+        got = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, workers=workers, initiator=initiator)
+        for tau in want:
+            assert np.array_equal(want[tau][0], got[tau][0]) and want[tau][1] == got[tau][1]

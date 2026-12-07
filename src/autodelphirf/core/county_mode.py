@@ -8,7 +8,9 @@ identical results:
 * the ``compact_exact`` pooling backend (``revroute.pooling.compact``), with stage 1 linked without storing
   the admissible pairs and stage 2 scoring only candidates that can change the choice (bound pruning);
 * stage-2 pool states in memory-mapped files in the run's output folder (removed when stage 2 ends);
-* the backtest one origin at a time (``backtest_by_origin``).
+* the backtest one origin at a time (``backtest_by_origin``);
+* each origin's DelphiRF pool fits in batches of about ``FIT_BATCH_ROWS`` triangle rows, ``FIT_BATCH_WORKERS``
+  R processes at a time, each loading only its fits' rows (``models.batched_fit``).
 
 Settings that change results -- selective stage 2 and the rounding resolution of the pool targets -- are
 never switched on by county mode; they stay explicit settings.
@@ -21,6 +23,9 @@ from pathlib import Path
 #: More locations than this, with daily data, turn ``county_mode: auto`` on.
 COUNTY_MODE_LOCATIONS = 500
 COUNTY_MODE_CHOICES = ("auto", "on", "off")
+#: Triangle rows one batched DelphiRF fit process loads (about; a single fit may exceed it), and processes at once.
+FIT_BATCH_ROWS = 2_000_000
+FIT_BATCH_WORKERS = 3
 
 # The county-mode settings in effect in this process (set by ``active``; inherited by forked workers).
 _ACTIVE: dict = {}
@@ -48,7 +53,8 @@ def active(state_dir: Path):
     state_dir.mkdir(parents=True, exist_ok=True)
     previous = dict(_ACTIVE)
     _ACTIVE.update(pool_backend="compact_exact", stage1_linkage="best_candidate", stage2_prune=True,
-                   stage2_state_dir=str(state_dir))
+                   stage2_state_dir=str(state_dir), fit_batch_rows=FIT_BATCH_ROWS,
+                   fit_batch_workers=FIT_BATCH_WORKERS)
     try:
         yield
     finally:

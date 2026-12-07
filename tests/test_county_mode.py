@@ -62,3 +62,35 @@ def test_county_mode_gives_the_same_results(tmp_path):
     for name in ("revroute_pools_by_quantile.csv", "revroute_pools.csv", "revroute_pool_summary.csv"):
         if (off / name).exists():
             assert (off / name).read_bytes() == (on / name).read_bytes(), name
+
+
+def test_batched_delphirf_fits_give_the_same_forecasts(tmp_path, monkeypatch):
+    """County mode fits each origin's pools in batches that load only their tasks' rows; a tiny row
+    budget forces many batches. Forecasts, pools and scores equal the one-process fit."""
+    from autodelphirf.models import batched_fit
+    archive = tmp_path / "archive.csv"
+    archive_frame(days=300, max_lag=60, halflife=9.0, locations=("aa", "bb", "cc")).to_csv(archive, index=False)
+    work = tmp_path / "plain"
+    assert cli.main(["run", "--archive", str(archive), "--name", "county", "--out", str(work),
+                     "--target-lag", "21", "--methods", "baseline_null,delphirf"]) == 0
+    plain = work / "results"
+    config = load_dataset_config(work / "county.json")
+    runs = []
+    real = batched_fit.fit_in_batches
+
+    def recording(*args, **kwargs):
+        stats = real(*args, **kwargs)
+        runs.append(stats)
+        return stats
+
+    monkeypatch.setattr(batched_fit, "fit_in_batches", recording)
+    monkeypatch.setattr(county_mode, "FIT_BATCH_ROWS", 1_500)
+    batched = tmp_path / "batched" / "results"
+    run_pipeline(replace(config, output_dir=batched, county_mode="on"))
+    assert runs and max(r["batches"] for r in runs) > 2
+    keys = ["method", "fold", "geo_value", "reference_date", "report_date", "lag"]
+    a = pd.read_csv(plain / "predictions.csv.gz").sort_values(keys).reset_index(drop=True)
+    b = pd.read_csv(batched / "predictions.csv.gz").sort_values(keys).reset_index(drop=True)
+    pd.testing.assert_frame_equal(a, b)
+    for name in ("revroute_pools_by_quantile.csv", "revroute_pool_summary.csv"):
+        assert (plain / name).read_bytes() == (batched / name).read_bytes(), name

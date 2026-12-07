@@ -1137,7 +1137,9 @@ fold_timing_table <- if (length(fold_timings)) rbindlist(fold_timings) else
 fold_timing_path <- paste0(output_path, ".fold_seconds.csv")
 fwrite(fold_timing_table, fold_timing_path)
 
-if (!length(out) && !unresolved_only) {
+# A run over the schedule with no predictions at all is a configuration error. One origin (--fold, as a
+# by-origin backtest runs it) can legitimately have nothing to forecast: an empty table is written.
+if (!length(out) && !unresolved_only && is.na(only_fold)) {
   stop("No comparator predictions were produced -- check the schedule and prepared data.")
 }
 if (!length(out)) {

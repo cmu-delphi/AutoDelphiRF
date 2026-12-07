@@ -778,7 +778,8 @@ def _warm_compiled_scoring():
 
 def _one_quantile(tau):
     labels, nbrs, rows_of, model, initial_states, initiator, (state_dir, _mapped) = _JOB
-    scorer = BoundScorer(model, tau) if (PRUNE_NONNEGATIVE and getattr(model, "numba", False)) else None
+    prune = PRUNE_NONNEGATIVE or stage2_prune()     # stage2_prune: county mode or the environment
+    scorer = BoundScorer(model, tau) if (prune and getattr(model, "numba", False)) else None
     return greedy_merge(labels, nbrs, rows_of,
                         lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
                         model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,

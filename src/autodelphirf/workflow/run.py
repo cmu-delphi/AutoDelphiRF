@@ -8,7 +8,7 @@ import pandas as pd
 
 from ..comparators.red import ROUTED_TAUS
 from dataclasses import replace
-from ..core.io import (describe_skipped_locations, load_prepared_triangles, read_csv,
+from ..core.io import (describe_skipped_locations, load_prepared_triangles, read_csv, read_pool_assignments,
                        read_skipped_locations)
 from ..post_assessment.scoring import wis
 from ..core.defaults import provisional_column, to_reporting_scale
@@ -350,7 +350,6 @@ def standardize_predictions(wide: pd.DataFrame, config: DatasetConfig) -> pd.Dat
 
 
 def run_reliability_and_calibration(long: pd.DataFrame, config: DatasetConfig,
-                                    wide: pd.DataFrame | None = None,
                                     pool_assignments: pd.DataFrame | None = None,
                                     mode: str = "full") -> dict[str, pd.DataFrame]:
     """Interval calibration from completed revisions, PIT diagnostics, bootstrap CIs.
@@ -480,7 +479,6 @@ PIT_OUTPUTS = ("quantile_reliability", "pit_diagnostics")
 
 
 def run_post_assessment(long: pd.DataFrame, config: DatasetConfig, *,
-                        wide: pd.DataFrame | None = None,
                         pool_assignments: pd.DataFrame | None = None,
                         calibration: bool = False, pit: bool = False) -> dict[str, pd.DataFrame]:
     """Post-assessment tables of a full run; calibration and PIT only when requested.
@@ -493,8 +491,7 @@ def run_post_assessment(long: pd.DataFrame, config: DatasetConfig, *,
     """
     empty = pd.DataFrame()
     if calibration:
-        outputs = run_reliability_and_calibration(long, config, wide=wide,
-                                                  pool_assignments=pool_assignments)
+        outputs = run_reliability_and_calibration(long, config, pool_assignments=pool_assignments)
     else:
         outputs = {name: empty for name in CALIBRATION_OUTPUTS + PIT_OUTPUTS}
         if pit:
@@ -622,9 +619,8 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                 f"{preparation_audit.get('contract_version')}; re-run `autodelphirf prepare`.")
     prepared = load_prepared_triangles(config.prepared_dir)
     # A location preparation could not build is absent from every forecast and
-    # score below, so say which and why, and keep the record with the results.
+    # score below, so say which and why; the run manifest keeps the record with the results.
     skipped_locations = read_skipped_locations(config.prepared_dir)
-    skipped_locations.to_csv(output / "skipped_locations.csv", index=False)
     if not skipped_locations.empty:
         print(f"{len(skipped_locations)} location(s) were skipped during preparation and are "
               "not forecast or evaluated:", flush=True)
@@ -882,7 +878,6 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
     record_stage("standardize_predictions", stage)
     stage = perf_counter()
     scored_long = long[long.truth.notna()].copy()
-    scored_wide = wide[wide.truth.notna()].copy()
     if not post_assessment:
         if incremental_update:
             raise ValueError("an update always assesses its newly issued forecasts; "
@@ -890,7 +885,6 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
         # Predictions and their evaluation (truth, AE, WIS, relative error) only.
         # Calibration, reliability, bootstrap and the report are left to a later
         # `autodelphirf assess`, which restarts from the files written here.
-        wide.to_csv(output / "predictions_wide.csv.gz", index=False, compression="gzip")
         long.to_csv(output / "predictions.csv.gz", index=False, compression="gzip")
         # The run has recorded its deployment origin, so a later update needs
         # the issued forecasts too; the ledger is part of the predictions.
@@ -911,9 +905,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
     if incremental_update:
         ledger = append_forecast_ledger(long, output)
         combined_ledger = read_forecast_ledger(output)
-        pool_path = output / "revroute_pools.csv"
-        pool_assignments = (read_csv(pool_path, parse_dates=["cutoff"])
-                            if pool_path.is_file() else None)
+        pool_assignments = read_pool_assignments(output)
         # Prospective calibration and PIT of the new forecasts are optional (off by
         # default); the reassessment below always runs.
         empty = pd.DataFrame()
@@ -929,19 +921,15 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                 reliability_outputs["quantile_reliability"] = forecast_outputs["quantile_reliability"]
                 reliability_outputs["pit_diagnostics"] = forecast_outputs["pit_diagnostics"]
     else:
-        pool_path = output / "revroute_pools.csv"
-        pool_assignments = (read_csv(pool_path, parse_dates=["cutoff"])
-                            if pool_path.is_file() else None)
+        pool_assignments = read_pool_assignments(output)
         # Calibration and PIT describe model-issued forecasts, not values that
         # were merely carried forward. Web score tables use the complete
         # scored population below.
         assessment_long = _genuine_event_rows(scored_long)
-        assessment_wide = _genuine_event_rows(scored_wide)
         reliability_outputs = run_post_assessment(
-            assessment_long, config, wide=assessment_wide,
+            assessment_long, config,
             pool_assignments=pool_assignments, calibration=calibration, pit=pit)
     record_stage("calibration_and_reliability", stage)
-    wide.to_csv(output / "predictions_wide.csv.gz", index=False, compression="gzip")
     long.to_csv(output / "predictions.csv.gz", index=False, compression="gzip")
     if not incremental_update:
         ledger = append_forecast_ledger(long, output)

@@ -57,9 +57,7 @@ class SparseTaskGeometry:
         for position, (geo, lag) in enumerate(self.tasks):
             self.by_location.setdefault(geo, {})[int(lag)] = position
         self.adjacent = adjacent_observed_lags(self.lags)
-        # Sorted observed stages per location, precomputed once. The searches
-        # previously re-sorted these per (anchor, location): 3,356 anchors x 56
-        # locations = ~188k redundant sorts of a ~60-element list on chng.
+        # Sorted observed stages per location, precomputed once for the searches.
         self.stages_of: dict[str, list[int]] = {
             geo: sorted(stage_map) for geo, stage_map in self.by_location.items()}
         self.scales = {"proc": 1., "curve": 1., "stage": 1.}
@@ -290,16 +288,11 @@ def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float,
     It is NOT interchangeable with building a complete-linkage tree and
     cutting it at T_NN. Merge heights are monotone, so the cut does select a
     prefix of the same merge sequence -- but complete linkage is not
-    tie-order independent, and on this geometry ties dominate: on nhsn28
-    fold 19, 30,263 of 38,919 admissible pairs are exactly zero (identical
-    prototypes) and only 1,553 of the values are distinct. Merging a
-    different zero-distance pair reshapes every later pool diameter, so the
-    same rule reaches a different partition: 399 admissible merges (K=112)
-    under the spec's ordering against 379 (K=132) under scipy's internal one,
-    with the first 276 merges identical and the divergence starting at a
-    0 vs 1e-9 tie. The scipy answer also moved with the finite sentinel used
-    for unqueried pairs (K=132/134/136 at 2x/10x/1000x T_NN), so it was not a
-    well-defined target. Both partitions honour max D_task <= T_NN, so the
+    tie-order independent, and on this geometry ties are common (identical
+    prototypes give many distances of exactly zero). Merging a different tied
+    pair reshapes every later pool diameter, so another tie order (e.g.
+    scipy's) reaches a different partition, which also depends on the
+    sentinel used for unqueried pairs. Both honour max D_task <= T_NN, so the
     diameter guarantee does NOT certify equivalence.
 
     The tie rule is therefore load-bearing. ``np.argmin`` over the flattened

@@ -24,7 +24,7 @@ admissible pairs (which grows with the square of the number of locations: ~2-3 b
    pool is dropped at its first inadmissible member pair or pair above the best value; equal values are
    always evaluated, so ties resolve exactly as in the reference.
 
-Distances are the pair kernel's operations, bit for bit (``_dist``). Needs numba.
+Distances come from the pair kernel (``_merge_kernels.pair_distance``). Needs numba.
 """
 from __future__ import annotations
 
@@ -39,6 +39,8 @@ MARGIN = 1e-9
 if _merge_kernels.AVAILABLE:
     import numba
 
+    from ._merge_kernels import pair_distance
+
     @numba.njit(cache=True)
     def record_runs(lo, hi, rows, geo, pos):
         """lo[r, g] = min, hi[r, g] = max of the visited positions."""
@@ -48,32 +50,6 @@ if _merge_kernels.AVAILABLE:
                 lo[r, g] = p
             if p > hi[r, g]:
                 hi[r, g] = p
-
-    @numba.njit(cache=True)
-    def _dist(a, b, prof, traj, tlen, tfin, stages, sp, sc, ss, cap):
-        """D(a, b) as ``_merge_kernels.pair_distances`` computes it (same operations), or +inf when the
-        lower bound already exceeds ``cap`` (then D > cap)."""
-        dp = prof.shape[1]
-        sq = 0.0
-        for k in range(dp):
-            d = prof[a, k] - prof[b, k]
-            sq += d * d
-        p = np.sqrt(sq) / sp
-        s = abs(stages[a] - stages[b]) / ss
-        L = min(tlen[a], tlen[b])
-        if tfin[a] >= L and tfin[b] >= L:
-            bound = np.sqrt(p * p + s * s)
-            if bound > cap:
-                return np.inf
-        if L:
-            sq = 0.0
-            for k in range(L):
-                d = traj[a, k] - traj[b, k]
-                sq += d * d
-            c = np.sqrt(sq) / np.sqrt(np.float64(L)) / sc
-        else:
-            c = 0.0 / sc
-        return np.sqrt(p * p + c * c + s * s)
 
     @numba.njit(cache=True)
     def _read_by_search(u, v, group, adj, task_geo, pos, lo, hi):
@@ -102,7 +78,7 @@ if _merge_kernels.AVAILABLE:
             while w >= 0:
                 if not _read_by_search(u, w, group, adj, task_geo, pos, lo, hi):
                     return np.inf
-                d = _dist(u, w, prof, traj, tlen, tfin, stages, sp, sc, ss, cap)
+                d = pair_distance(u, w, prof, traj, tlen, tfin, stages, sp, sc, ss, cap, -np.inf)  # +inf: D > cap
                 if not (d <= cap):          # +inf, NaN, or above T_NN / the best value
                     return np.inf
                 if d > worst:

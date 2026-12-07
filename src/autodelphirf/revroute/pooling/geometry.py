@@ -39,12 +39,9 @@ def _positive_median(x):
 def _exact_median(values: np.ndarray) -> float:
     """``float(np.median(values))`` for a 1-D array, without its dispatch cost.
 
-    ``np.median`` spends ~0.44 s per 20k calls regardless of array length --
-    essentially all overhead (asanyarray, axis/keepdims handling, the
-    ``_median_nancheck`` path) -- and the profile calculation calls it twice
-    per episode-lag suffix. A direct sort
-    with exact middle indexing measured 7-14x faster at lengths 5-60 and
-    agrees to 0.0e+00 on finite input.
+    ``np.median``'s cost is almost all call overhead, and the profile calculation
+    calls it twice per episode-lag suffix; a direct sort with exact middle
+    indexing gives the same value on finite input.
 
     NaN is NOT equivalent: ``np.sort`` orders NaN last, so the middle elements
     shift and ``np.median([1, nan, 3])`` would return 3.0 instead of nan. Any
@@ -70,16 +67,9 @@ def _profile_statistics(delta):
     typical step. ``_summarize_episode`` passes suffix slices of one
     episode-wide ``diff``; ``diff(x[k:])`` is exactly ``diff(x)[k:]``.
 
-    The process profile used to have four more coordinates -- the median gap
-    between grid rows, the share of zero increments, the median increment and the
-    median absolute increment. They were removed after a component analysis on
-    seven datasets: the gap is always one day on the daily grid; the two
-    increment medians describe the typical step, which the revision curve already
-    carries; the zero-increment share mostly counts grid days without a raw record
-    on weekly-release sources (NHSN, NSSP) and is almost entirely a proxy for
-    reporting volume on CHNG. Keeping the MAD alone gave the same WIS as all five
-    coordinates on CHNG fraction, the one dataset where dropping the profile
-    entirely cost accuracy.
+    The MAD is the only coordinate: the typical step is already carried by the
+    revision curve, and grid-gap or zero-increment features mostly measure
+    reporting cadence and volume rather than revision behaviour.
     """
     if not len(delta):
         raise ValueError("a completed task realization needs the task-lag release and target-lag release")
@@ -164,8 +154,6 @@ def _summarize_episode(request):
     #   sort_values("lag", kind="mergesort")        -> argsort(kind="stable")
     #   drop_duplicates("lag", keep="last")         -> last index of each equal-lag run
     #   frame.loc[len(frame)] = [...] then re-sort  -> concatenate then stable re-sort
-    # The pandas path cost a DataFrame construction, two sorts, a dedupe and a
-    # row append per episode (the append alone was ~10 s on a chng fold).
     lag_array = np.asarray(lags, float)
     value_array = np.asarray(values, float)
     keep = np.isfinite(lag_array) & np.isfinite(value_array)
@@ -198,16 +186,10 @@ def _summarize_episode(request):
     # routed, but retaining the full 0..L grid makes every cached episode share
     # the same indexing convention.
     grid = np.arange(0, int(target_lag) + 1, dtype=float)
-    # NOTE: a dense-grid fast path (returning ``values`` directly when every
-    # evaluation lag is already an observed knot) was implemented and REVERTED.
-    # It is mathematically exact -- a spline interpolates at its own knots --
-    # but scipy's evaluation there carries ~1.8e-15 of its own error, and
-    # ``_positive_median``'s ``> 0`` filter turns that into a 5.9e-4 relative
-    # shift in the curve scale: pairs whose curve distance was EXACTLY zero
-    # (identical trajectories) become ~1e-16 and start entering the median.
-    # That moved T_NN (1.757553126 -> 1.757471431), the queried-pair set and
-    # the final pooling. Worth only 5% of prototype runtime, so the reference
-    # spline call is kept.
+    # The spline is evaluated even at its own knots: returning the knot values
+    # directly would differ from scipy's evaluation by rounding, and curve
+    # distances that are exactly zero must stay zero (``_positive_median``
+    # filters them out of the curve scale).
     fitted = (np.interp(grid, lags, values) if len(lags) == 2 else
               CubicSpline(lags, values, bc_type="natural")(grid))
     increments = np.diff(fitted)
@@ -372,11 +354,8 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
     for (geo, lag), frame in cases.groupby(["geo_value", "lag"], observed=True, sort=True):
         profiles, curves = [], []
         valid_rows = []
-        # ``iterrows`` built a pandas Series per row -- 620k Series objects and
-        # ~88 s on a chng fold -- purely to read reference_date and the index.
-        # Pre-extracting both as arrays is the same computation with none of
-        # that object churn. Index VALUES are preserved because they feed
-        # ``cases.loc[valid_rows]`` below.
+        # Reference dates and index values as arrays (not per-row Series); the
+        # index VALUES feed ``cases.loc[valid_rows]`` below.
         reference_dates = frame.reference_date.to_numpy()
         row_index = frame.index.to_numpy()
         geo_text, lag_int = str(geo), int(lag)

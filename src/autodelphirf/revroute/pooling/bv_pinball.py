@@ -254,7 +254,7 @@ class ExactPinballRisk:
             m = int(n[nb].sum())
             lam = 1.0 if (m == 0 or kappa == 0) else (len(y) / (len(y) + kappa) if len(y) else 0.0)
             # Own rows first, then each neighbour's rows in neighbour order, with the same weights
-            # as one np.full per neighbour: bincount adds them in this input order, as before.
+            # as one np.full per neighbour: bincount adds them in this input order.
             idx, wt = [], []
             if len(y) and lam > 0:
                 idx.append(pos_all[offset[u]:offset[u + 1]]); wt.append(np.full(len(y), lam / len(y)))

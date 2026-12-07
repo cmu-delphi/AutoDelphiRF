@@ -212,17 +212,6 @@ if AVAILABLE:
         return pos
 
     @numba.njit(cache=True)
-    def _windows_bsearch(idxA, cwA, offs, idxC, cwC, pa, pb, denom, lo_b, hi_b, out_cols, out_F, out_cand,
-                         Fprev):
-        """``_windows`` without building the union: the window ends by binary search on the (monotone)
-        merged CDF, then only the union points inside the window. Same points, same F values."""
-        pos = 0
-        for c in range(len(pa)):
-            pos = _window_one(idxA, cwA, idxC, cwC, offs[c], offs[c + 1], pa[c], pb[c], denom[c], lo_b[c], hi_b[c],
-                              out_cols, out_F, out_cand, Fprev, c, pos)
-        return pos
-
-    @numba.njit(cache=True)
     def _risk_sums(grid, tau, idxA, cwA, cwxA, twA, twxA, offs, idxC, cwC, cwxC, twC, twxC,
                    cols, cand, mass, ra, rb, bufsize):
         """Risk terms at the window points and each candidate's two pairwise sums."""
@@ -256,7 +245,9 @@ if AVAILABLE:
     @numba.njit(cache=True)
     def _windows_bsearch_views(idxA, cwA, a_idx, a_cw, lens, pa, pb, denom, lo_b, hi_b, out_cols, out_F, out_cand,
                                Fprev):
-        """``_windows_bsearch`` reading each candidate's arrays in place (addresses and lengths)."""
+        """``_windows`` without building the union: each candidate's window ends by binary search on the
+        (monotone) merged CDF, then only the union points inside the window, reading the candidate's arrays
+        in place (addresses and lengths). Same points, same F values."""
         pos = 0
         for c in range(len(pa)):
             idxC = _view_i64(a_idx[c], lens[c]); cwC = _view_f64(a_cw[c], lens[c])
@@ -506,13 +497,6 @@ if AVAILABLE:
 else:
     HAVE_C_BETAINC = False
 
-#: Find each candidate's window by binary search instead of building the union of supports (same values).
-BSEARCH_WINDOWS = True
-#: Read candidates' arrays in place by address instead of concatenating them per batch (same values).
-IN_PLACE = True
-#: One compiled pass per candidate (window, masses via scipy's compiled betainc, risk terms, sums), with a
-#: reused scratch buffer instead of per-batch arrays; used only after the betainc self-check passes.
-FUSED = True
 _FUSED_OK = None        # result of the one-time betainc self-check (per process)
 _SCRATCH = [np.empty(0), np.empty(0)]
 
@@ -587,8 +571,11 @@ def delta_batch_sparse(model, sa, scs, tau, exact_own_risk):
     # Binary search needs a monotone merged CDF: positive finite denominators and finite bounds
     # (always so for pools with rows); otherwise the full union is built.
     monotone = bool(np.all(np.isfinite(denom) & (denom > 0)) and np.all(np.isfinite(bounds)))
-    views = monotone and BSEARCH_WINDOWS and IN_PLACE and all(_viewable(scs[c]) for c in idx)
-    if views and FUSED and _fused_available() and model._betainc is _scipy_betainc():
+    # In place (by address) with binary-searched windows when the merged CDF is monotone; fused into one
+    # compiled pass per candidate when scipy's compiled betainc passes its self-check. Otherwise the
+    # candidates' arrays are concatenated and the union of supports is built (same values).
+    views = monotone and all(_viewable(scs[c]) for c in idx)
+    if views and _fused_available() and model._betainc is _scipy_betainc():
         addr = np.array([_addresses(scs[c]) for c in idx], np.int64).reshape(-1, 3)
         termA, termC = _scratch(len(idxA) + int(lens.max()))
         ra = np.zeros(len(idx)); rb = np.zeros(len(idx))
@@ -613,9 +600,8 @@ def delta_batch_sparse(model, sa, scs, tau, exact_own_risk):
         used = _windows_bsearch_views(idxA, sa[3], addr[:, 0], addr[:, 1], lens, pa, pb, denom,
                                       bounds[:, 0], bounds[:, 1], cols, Fsel, cand, Fprev)
     else:
-        windows = _windows_bsearch if (monotone and BSEARCH_WINDOWS) else _windows
-        used = windows(idxA, sa[3], offs, idxC, cwC, pa, pb, denom, bounds[:, 0], bounds[:, 1],
-                       cols, Fsel, cand, Fprev)
+        used = _windows(idxA, sa[3], offs, idxC, cwC, pa, pb, denom, bounds[:, 0], bounds[:, 1],
+                        cols, Fsel, cand, Fprev)
     cols, Fsel, cand = cols[:used], Fsel[:used], cand[:used]
     Bprev = model._betainc(a_.astype(float), b_.astype(float), np.clip(Fprev, 0, 1))
     B = model._betainc(a_[cand].astype(float), b_[cand].astype(float), np.clip(Fsel, 0, 1))

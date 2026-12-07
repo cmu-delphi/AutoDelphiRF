@@ -146,8 +146,10 @@ def test_learned_pools_by_quantile(tmp_path, monkeypatch):
     by_tau = pd.read_csv(path)
     assert sorted(by_tau.tau.unique()) == list(QUANTILE_LEVELS)
     assert len(by_tau) == 3 * 8 * len(QUANTILE_LEVELS)
-    # revroute_pools.csv: one row per task, the median partition.
-    single = pd.read_csv(tmp_path / "revroute_pools.csv")
+    # One task-level pool file: the median partition is its tau = 0.5 rows (no separate copy).
+    assert not (tmp_path / "revroute_pools.csv").exists()
+    from autodelphirf.core.io import read_pool_assignments
+    single = read_pool_assignments(tmp_path, parse_dates=False)
     median = by_tau[np.isclose(by_tau.tau, 0.5)].drop(columns="tau")
     pd.testing.assert_frame_equal(single.reset_index(drop=True), median.reset_index(drop=True))
     summary = pd.read_csv(tmp_path / "revroute_pool_summary.csv")
@@ -173,7 +175,7 @@ def test_an_update_pools_kappa_with_the_stored_history(tmp_path, monkeypatch):
                           min_pool_rows=0, pool_rule="quantile_adaptive", preserve_existing=True)
     # Byte for byte: the stored kappa history and thresholds must be read back exactly (pandas'
     # default float parser can change the last bit, and with it kappa and near-tie merges).
-    for name in ("revroute_pools_by_quantile.csv", "revroute_pool_summary.csv", "revroute_pools.csv"):
+    for name in ("revroute_pools_by_quantile.csv", "revroute_pool_summary.csv"):
         assert (full / name).read_bytes() == (step / name).read_bytes(), name
 
 
@@ -472,16 +474,17 @@ def test_checkpoints_and_progress_do_not_change_the_pool_files(tmp_path, monkeyp
     every = tmp_path / "every"; every.mkdir()
     plan.learn_task_pools(pd.DataFrame(), schedule, every / "revroute_pools.csv",
                           min_pool_rows=0, pool_rule=rule)
-    names = ["revroute_pools.csv", "revroute_pool_summary.csv"] + (
-        ["revroute_pools_by_quantile.csv"] if rule == "quantile_adaptive" else [])
+    names = ["revroute_pools.csv" if rule == "min_rows" else "revroute_pools_by_quantile.csv"] + ["revroute_pool_summary.csv"]
     for name in names:
         assert (once / name).read_bytes() == (every / name).read_bytes(), name
     # Checkpoints after origins 1-3, then the final files: the summary grows one origin at a time.
     assert [n for name, n in seen if name == "revroute_pool_summary.csv"] == [1, 2, 3, 4]
     # Pool rows are flushed and released one origin at a time, rather than retained for a full rewrite.
-    assert [n for name, n in seen if name == "revroute_pools.csv"] == [8] * 4
-    if rule == "quantile_adaptive":
+    if rule == "min_rows":
+        assert [n for name, n in seen if name == "revroute_pools.csv"] == [8] * 4
+    else:
         assert [n for name, n in seen if name == "revroute_pools_by_quantile.csv"] == [72] * 4
+        assert not any(name == "revroute_pools.csv" for name, _ in seen)
     lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("RevRoute pools:")]
     assert [l.split(" (")[0] for l in lines] == [f"RevRoute pools: origin {k} of 4" for k in range(1, 5)]
 
@@ -496,7 +499,7 @@ def test_appended_checkpoints_equal_a_full_write_of_the_same_origins(tmp_path, m
     plan, _ = _plan_fixture(monkeypatch, n_origins=4)
     monkeypatch.setattr(plan, "CHECKPOINT_SECONDS", 0.0)
     every = tmp_path / "every"; every.mkdir()
-    names = ["revroute_pools.csv"] + (["revroute_pools_by_quantile.csv"] if rule == "quantile_adaptive" else [])
+    names = ["revroute_pools.csv" if rule == "min_rows" else "revroute_pools_by_quantile.csv"]
     snap = {}
     real = pd.DataFrame.to_csv
 
@@ -517,8 +520,7 @@ def test_appended_checkpoints_equal_a_full_write_of_the_same_origins(tmp_path, m
 def test_one_origin_per_call_appends_the_same_files(tmp_path, monkeypatch, rule):
     """backtest_by_origin learns one origin per call keeping the earlier ones: appending the new origin
     gives the files of a run of all origins at once, and of the full rewrite."""
-    names = ["revroute_pools.csv", "revroute_pool_summary.csv"] + (
-        ["revroute_pools_by_quantile.csv"] if rule == "quantile_adaptive" else [])
+    names = ["revroute_pools.csv" if rule == "min_rows" else "revroute_pools_by_quantile.csv"] + ["revroute_pool_summary.csv"]
     plan, schedule = _plan_fixture(monkeypatch, n_origins=4)
     once = tmp_path / "once"; once.mkdir()
     plan.learn_task_pools(pd.DataFrame(), schedule, once / "revroute_pools.csv", min_pool_rows=0, pool_rule=rule)

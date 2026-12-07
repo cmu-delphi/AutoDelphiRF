@@ -132,10 +132,15 @@ def test_binary_search_windows_equal_the_full_union(seed):
         args = _window_inputs(rng)
         cap = len(args[5]) * len(args[0]) + len(args[3])
         outs = []
-        for f in (mk._windows, mk._windows_bsearch):
+        idxA, cwA, offs, idxC, cwC, pa, pb, denom, lo, hi = args
+        idxC = np.ascontiguousarray(idxC, np.int64); cwC = np.ascontiguousarray(cwC, np.float64)
+        # the binary-search windows read each candidate's arrays in place: their addresses and lengths
+        views = (idxA, cwA, idxC.ctypes.data + 8 * offs[:-1], cwC.ctypes.data + 8 * offs[:-1],
+                 np.diff(offs), pa, pb, denom, lo, hi)
+        for f, f_args in ((mk._windows, args), (mk._windows_bsearch_views, views)):
             cols = np.full(cap, -7, np.int64); F = np.full(cap, -7.0); cand = np.full(cap, -7, np.int64)
             Fprev = np.full(len(args[5]), -7.0)
-            used = f(*args, cols, F, cand, Fprev)
+            used = f(*f_args, cols, F, cand, Fprev)
             outs.append((cols[:used].tobytes(), F[:used].tobytes(), cand[:used].tobytes()))
             # Fprev only matters for candidates with window points
             has = np.zeros(len(args[5]), bool); has[cand[:used]] = True

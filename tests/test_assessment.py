@@ -89,7 +89,6 @@ def write_restart_bundle(tmp_path):
         "target_date": ["2024-01-28"], "lag": [1], "genuine_event": [True],
     })
     frame.to_csv(results / "predictions.csv.gz", index=False, compression="gzip")
-    frame.to_csv(results / "predictions_wide.csv.gz", index=False, compression="gzip")
     return results, config
 
 
@@ -111,24 +110,23 @@ def test_assessment_restarts_from_predictions_without_model_fitting(tmp_path, mo
     empty = pd.DataFrame()
     called = {}
 
-    def fake_assessment(long, config, wide=None, pool_assignments=None, mode="full"):
-        called["rows"] = (len(long), len(wide))
+    def fake_assessment(long, config, pool_assignments=None, mode="full"):
+        called["rows"] = len(long)
         called["mode"] = mode
         called["pool_assignments"] = pool_assignments
-        called["date_types"] = (long.cutoff.dtype, wide.reference_date.dtype)
+        called["date_types"] = (long.cutoff.dtype, long.reference_date.dtype)
         return {"calibration": empty, "interval_calibration": empty,
                 "bootstrap": empty}
 
     monkeypatch.setattr("autodelphirf.post_assessment.run.run_reliability_and_calibration", fake_assessment)
     output = assess_results(results, tmp_path / "assessment", assessment_mode="full")
-    assert called["rows"] == (1, 1)
+    assert called["rows"] == 1
     assert called["mode"] == "full"
     assert called["pool_assignments"] is None
     assert all(str(dtype).startswith("datetime64") for dtype in called["date_types"])
     manifest = json.loads((output / "assessment_manifest.json").read_text())
     assert manifest["model_fitting_performed"] is False
-    assert set(manifest["inputs"]) == {
-        "predictions.csv.gz", "predictions_wide.csv.gz", "resolved_config.json"}
+    assert set(manifest["inputs"]) == {"predictions.csv.gz", "resolved_config.json"}
     for name, record in manifest["inputs"].items():
         assert record["sha256"] == sha256(results / name)
         assert record["bytes"] == (results / name).stat().st_size
@@ -230,7 +228,6 @@ def test_recalibration_only_runs_from_frozen_predictions_without_a_report(tmp_pa
     for tau in (.01, .025, .1, .25, .5, .75, .9, .975, .99):
         frame[f"q{tau:g}"] = tau
     frame.to_csv(results / "predictions.csv.gz", index=False, compression="gzip")
-    frame.to_csv(results / "predictions_wide.csv.gz", index=False, compression="gzip")
 
     output = assess_results(
         results, tmp_path / "recalibration", assessment_mode="recalibration")
@@ -297,12 +294,11 @@ def test_assessment_defaults_to_genuine_events_and_can_include_all(tmp_path, mon
     frame = pd.concat([frame.assign(genuine_event=True),
                        frame.assign(genuine_event=False, geo_value="bb")], ignore_index=True)
     frame.to_csv(results / "predictions.csv.gz", index=False, compression="gzip")
-    frame.to_csv(results / "predictions_wide.csv.gz", index=False, compression="gzip")
     seen = []
     empty = pd.DataFrame()
 
-    def fake_assessment(long, config, wide=None, **kwargs):
-        seen.append((len(long), None if wide is None else len(wide), kwargs))
+    def fake_assessment(long, config, **kwargs):
+        seen.append((len(long), kwargs))
         return {"calibration": empty, "interval_calibration": empty,
                 "bootstrap": empty,
                 "calibration_variants": empty, "calibration_comparison": empty,
@@ -315,15 +311,15 @@ def test_assessment_defaults_to_genuine_events_and_can_include_all(tmp_path, mon
     assess_results(results, tmp_path / "carried", assessment_mode="pit",
                    event_filter="carried")
 
-    assert seen[0][0:2] == (1, None)
-    assert seen[0][2]["mode"] == "pit"
-    assert seen[1][0:2] == (2, None)
-    assert seen[2][0:2] == (1, None)
+    assert seen[0][0] == 1
+    assert seen[0][1]["mode"] == "pit"
+    assert seen[1][0] == 2
+    assert seen[2][0] == 1
 
 
-def test_pit_only_does_not_read_or_hash_wide_predictions(tmp_path, monkeypatch):
+def test_assessment_reads_only_long_predictions(tmp_path, monkeypatch):
     results, _ = write_restart_bundle(tmp_path)
-    (results / "predictions_wide.csv.gz").write_bytes(b"not a gzip file")
+    (results / "predictions_wide.csv.gz").write_bytes(b"not a gzip file")   # an old run's file is ignored
     empty = pd.DataFrame()
     monkeypatch.setattr(
         "autodelphirf.post_assessment.run.run_reliability_and_calibration",
@@ -337,15 +333,14 @@ def test_pit_only_does_not_read_or_hash_wide_predictions(tmp_path, monkeypatch):
 
     manifest = json.loads((output / "assessment_manifest.json").read_text())
     assert set(manifest["inputs"]) == {"predictions.csv.gz", "resolved_config.json"}
-    assert manifest["rows"]["wide"] is None
+    assert "wide" not in manifest["rows"]
 
 
 def test_carried_filter_requires_event_provenance(tmp_path):
     results, _ = write_restart_bundle(tmp_path)
-    for name in ("predictions.csv.gz", "predictions_wide.csv.gz"):
-        path = results / name
-        frame = pd.read_csv(path).drop(columns="genuine_event")
-        frame.to_csv(path, index=False, compression="gzip")
+    path = results / "predictions.csv.gz"
+    frame = pd.read_csv(path).drop(columns="genuine_event")
+    frame.to_csv(path, index=False, compression="gzip")
 
     with pytest.raises(ValueError, match="requires a genuine_event column"):
         assess_results(results, tmp_path / "assessment", assessment_mode="pit",

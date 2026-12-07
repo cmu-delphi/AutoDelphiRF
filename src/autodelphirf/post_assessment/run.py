@@ -11,7 +11,7 @@ import pandas as pd
 
 from .. import __version__
 from ..core.config import load_dataset_config, write_resolved_config
-from ..core.io import read_csv
+from ..core.io import pool_assignment_file, read_csv, read_pool_assignments
 from ..workflow.run import run_reliability_and_calibration
 from .reliability import ROUTED_TAUS
 from .reassessment import write_reassessment
@@ -109,7 +109,7 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
             "forecast_results": str(results), "assessment_output": str(output),
             "model_fitting_performed": False, "assessment_mode": mode,
             "event_filter": event_filter, "inputs": inputs,
-            "rows": {"long": len(forecasts), "wide": None},
+            "rows": {"long": len(forecasts)},
             "methods": ["delphirf"], "working_scale": config.working_scale,
             "horizon_days": 14, "bootstrap_resamples": 1000,
             "reassessment": summary,
@@ -120,46 +120,30 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
     # that produced these predictions did.
     long = _read_predictions(
         results / "predictions.csv.gz", columns=PIT_COLUMNS if mode == "pit" else None)
-    wide_path = results / "predictions_wide.csv.gz"
-    wide = (_read_predictions(wide_path)
-            if mode != "pit" and wide_path.is_file() else None)
     if event_filter != "all" and "genuine_event" not in long:
         raise ValueError(
             f"--event-filter {event_filter} requires a genuine_event column in predictions")
-    if event_filter != "all" and wide is not None and "genuine_event" not in wide:
-        raise ValueError(
-            f"--event-filter {event_filter} requires a genuine_event column in predictions_wide")
     if event_filter == "genuine" and "genuine_event" in long:
         long = long[long.genuine_event.fillna(False).astype(bool)].copy()
-    if event_filter == "genuine" and wide is not None and "genuine_event" in wide:
-        wide = wide[wide.genuine_event.fillna(False).astype(bool)].copy()
     if event_filter == "carried" and "genuine_event" in long:
         long = long[~long.genuine_event.fillna(False).astype(bool)].copy()
-    if event_filter == "carried" and wide is not None and "genuine_event" in wide:
-        wide = wide[~wide.genuine_event.fillna(False).astype(bool)].copy()
     if "truth" in long:
         long = long[long.truth.notna()].copy()
-    if wide is not None and "truth" in wide:
-        wide = wide[wide.truth.notna()].copy()
-    pools_path = results / "revroute_pools.csv"
-    pools = (read_csv(pools_path, parse_dates=["cutoff"])
-             if mode != "pit" and pools_path.is_file() else None)
+    pools_path = pool_assignment_file(results) if mode != "pit" else None
+    pools = read_pool_assignments(results) if pools_path is not None else None
     outputs = run_reliability_and_calibration(
-        long, config, wide=wide, pool_assignments=pools, mode=mode)
+        long, config, pool_assignments=pools, mode=mode)
     save_assessment_outputs(outputs, output, mode=mode)
     assessment_config = replace(config, output_dir=output)
     write_resolved_config(assessment_config, output / "resolved_config.json")
     inputs = {}
-    input_names = ["predictions.csv.gz", "resolved_config.json"]
-    if mode != "pit":
-        input_names.insert(1, "predictions_wide.csv.gz")
-    for name in input_names:
+    for name in ("predictions.csv.gz", "resolved_config.json"):
         path = results / name
         if not path.is_file():
             continue
         inputs[name] = {"path": str(path), "sha256": sha256(path), "bytes": path.stat().st_size}
-    if mode != "pit" and pools_path.is_file():
-        inputs["revroute_pools.csv"] = {
+    if pools_path is not None:
+        inputs[pools_path.name] = {
             "path": str(pools_path), "sha256": sha256(pools_path),
             "bytes": pools_path.stat().st_size}
     manifest = {
@@ -172,7 +156,7 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
         "assessment_mode": mode,
         "event_filter": event_filter,
         "inputs": inputs,
-        "rows": {"long": len(long), "wide": len(wide) if wide is not None else None},
+        "rows": {"long": len(long)},
         "methods": list(config.prediction_layers),
         "working_scale": config.working_scale,
         "uncertainty_layer": config.uncertainty_layer,

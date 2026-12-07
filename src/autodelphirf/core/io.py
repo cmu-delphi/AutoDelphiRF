@@ -64,6 +64,28 @@ def triangle_files(prepared_dir: Path) -> list[Path]:
     return []
 
 
+def pool_assignment_file(results_dir: Path) -> Path | None:
+    """The task-level pool file of a run: ``revroute_pools.csv`` (one partition), else the per-quantile
+    ``revroute_pools_by_quantile.csv``; None when the run learned no pools."""
+    for name in ("revroute_pools.csv", "revroute_pools_by_quantile.csv"):
+        path = Path(results_dir) / name
+        if path.is_file():
+            return path
+    return None
+
+
+def read_pool_assignments(results_dir: Path, parse_dates: bool = True) -> pd.DataFrame | None:
+    """Each task's pool at each origin (fold, cutoff, geo_value, lag, pool, threshold): the single partition,
+    or the median (tau = 0.5) partition of the per-quantile file. None when the run learned no pools."""
+    path = pool_assignment_file(results_dir)
+    if path is None:
+        return None
+    frame = read_csv(path, parse_dates=["cutoff"]) if parse_dates else read_csv(path)
+    if "tau" in frame:
+        frame = frame[frame.tau == 0.5].drop(columns="tau").reset_index(drop=True)
+    return frame
+
+
 def read_skipped_locations(prepared_dir: Path) -> pd.DataFrame:
     """Locations preparation could not build a triangle for, with the reason."""
     path = Path(prepared_dir) / "skipped_locations.csv"

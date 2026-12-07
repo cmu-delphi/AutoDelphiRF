@@ -50,6 +50,8 @@ import webbrowser
 
 import pandas as pd
 
+from ..core.io import read_pool_assignments
+
 from ..pre_diagnosis.preparation import (DEFAULT_FIRST_ORIGIN_OFFSET_DAYS,
                                          DEFAULT_MIN_LOCATION_ROWS, DEFAULT_RETRAIN_DAYS,
                                          PreparationError, build_spec, diagnose_archive,
@@ -296,9 +298,6 @@ RESULT_TABLES = {
     "web_metrics_by_origin_lag": ("web_tables/web_metrics_by_origin_lag.csv",),
     "web_metrics_by_location": ("web_tables/web_metrics_by_location.csv",),
     "revroute_pools": ("revroute_pool_summary.csv",),
-    "_revroute_assignments": ("revroute_pools.csv",),
-    # Locations preparation could not build: absent from every result below.
-    "skipped_locations": ("skipped_locations.csv",),
 }
 
 #: Rows of any one table sent to the page. A run with hundreds of retraining
@@ -383,7 +382,21 @@ def results_summary(output_dir) -> dict:
             truncated.append(key)
             frame = frame.head(MAX_RESULT_ROWS)
         tables[key] = json.loads(frame.to_json(orient="records", date_format="iso"))
-    # The saved pool assignment is the authoritative detail table. Derive a
+    # Locations preparation could not build (absent from every result): recorded in the run manifest.
+    manifest_path = root / "run_manifest.json"
+    if manifest_path.is_file():
+        skipped = json.loads(manifest_path.read_text()).get("skipped_locations") or []
+        if skipped:
+            tables["skipped_locations"] = skipped
+    # The saved pool assignment (the median partition under the quantile rule) is the authoritative
+    # detail table.
+    pool_frame = read_pool_assignments(root, parse_dates=False)
+    if pool_frame is not None and not pool_frame.empty:
+        if len(pool_frame) > MAX_RESULT_ROWS:
+            truncated.append("_revroute_assignments")
+            pool_frame = pool_frame.head(MAX_RESULT_ROWS)
+        tables["_revroute_assignments"] = json.loads(pool_frame.to_json(orient="records", date_format="iso"))
+    # Derive a
     # compact composition table for the page instead of confusing it with the
     # unrelated revision-state-regime table produced by another analysis.
     assignments = tables.pop("_revroute_assignments", [])

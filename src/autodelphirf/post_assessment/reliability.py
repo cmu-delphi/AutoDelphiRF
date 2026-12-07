@@ -605,8 +605,7 @@ def add_interval_columns(data: pd.DataFrame, levels: dict[int, tuple[int, int]],
         # endpoint. Base endpoints are stored raw, whereas calibrated ones are
         # back-transformed, so expm1(log1p(x)) differs from x by about one ulp
         # -- enough to flip a strict `<=` and to charge calibration with a
-        # coverage loss it did not cause. On nssp_covid28 this alone moved
-        # measured calibrated 95% coverage from 0.844 to 0.920.
+        # coverage loss it did not cause.
         scale = np.maximum(np.abs(truth), np.maximum(np.abs(lower), np.abs(upper)))
         tol = COVERAGE_BOUNDARY_TOLERANCE * scale
         data[f"{prefix}coverage_{level}"] = (lower - tol <= truth) & (truth <= upper + tol)

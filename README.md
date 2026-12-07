@@ -552,8 +552,7 @@ forecasts or `--event-filter all` to include both.
 
 PIT-only assessment writes `quantile_reliability.csv` and
 `pit_diagnostics.csv.gz`. It reads only the columns required from
-`predictions.csv.gz`; it does not load `predictions_wide.csv.gz`, pool
-assignments, runtime tables, or plotting dependencies. Its assessment manifest
+`predictions.csv.gz`; it does not load pool assignments, runtime tables, or plotting dependencies. Its assessment manifest
 therefore lists only the inputs actually consumed by PIT diagnostics.
 Recalibration-only assessment additionally writes
 `calibration.csv.gz`,

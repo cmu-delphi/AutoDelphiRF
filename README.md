@@ -444,6 +444,12 @@ The important files for a new indicator are:
 - `results/resolved_config.json`: the settings actually used by the run; and
 - `results/run_manifest.json`: the run and input provenance record.
 
+`results/models/` holds every fitted DelphiRF model so that a later
+`autodelphirf update` can reuse them; `results/model_manifest.json` lists them.
+They are saved by default. On large archives they can take a lot of disk space;
+`autodelphirf run --no-save-models` keeps none (the forecasts are identical),
+and a later `update` then starts a new deployment instead of reusing them.
+
 The R training output for each invocation is saved under `results/logs/` as a
 `delphirf_*.log` file. The run manifest records its exact path under
 `delphirf_provenance.training_log_file`. Failed fits and missing-predictor rows

@@ -58,15 +58,15 @@ def test_primary_dispatch_builds_revroute_pools_without_comparator_adapter(tmp_p
 
     monkeypatch.setattr(dispatcher, "prepare_revroute_delphirf", fake_pools)
 
-    def fake_backend(config, prepared, schedule, labels, output, pools=None):
-        captured.update(labels=labels, pools=pools)
+    def fake_backend(config, prepared, schedule, labels, output, pools=None, save_models=True):
+        captured.update(labels=labels, pools=pools, save_models=save_models)
         return Path(output), 1.0, {}
 
     monkeypatch.setattr(dispatcher, "train_delphirf", fake_backend)
     _, _, provenance = dispatcher.train_requested_delphirf(
         SimpleNamespace(revroute_min_pool_rows=0), pd.DataFrame(), pd.DataFrame(), ("delphirf",),
         tmp_path / "predictions.csv.gz")
-    assert captured == {"labels": {"delphirf": "RevRoute DelphiRF"}, "pools": pools}
+    assert captured == {"labels": {"delphirf": "RevRoute DelphiRF"}, "pools": pools, "save_models": True}
     assert provenance["primary_method_id"] == "revroute_delphirf"
     # A config without the pooling options keeps the minimum pool size.
     assert rules == {"pool_rule": "min_rows", "pool_workers": 1, "pool_resolution": 0.0}
@@ -84,7 +84,7 @@ def test_revroute_backend_does_not_enter_delphirf_lag_band_loop():
 
 def test_revroute_trains_pools_without_immediate_forecast_rows():
     source = resource_path("train_delphirf.R").read_text()
-    assert "untested_pools <- setdiff" in source
+    assert "untested_pools <- if (keep_models) setdiff" in source   # only when models are kept
     assert "train_only = TRUE" in source
     assert "make_predictions = !train_only" in source
 

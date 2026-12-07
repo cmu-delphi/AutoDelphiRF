@@ -396,6 +396,13 @@ def reference_linkage_merges(n, threshold, pairs, values):
     return merges, members
 
 
+def _compiled_merges(n, pairs, values, threshold):
+    """The compiled linkage's merge sequence (kept, merged, D_CL) on the admissible pairs, or None."""
+    admissible = np.isfinite(values) & (values <= threshold) & (pairs[:, 0] != pairs[:, 1])
+    out = cl._compiled_complete_linkage_roots(n, pairs[admissible], values[admissible], merges=True)
+    return None if out is None else out[1]
+
+
 @numba_only
 @pytest.mark.parametrize("seed", range(150))
 def test_compiled_linkage_merge_sequence_and_heights_equal_the_reference(seed):
@@ -405,11 +412,10 @@ def test_compiled_linkage_merge_sequence_and_heights_equal_the_reference(seed):
     for new_label, key in enumerate(sorted(members, key=lambda k: sorted(geometry.tasks[i] for i in members[k]))):
         labels[members[key]] = new_label
     assert np.array_equal(labels, ref_cl._sparse_complete_linkage(geometry, threshold, pairs, values))  # faithful copy
-    cl.LAST_LINKAGE_MERGES = None
     got = cl._sparse_complete_linkage(geometry, threshold, pairs, values)
     assert np.array_equal(got, labels)
     if (np.isfinite(values) & (values <= threshold)).any() and len(geometry.tasks) > 1:
-        ta, tb, tv = cl.LAST_LINKAGE_MERGES
+        ta, tb, tv = _compiled_merges(len(geometry.tasks), pairs, values, threshold)
         assert list(zip(ta.tolist(), tb.tolist())) == [(a, b) for a, b, _ in merges]
         assert tv.tobytes() == np.array([v for _, _, v in merges], float).tobytes()
 
@@ -524,13 +530,13 @@ def test_best_candidate_stage1_reads_the_same_pairs_and_merges_as_the_reference(
     runs = bc.walk_runs(g, setup, workers)
     pairs, values = _pairs_read(g, setup, runs)
     assert np.array_equal(pairs, ref[4]) and values.tobytes() == ref[5].tobytes()
-    cl.LAST_LINKAGE_MERGES = None
     want = cl._sparse_complete_linkage(g, setup[3], ref[4], ref[5])
     assert np.array_equal(want, ref_cl._sparse_complete_linkage(make(), ref[3], ref[4], ref[5]))
     root, merges = bc.best_candidate_linkage(g, setup, *runs)
     assert np.array_equal(cl._labels_from_roots(g, root), want)
-    if cl.LAST_LINKAGE_MERGES is not None:
-        ta, tb, tv = cl.LAST_LINKAGE_MERGES
+    compiled = _compiled_merges(len(g.tasks), ref[4], ref[5], setup[3]) if len(ref[4]) else None
+    if compiled is not None and len(compiled[0]):
+        ta, tb, tv = compiled
         assert [(a, b) for a, b, _ in merges] == list(zip(ta.tolist(), tb.tolist()))
         assert np.array([v for _, _, v in merges], float).tobytes() == tv.tobytes()
     else:

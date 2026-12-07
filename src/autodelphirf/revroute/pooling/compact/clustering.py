@@ -166,13 +166,10 @@ _equal_value_complete_linkage = _ref._equal_value_complete_linkage
 _dense_complete_linkage = _ref._dense_complete_linkage
 
 
-#: The merge sequence (kept pool, merged pool, D_CL) of the latest compiled linkage, for verification.
-LAST_LINKAGE_MERGES = None
-
-
-def _compiled_complete_linkage_roots(n: int, pairs: np.ndarray, values: np.ndarray):
+def _compiled_complete_linkage_roots(n: int, pairs: np.ndarray, values: np.ndarray, merges: bool = False):
     """Each task's final pool root from ``_merge_kernels.complete_linkage_parents``, or None when a pair
-    occurs twice (the dict version keeps the last value for the row and both in the heap).
+    occurs twice (the dict version keeps the last value for the row and both in the heap). With
+    ``merges``, (roots, (kept pools, merged pools, D_CL)) in merge order.
 
     Memory is about 40 bytes per admissible pair (rows in both directions as int32 neighbour + float64
     value, and the heap as float64 + two int64), against ~200 for the dict-of-dicts version."""
@@ -187,15 +184,14 @@ def _compiled_complete_linkage_roots(n: int, pairs: np.ndarray, values: np.ndarr
     hv, ha, hb = val[order], lo[order], hi[order]
     del order, lo, hi, val
     ta = np.empty(max(n, 1), np.int64); tb = np.empty(max(n, 1), np.int64); tv = np.empty(max(n, 1))
-    parent, merges = _merge_kernels.complete_linkage_parents(n, indptr, nbr, ev, hv, ha, hb, ta, tb, tv)
-    global LAST_LINKAGE_MERGES
-    LAST_LINKAGE_MERGES = (ta[:merges].copy(), tb[:merges].copy(), tv[:merges].copy())
+    parent, count = _merge_kernels.complete_linkage_parents(n, indptr, nbr, ev, hv, ha, hb, ta, tb, tv)
     root = parent.copy()
     while True:
         nxt = root[root]
         if np.array_equal(nxt, root):
-            return root
+            break
         root = nxt
+    return (root, (ta[:count], tb[:count], tv[:count])) if merges else root
 
 
 def _sparse_complete_linkage(geometry: SparseTaskGeometry, threshold: float,

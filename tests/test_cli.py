@@ -556,9 +556,11 @@ def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatc
             "model_methods": list(prediction_layers)}))
         return config_path
 
-    def fake_run(config, diagnosis_only=False, post_assessment=True, calibration=False, pit=False):
+    def fake_run(config, diagnosis_only=False, post_assessment=True, calibration=False, pit=False,
+                 save_models=True):
         called["run_config"] = config
         called["post_assessment"] = post_assessment
+        called["save_models"] = save_models
         return {}
 
     monkeypatch.setattr(cli, "prepare_dataset", fake_prepare)
@@ -573,6 +575,7 @@ def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatc
     assert called["methods"] == ("baseline_null", "red")
     assert called["run_config"].name == "mine"
     assert called["post_assessment"] is True
+    assert called["save_models"] is True        # models are saved unless --no-save-models
     assert prepared_config.is_file()
     assert cli.main(["run", "--raw-config", str(config), "--no-post-assessment"]) == 0
     assert called["post_assessment"] is False

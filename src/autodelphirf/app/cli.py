@@ -423,7 +423,8 @@ def command_run(arguments: argparse.Namespace) -> int:
     print(f"\nRunning {config.name}: layers {list(config.prediction_layers)}\n")
     summary = run_pipeline(config, diagnosis_only=arguments.diagnosis_only,
                            post_assessment=not arguments.no_post_assessment,
-                           calibration=arguments.calibration, pit=arguments.pit)
+                           calibration=arguments.calibration, pit=arguments.pit,
+                           save_models=not arguments.no_save_models)
     if arguments.diagnosis_only:
         print(json.dumps(summary, indent=2, default=str))
         print(f"\nInput diagnosis written to {config.output_dir / 'diagnostics'}")
@@ -648,6 +649,9 @@ def build_parser() -> argparse.ArgumentParser:
                           f"(default: {','.join(DEFAULT_LAYERS)})")
     run.add_argument("--diagnosis-only", action="store_true",
                      help="validate the input and stop before fitting anything")
+    run.add_argument("--no-save-models", action="store_true",
+                     help="do not keep the fitted models (forecasts are the same; a later "
+                          "`autodelphirf update` then starts a new deployment instead of reusing them)")
     run.add_argument("--no-post-assessment", action="store_true",
                      help="fit, predict and evaluate, then stop before the post-forecast "
                           "assessment (reassessment and method comparison)")

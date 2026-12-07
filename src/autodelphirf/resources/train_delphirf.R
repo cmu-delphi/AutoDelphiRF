@@ -71,6 +71,11 @@ model_save_dir <- normalizePath(
   get_flag("model-save-dir", tempfile("delphirf_models_")), mustWork = FALSE)
 dir.create(model_save_dir, recursive = TRUE, showWarnings = FALSE)
 model_mode <- match.arg(get_flag("model-mode", "train"), c("train", "auto"))
+# Saved models let a later update reuse this run's fits (the default). With --save-models false no model
+# is kept: forecasts are the same, and fits that would only save a model for later are skipped.
+keep_models <- tolower(get_flag("save-models", "true")) %in% c("true", "1", "yes")
+if (!keep_models && !identical(model_mode, "train"))
+  stop("--save-models false needs --model-mode train: reusing models needs saved models")
 
 ref_col    <- get_flag("ref-col", "reference_date")
 report_col <- get_flag("report-col", "report_date")
@@ -184,7 +189,7 @@ forecast_specs <- function(train_data, test_data, specs, n_cores, ...) {
   if (has_forecast_multi) {
     return(DelphiRF::revision_forecast_multi(
       train_data = train_data, test_data = test_data, specs = specs, taus = all_taus,
-      save_models = "per_fit", n_cores = n_cores, ...))
+      save_models = if (keep_models) "per_fit" else "none", n_cores = n_cores, ...))
   }
   lapply(specs, function(sp) tryCatch({
     train <- train_data[sp$train_rows, , drop = FALSE]
@@ -916,7 +921,9 @@ for (fold in fold_ids) {
       # if a later release can still be forecast from this origin, which is true
       # only of the latest origin of the run (the deployed one; an update runs
       # just that origin). Earlier origins skip these fits.
-      if (train_only && !latest_origin) { n_skipped_train_only <- n_skipped_train_only + 1L; next }
+      if (train_only && (!latest_origin || !keep_models)) {
+        n_skipped_train_only <- n_skipped_train_only + 1L; next
+      }
       # Fewer than 10 rows from the learned members: widen to every training row at the lags
       # assigned to this fit (learned members and attached test tasks), whether or not each of
       # those lags has a test row at this origin; then, if still sparse, to all rows.
@@ -1085,8 +1092,8 @@ for (fold in fold_ids) {
     # pools have no forecast row in the archive yet; train those pools now so
     # a later release can remain prediction-only instead of fitting a model
     # after the origin at which its parameters were supposed to be frozen.
-    untested_pools <- setdiff(sort(unique(fold_pools$pool)),
-                              sort(unique(test_pooled$pool)))
+    untested_pools <- if (keep_models) setdiff(sort(unique(fold_pools$pool)),
+                                               sort(unique(test_pooled$pool))) else integer(0)
     for (pool_id in untested_pools) {
       pool_train <- train_pooled[pool == pool_id]
       pool_lags <- unique(fold_pools[pool == pool_id]$lag)
@@ -1202,7 +1209,8 @@ jsonlite::write_json(list(
   genuine_training = genuine_training,
   genuine_testing = genuine_testing,
   model_backend = model_backend,
-  model_save_dir = model_save_dir,
+  model_save_dir = if (keep_models) model_save_dir else NA_character_,
+  models_saved = keep_models,
   model_mode = model_mode,
   fit_status = if (prediction_failures) "partial_failure" else "complete",
   fit_failure_count = prediction_failures,

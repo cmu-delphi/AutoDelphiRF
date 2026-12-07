@@ -26,7 +26,8 @@ def test_each_origin_is_pooled_fitted_and_written_before_the_next(tmp_path, monk
         return current
 
     def fake_fit(config, prepared, schedule_part, labels, part, *, pools, model_dir, latest_fold,
-                 origin_dir):
+                 origin_dir, save_models):
+        assert save_models is True          # models are saved by default
         fold = int(schedule_part.fold_id.iloc[0])
         assert Path(pools).name == f"origin_{fold:03d}.pools.csv"
         events.append(("fit", fold, latest_fold, Path(origin_dir).name))

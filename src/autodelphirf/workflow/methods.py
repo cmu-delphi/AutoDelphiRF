@@ -19,7 +19,7 @@ def train_requested_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFr
                              methods: tuple[str, ...], output: Path, *,
                              model_dir: Path | None = None, model_mode: str = "train",
                              issued_forecasts: Path | None = None,
-                             unresolved_only: bool = False):
+                             unresolved_only: bool = False, save_models: bool = True):
     """Resolve requested model adapters, then execute one shared backend run."""
     unknown = set(methods).difference(DELPHIRF_METHODS)
     if unknown:
@@ -28,7 +28,8 @@ def train_requested_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFr
     if (getattr(config, "backtest_by_origin", False) and model_mode == "train"
             and not unresolved_only and issued_forecasts is None
             and any(method in PRIMARY_METHODS for method in methods)):
-        return _train_by_origin(config, prepared, schedule, methods, output, model_dir=model_dir)
+        return _train_by_origin(config, prepared, schedule, methods, output, model_dir=model_dir,
+                                save_models=save_models)
     if any(method in PRIMARY_METHODS for method in methods):
         pool_options = ({"preserve_existing": True} if model_mode != "train" else {})
         pools = prepare_revroute_delphirf(
@@ -37,7 +38,7 @@ def train_requested_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFr
             pool_rule=getattr(config, "revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE),
             pool_workers=getattr(config, "revroute_pool_workers", 1),
             pool_resolution=getattr(config, "revroute_pool_resolution", 0.0), **pool_options)
-    persistence = {}
+    persistence = {"save_models": save_models}
     if model_dir is not None:
         persistence["model_dir"] = model_dir
     if model_mode != "train":
@@ -64,7 +65,8 @@ def _pool_options(config) -> dict:
 
 
 def _train_by_origin(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
-                     methods: tuple[str, ...], output: Path, *, model_dir: Path | None = None):
+                     methods: tuple[str, ...], output: Path, *, model_dir: Path | None = None,
+                     save_models: bool = True):
     """Backtest one origin at a time: its pools, its DelphiRF fits, its predictions, then the next.
 
     Each origin's pools are learned keeping every earlier origin's (as an update does), and its
@@ -96,7 +98,8 @@ def _train_by_origin(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                 warnings.simplefilter("ignore", RuntimeWarning)
                 _, fit_seconds, provenance = train_delphirf(
                     config, prepared, schedule.iloc[[k]].assign(fold_id=k + 1), labels, part,
-                    pools=pools, model_dir=model_dir, latest_fold=total, origin_dir=origin_dir)
+                    pools=pools, model_dir=model_dir, latest_fold=total, origin_dir=origin_dir,
+                    save_models=save_models)
         finally:
             current_pools.unlink(missing_ok=True)
         seconds += fit_seconds

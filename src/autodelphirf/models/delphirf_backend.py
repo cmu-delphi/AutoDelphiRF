@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 from time import perf_counter
 from uuid import uuid4
 import warnings
@@ -52,13 +54,17 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                     pools: Path | None = None, *, model_dir: Path | None = None,
                     model_mode: str = "train", issued_forecasts: Path | None = None,
                     unresolved_only: bool = False, latest_fold: int | None = None,
-                    origin_dir: Path | None = None) -> tuple[Path, float, dict]:
+                    origin_dir: Path | None = None, save_models: bool = True) -> tuple[Path, float, dict]:
     """Fit already-resolved method strategies with the installed DelphiRF package.
 
     Each origin's predictions are also written, as soon as its fits finish, to
     ``origin_dir`` (default ``OUTPUT.by_origin``) as ``origin_NNN.csv.gz``. ``latest_fold``
     names the origin whose train-only pool fits are kept (default: the last origin of this
     call); a backtest run one origin at a time passes the schedule's last origin.
+
+    ``save_models`` (default True) keeps the fitted models in ``model_dir`` for later updates. False keeps
+    none: DelphiRF saves nothing it need not, any file it must write goes to a temporary folder removed
+    after the fit, and fits that would only save a model for later are skipped. Forecasts are the same.
     """
     if not method_labels:
         raise ValueError("at least one DelphiRF method is required")
@@ -82,9 +88,14 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     genuine_testing = bool(getattr(config, "genuine_testing", True))
     if model_mode not in {"train", "auto"}:
         raise ValueError("model_mode must be 'train' or 'auto'")
-    default_model_dir = Path(getattr(config, "output_dir", Path(output).parent)) / "models"
-    model_dir = Path(model_dir or default_model_dir).resolve()
-    model_dir.mkdir(parents=True, exist_ok=True)
+    if not save_models and model_mode != "train":
+        raise ValueError("model_mode 'auto' reuses saved models, so it needs save_models=True")
+    if save_models:
+        default_model_dir = Path(getattr(config, "output_dir", Path(output).parent)) / "models"
+        model_dir = Path(model_dir or default_model_dir).resolve()
+        model_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        model_dir = Path(tempfile.mkdtemp(prefix="autodelphirf_models_"))
     command = [rscript_executable(), str(resource_path("train_delphirf.R")),
                str(config.prepared_dir), str(raw),
                str(Path(config.prepared_dir) / config.schedule_file), str(output),
@@ -98,6 +109,7 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                "--genuine-training", str(genuine_training).lower(),
                "--genuine-testing", str(genuine_testing).lower(),
                "--model-save-dir", str(model_dir), "--model-mode", model_mode,
+               "--save-models", "true" if save_models else "false",
                "--taus", ".01,.025,.1,.25,.5,.75,.9,.975,.99"]
     if len(resolved["value_cols"]) > 1:
         command += ["--denom-col", resolved["value_cols"][1]]
@@ -127,8 +139,12 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     log_path = log_dir / f"delphirf_{stamp}_{uuid4().hex[:8]}.log"
     began = perf_counter()
-    with log_path.open("w", encoding="utf-8") as log:
-        result = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            result = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT)
+    finally:
+        if not save_models:
+            shutil.rmtree(model_dir, ignore_errors=True)
     if result.returncode:
         raise PreparationError(
             f"DelphiRF model training failed (Rscript exit {result.returncode}); "
@@ -136,7 +152,8 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     seconds = perf_counter() - began
     provenance_path = Path(str(output) + ".provenance.json")
     provenance = json.loads(provenance_path.read_text()) if provenance_path.is_file() else {}
-    provenance["model_save_dir"] = str(model_dir)
+    provenance["model_save_dir"] = str(model_dir) if save_models else None
+    provenance["models_saved"] = save_models
     provenance["model_mode"] = model_mode
     provenance["training_log_file"] = str(log_path)
     warn_incomplete(provenance, output)

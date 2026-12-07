@@ -589,7 +589,11 @@ def write_runtime_tables(output: Path, timing: pd.DataFrame, params: dict, confi
 def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_stop=None,
                  *, model_mode: str = "train", incremental_update: bool = False,
                  post_assessment: bool = True, calibration: bool = False,
-                 pit: bool = False) -> dict:
+                 pit: bool = False, save_models: bool = True) -> dict:
+    """``save_models`` (default True) keeps the fitted DelphiRF models in ``results/models`` so a later
+    ``update`` can reuse them; False keeps none (same forecasts, no reusable deployment)."""
+    if not save_models and (incremental_update or model_mode != "train"):
+        raise ValueError("an update reuses the saved models, so it cannot run with save_models=False")
     started = perf_counter()
     pipeline_timings = []
     def record_stage(name, began):
@@ -748,21 +752,24 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
         # AutoDelphiRF preserves both without independently inverting the
         # model output.
         trained = output / "_delphirf_predictions.csv.gz"
-        model_dir = output / "models"
+        model_dir = output / "models" if save_models else None
         _, delphirf_seconds, delphirf_provenance = train_requested_delphirf(
             config, prepared, schedule, requested_delphirf, trained,
             model_dir=model_dir, model_mode=model_mode,
             issued_forecasts=issued_forecasts_file,
-            unresolved_only=incremental_update)
-        write_model_manifest(model_dir, output, delphirf_provenance)
-        if incremental_update and retraining_required:
-            write_deployment_origin(output, pd.Timestamp(schedule.test_date.iloc[0]))
-        elif not incremental_update:
-            # A retrospective run trains every scheduled origin and leaves the
-            # final one ready for operational use.  Persist that fact alongside
-            # the saved models so the first later update can reuse it directly
-            # instead of treating the deployment as uninitialized.
-            write_deployment_origin(output, pd.to_datetime(schedule.test_date).max())
+            unresolved_only=incremental_update, save_models=save_models)
+        # Without saved models there is no deployment a later update could reuse: no model manifest
+        # and no deployment origin (a later update then starts a new deployment).
+        if save_models:
+            write_model_manifest(model_dir, output, delphirf_provenance)
+            if incremental_update and retraining_required:
+                write_deployment_origin(output, pd.Timestamp(schedule.test_date.iloc[0]))
+            elif not incremental_update:
+                # A retrospective run trains every scheduled origin and leaves the
+                # final one ready for operational use.  Persist that fact alongside
+                # the saved models so the first later update can reuse it directly
+                # instead of treating the deployment as uninitialized.
+                write_deployment_origin(output, pd.to_datetime(schedule.test_date).max())
         config = replace(
             config, comparator_file=trained,
             comparator_methods={**config.comparator_methods,
@@ -896,6 +903,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                     "working_scale": config.working_scale,
                     "wall_seconds": perf_counter() - started, "method_params": params,
                     "delphirf_provenance": delphirf_provenance, "model_mode": model_mode,
+                    "models_saved": save_models,
                     "post_assessment": False, "forecast_ledger": ledger,
                     "delphirf_seconds": delphirf_seconds,
                     "skipped_locations": skipped_locations.to_dict("records")}
@@ -986,7 +994,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                 "method_params": params,
                 "delphirf_provenance": delphirf_provenance,
                 "uncertainty_layer": config.uncertainty_layer,
-                "model_mode": model_mode, "forecast_ledger": ledger,
+                "model_mode": model_mode, "models_saved": save_models, "forecast_ledger": ledger,
                 "reassessment": reassessment,
                 "incremental_update": incremental_update,
                 "retraining_required": retraining_required,

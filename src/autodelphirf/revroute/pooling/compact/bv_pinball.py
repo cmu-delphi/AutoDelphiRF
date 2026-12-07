@@ -742,6 +742,57 @@ def _mapped_initial_states(model, members, directory):
     return states, (files, maps)
 
 
+class _MappedArena:
+    """Merged pools' states in memory-mapped segment files (opt-in with ``AUTODELPHIRF_STAGE2_STATE_DIR``).
+
+    A merged state is copied, byte for byte, into the current segment (an anonymous file in ``directory``
+    of ``SEGMENT`` bytes, or of the state's size if larger, mapped once and never remapped, so the arrays
+    keep their addresses) and used from there. Each segment counts its live states; a segment that is not
+    the current one is dropped when its last state is merged away (its file is removed once the last view
+    of it is gone). Values are those of the state, so the greedy's choices are the same."""
+
+    SEGMENT = 64 * 1024 ** 2
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.current = None                 # [file, map, used bytes, live states]
+        self.of = {}                        # pool id -> its segment
+
+    def _segment(self, need):
+        import mmap
+        import tempfile
+        size = max(self.SEGMENT, need)
+        f = tempfile.TemporaryFile(dir=self.directory)
+        f.truncate(size)
+        self.current = [f, mmap.mmap(f.fileno(), size), 0, 0]
+
+    def adopt(self, pid, st):
+        arrays = st[1:5]
+        need = sum(a.nbytes for a in arrays)
+        if self.current is None or self.current[2] + need > len(self.current[1]):
+            if self.current is not None and self.current[3] == 0:
+                self.current[0].close()
+            self._segment(need)
+        seg = self.current
+        views = []
+        for a in arrays:
+            v = np.frombuffer(seg[1], dtype=a.dtype, count=len(a), offset=seg[2])
+            v[:] = a
+            views.append(v)
+            seg[2] += a.nbytes
+        seg[3] += 1
+        self.of[pid] = seg
+        return (st[0], *views, st[5])
+
+    def release(self, pid):
+        seg = self.of.pop(pid, None)
+        if seg is None:
+            return
+        seg[3] -= 1
+        if seg[3] == 0 and seg is not self.current:
+            seg[0].close()                  # the file goes once its map is no longer viewed
+
+
 #: Selective Stage 2 (opt-in, AUTODELPHIRF_STAGE2_SELECTIVE=1): pools with at least this many episodes
 #: (unique location x reference date) never start a merge; they stay candidates of sparser pools.
 DEFAULT_INITIATOR_EPISODES = 1440
@@ -770,7 +821,7 @@ def task_episode_keys(tasks, rows, case_days):
 
 
 def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, initial_states=None, scorer=None,
-                 initiator=None, scan_record=False):
+                 initiator=None, scan_record=False, state_dir=None):
     """Greedy stage 2 for one quantile, starting from ``labels``.
 
     Each step's uncached candidates are scored in one ``delta_batch(state_a, [states])`` call. Pair
@@ -787,6 +838,9 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     every id that existed at that scan and so comes after them in the id-ordered fold. So the pool keeps
     only the largest pool id at its last scan, and scores only candidates above it: the same selection as
     the full scan. Deltas are not reused between the two pools of a pair (more scoring, same pools).
+
+    ``state_dir`` (optional, opt-in): keep merged pools' states in memory-mapped files there
+    (``_MappedArena``); same values.
 
     A pool's candidates are the pools owning a structural neighbour of one of its tasks. With
     ``nbrs`` a ``LagNeighbours``, they are kept implicitly -- the open pools of each lag group the
@@ -811,6 +865,7 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     next_id = max(members) + 1
     cache, blocked = {}, set()
     seen = {}       # scan_record: blocked pool -> the largest pool id when it was last scanned
+    arena = _MappedArena(state_dir) if state_dir is not None else None
     partners = {}  # pool id -> pool ids it has a cached pair value with (stale ids allowed)
     n_merges = n_evals = n_bounds = 0
     # The open pool with the fewest rows (ties: earliest first task) from a min-heap with lazy deletion.
@@ -978,6 +1033,9 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
         sa_, sb_ = state.pop(a), state.pop(best)
         state[new] = merge_state(sa_, sb_)
         del sa_, sb_
+        if arena is not None:
+            state[new] = arena.adopt(new, state[new])
+            arena.release(a); arena.release(best)
         if scorer is not None:
             scorer.register(new, state[new])
         rows[new] = rows.pop(a) + rows.pop(best); first[new] = int(m.min())
@@ -1066,12 +1124,12 @@ def _warm_compiled_scoring():
 
 
 def _one_quantile(tau):
-    labels, nbrs, rows_of, model, initial_states, initiator, _mapped = _JOB
+    labels, nbrs, rows_of, model, initial_states, initiator, (state_dir, _mapped) = _JOB
     scorer = BoundScorer(model, tau) if (PRUNE_NONNEGATIVE and getattr(model, "numba", False)) else None
     return greedy_merge(labels, nbrs, rows_of,
                         lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
                         model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
-                        initiator=initiator, scan_record=stage2_scan_record())
+                        initiator=initiator, scan_record=stage2_scan_record(), state_dir=state_dir)
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
@@ -1092,15 +1150,17 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     # Every quantile starts from the same stage-1 pools: their states are built once here (and shared
     # with forked workers) instead of once per quantile. init_state is deterministic, so the states
     # are the ones each quantile would build.
-    # Opt-in (AUTODELPHIRF_STAGE2_STATE_DIR): the stage-1 pools' states in memory-mapped files there
-    # (``_mapped_initial_states``) instead of in memory; sparse states only. Same values.
+    # Opt-in (AUTODELPHIRF_STAGE2_STATE_DIR): the stage-1 pools' states (``_mapped_initial_states``) and
+    # each quantile's merged states (``_MappedArena``) in memory-mapped files there instead of in memory;
+    # sparse states only. Same values.
     directory = stage2_state_dir()
     mapped = None
     if directory is not None and not model.dense:
         initial_states, mapped = _mapped_initial_states(model, _members_by_label(labels), directory)
     else:
         initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
-    _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator, mapped)
+    _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator,
+            (directory if mapped is not None else None, mapped))
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():
             if model.numba:

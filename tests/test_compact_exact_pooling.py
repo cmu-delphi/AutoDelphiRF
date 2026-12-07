@@ -760,3 +760,37 @@ def test_mapped_states_give_identical_partitions(seed, prune, selective, scan, m
         got = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, workers=workers, initiator=initiator)
         for tau in want:
             assert np.array_equal(want[tau][0], got[tau][0]) and want[tau][1] == got[tau][1]
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("prune", [False, True])
+def test_merged_states_in_small_mapped_segments_give_identical_partitions(seed, prune, monkeypatch, tmp_path):
+    if prune and not (kernels.AVAILABLE and kernels.HAVE_C_BETAINC):
+        pytest.skip("pruning needs numba and scipy's compiled betainc")
+    geometry, ys = _tasks_problem(seed, n_geo=10, max_rows=30, levels=40)
+    labels = np.arange(len(ys)) // 2
+    monkeypatch.setattr(bv, "PRUNE_NONNEGATIVE", prune)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SCAN_RECORD", "1")
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_STATE_DIR", raising=False)
+    want = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(bv._MappedArena, "SEGMENT", 256)      # a new segment for nearly every merge
+    got = bv.quantile_adaptive_partitions(labels, ys, _implicit(geometry), 2.0, workers=2)
+    for tau in want:
+        assert np.array_equal(want[tau][0], got[tau][0]) and want[tau][1] == got[tau][1]
+    assert not list(tmp_path.iterdir())
+
+
+def test_mapped_arena_keeps_bytes_and_releases_segments(tmp_path):
+    geometry, ys = _tasks_problem(2, n_geo=10, max_rows=30, levels=40)
+    model = bv.ExactPinballRisk(ys, _implicit(geometry), 2.0, representation="sparse")
+    members = list(bv._members_by_label(np.arange(len(ys)) // 2).values())
+    arena = bv._MappedArena(str(tmp_path))
+    arena.SEGMENT = 1
+    st = model.merge_state(model.init_state(members[0]), model.init_state(members[1]))
+    got = arena.adopt(7, st)
+    assert all(x.tobytes() == y.tobytes() for x, y in zip(st[1:5], got[1:5])) and got[0] == st[0]
+    first = arena.current
+    arena.adopt(8, model.init_state(members[2]))                     # a new segment
+    arena.release(7)
+    assert first[0].closed and 7 not in arena.of and arena.current[3] == 1

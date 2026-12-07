@@ -6,7 +6,7 @@ Seven subcommands, in the order a new user meets them:
                          with it. Pure Python, no R, nothing written.
   ``autodelphirf prepare``   build the prepared triangle, rolling schedule, and
                          dataset JSON from a raw archive, by calling DelphiRF.
-  ``autodelphirf run``       train, test, evaluate, and produce the final report.
+  ``autodelphirf run``       train, test, evaluate, and save assessment tables.
                          Given ``--archive`` it prepares first; given ``--config``
                          it reruns a dataset that ``autodelphirf prepare`` built.
   ``autodelphirf update``    ingest a later release of the same raw archive,
@@ -20,12 +20,13 @@ Seven subcommands, in the order a new user meets them:
 
 ``autodelphirf run --archive`` is the one-line path:
 
-    autodelphirf run --archive my_archive.csv --name mydata --out work/
+    autodelphirf run --archive path/to/archive.csv --name mydata --out work/
 
 which diagnoses the archive, preprocesses it through DelphiRF, runs rolling
-training and testing, and writes ``work/results/report/report.html``.
+training and testing, and writes forecasts and assessment tables under ``work/results``.
 
-``autodelphirf web`` is the same workflow with the questions asked on a page.
+``autodelphirf web`` asks the questions on a page and saves compact web score
+tables.
 For target lag, diagnosis supplies an evidence range and waits for the user's
 explicit choice.
 """
@@ -359,7 +360,7 @@ def command_prepare(arguments: argparse.Namespace) -> int:
 
 def command_run(arguments: argparse.Namespace) -> int:
     # Imported here, not at module scope: `autodelphirf diagnose` and `--help`
-    # should not pay for the pipeline's scipy/matplotlib import chain.
+    # should not pay for the pipeline's model import chain.
     from ..workflow.run import run_pipeline
 
     if arguments.raw_config is not None:
@@ -388,7 +389,7 @@ def command_run(arguments: argparse.Namespace) -> int:
         print(f"\nDone. Evaluated predictions: {config.output_dir / 'predictions.csv.gz'} "
               "(post-assessment skipped)")
         return 0
-    print(f"\nDone. Report: {config.output_dir / 'report' / 'report.html'}")
+    print(f"\nDone. Results: {config.output_dir}")
     return 0
 
 
@@ -398,7 +399,8 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
     contract = Path(arguments.out) / "results" / "analysis_contract.json"
     if not preparation.is_file() or not contract.is_file():
         raise FileNotFoundError(
-            "returning-user update needs an earlier completed run in the configured work_dir")
+            "continuing nowcasting for an existing indicator needs an earlier completed "
+            "run in the configured work_dir")
     recorded = json.loads(preparation.read_text())
     resolved = recorded["resolved_preprocessing"]
     frozen = json.loads(contract.read_text())["settings"]
@@ -481,7 +483,7 @@ def command_update(arguments: argparse.Namespace) -> int:
 def command_assess(arguments: argparse.Namespace) -> int:
     from ..post_assessment.run import assess_results
     mode = ("pit" if arguments.pit_only else "recalibration"
-            if arguments.recalibration_only else "full")
+            if arguments.recalibration_only else "reassessment")
     output = assess_results(arguments.results, arguments.out, assessment_mode=mode,
                             event_filter=arguments.event_filter)
     if mode == "pit":
@@ -489,7 +491,7 @@ def command_assess(arguments: argparse.Namespace) -> int:
     elif mode == "recalibration":
         print(f"Recalibration assessment complete: {output}")
     else:
-        print(f"Assessment complete. Report: {output / 'report' / 'report.html'}")
+        print(f"Reassessment complete: {output / 'reassessment_decisions.csv.gz'}")
     return 0
 
 
@@ -530,7 +532,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Read a raw revision archive and report what AutoDelphiRF would do with it: "
                     "cadence, genuine-revision rate, feature lags, and the recommended "
                     "target lag L. Pure Python -- R and DelphiRF are not needed.")
-    diagnose.add_argument("--json", action="store_true", help="print the full report as JSON")
+    diagnose.add_argument("--json", action="store_true", help="print the full diagnosis as JSON")
     diagnose.set_defaults(handler=command_diagnose, layers=DEFAULT_LAYERS)
 
     prepare = subparsers.add_parser(
@@ -547,9 +549,9 @@ def build_parser() -> argparse.ArgumentParser:
     # group opposite --config; every other preparation option is inherited.
     run = subparsers.add_parser(
         "run", parents=[preparation_options(include_archive=False)],
-        help="train, test, evaluate, and report; prepare the data first if needed",
+        help="train, test, evaluate, and save results; prepare the data first if needed",
         description="Run the rolling AutoDelphiRF pipeline. Pass --archive to go from a "
-                    "raw archive to a report in one command, or --config to rerun a dataset that "
+                    "raw archive to saved results in one command, or --config to rerun a dataset that "
                     "autodelphirf prepare built.")
     source = run.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", type=Path, metavar="JSON",
@@ -566,7 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="validate the input and stop before fitting anything")
     run.add_argument("--no-post-assessment", action="store_true",
                      help="fit, predict and evaluate, then stop before calibration, "
-                          "reliability, bootstrap and the report")
+                          "PIT diagnostics, bootstrap and reassessment")
     run.set_defaults(handler=command_run)
 
     update = subparsers.add_parser(
@@ -586,9 +588,9 @@ def build_parser() -> argparse.ArgumentParser:
     update.set_defaults(handler=command_update, layers=DEFAULT_LAYERS)
 
     assess = subparsers.add_parser(
-        "assess", help="rerun assessment and reporting without fitting models",
-        description="Read frozen predictions from a completed result directory and write a "
-                    "new post-forecast assessment. This never invokes R or refits a model.")
+        "assess", help="rerun assessment without fitting models",
+        description="Assess newer forecasts against earlier genuine forecasts of the same "
+                    "target (up to 14 days apart). This never invokes R or refits a model.")
     assess.add_argument("--results", type=Path, required=True, metavar="DIR",
                         help="completed result directory containing predictions and resolved_config.json")
     assess.add_argument("--out", type=Path, metavar="DIR",
@@ -597,7 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--pit-only", action="store_true",
                       help="run empirical quantile coverage and PIT diagnostics without recalibration")
     mode.add_argument("--recalibration-only", action="store_true",
-                      help="run recalibration and its coverage/PIT comparisons without the full report")
+                      help="run recalibration and its coverage/PIT comparisons")
     assess.add_argument("--event-filter", choices=("genuine", "carried", "all"),
                         default="genuine", help="forecasts to assess (default: genuine; "
                         "carried selects only carried-forward rows; all includes both)")

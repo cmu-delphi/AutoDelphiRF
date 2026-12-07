@@ -10,11 +10,11 @@ keeps revision adjustment independent from any later analysis that combines
 information across indicators.
 
 ```text
-revision archive → diagnosis → forecasting → evaluation report
+revision archive → diagnosis → forecasting → assessment tables
 ```
 
-For a **first-time retrospective analysis**, AutoDelphiRF moves through past
-report dates and recreates the forecasts that could have been made at each
+When setting up a new indicator retrospectively, AutoDelphiRF moves through
+past report dates and recreates the forecasts that could have been made at each
 date. Future reports are kept hidden, so the evaluation reflects historical
 real-time use. When later releases arrive, the same analysis can be updated
 without discarding its saved models or previously issued forecasts.
@@ -57,13 +57,14 @@ practical, omit it and use `--triangle-format csv`; Python `pyarrow` and R
 Create a Python virtual environment and install AutoDelphiRF from GitHub:
 
 ```bash
-python3 -m venv .venv
+python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install "autodelphirf[parquet] @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
 ```
 
-The `python3` used to create the environment must be version 3.10 or newer.
+Use an installed Python 3.10 or newer to create the environment (replace
+`python3.10` in these commands if your interpreter has another name).
 Activate the environment again with `source .venv/bin/activate` before using
 AutoDelphiRF in a new terminal session.
 
@@ -72,17 +73,17 @@ Or install an editable copy for development:
 ```bash
 git clone -b dev https://github.com/cmu-delphi/AutoDelphiRF.git
 cd AutoDelphiRF
-python3 -m venv .venv
+python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e ".[parquet]"
 ```
 
-## First-time retrospective workflow
+## Retrospective nowcasting setup and diagnosis for a new indicator
 
-A first-time user needs one revision-history file containing multiple releases
-of the same indicator. Each row records the value for a location and reference
-date as it appeared on a particular report date.
+To set up a new indicator, provide one revision-history file containing
+multiple releases of the same indicator. Each row records the value for a
+location and reference date as it appeared on a particular report date.
 
 The easiest way to begin is the local web application. It asks for the file and
 settings step by step. The same analysis can also be run from one terminal
@@ -112,6 +113,8 @@ The application leads you through five steps:
 5. **Review the results.** Compare forecast errors across reporting lags,
    locations, and time.
 
+The web application saves score tables and reassessment results.
+
 Two dates and two lags appear throughout the workflow:
 
 - **Reference date:** when the measured event or surveillance period occurred.
@@ -133,24 +136,24 @@ automatically.
 
 ### Alternative: run the same workflow from the terminal
 
-For an archive using the default column names shown below, replace
-`my_archive.csv` with the path to your file and run:
+For your own archive using the default column names shown below, replace
+`path/to/your_archive.csv` with the path to your file and run:
 
 ```bash
 autodelphirf run \
-  --archive my_archive.csv \
+  --archive path/to/your_archive.csv \
   --name mydata \
   --target-lag 28
 ```
 
 This single command checks the archive, prepares the data, recreates the
-historical forecasts, and writes the predictions and evaluation report. Results
+historical forecasts, and writes predictions and assessment tables. Results
 are written to `autodelphirf_work` by default.
 
 If you have not chosen a target lag, inspect the evidence first:
 
 ```bash
-autodelphirf diagnose --archive my_archive.csv
+autodelphirf diagnose --archive path/to/your_archive.csv
 ```
 
 AutoDelphiRF shows a suggested range rather than choosing the target lag for
@@ -198,7 +201,7 @@ the names in your archive:
 
 ```bash
 autodelphirf run \
-  --archive my_archive.csv \
+  --archive path/to/your_archive.csv \
   --name mydata \
   --geo-col location_id \
   --reference-col event_date \
@@ -279,7 +282,7 @@ prepared artifacts and does not reread the raw archive. A prepared triangle
 built outside AutoDelphiRF is not supported.
 
 The repository includes a runnable version of this configuration for
-`my_archive.csv`. From the repository root, run:
+`examples/my_archive.csv`. From the repository root, run:
 
 ```bash
 autodelphirf diagnose --raw-config examples/my_archive.json
@@ -294,7 +297,7 @@ location-specific multipliers; the location labels are replaced, while the
 dates, denominators, and revision timing are retained. The checked-in archive
 is self-contained. Results are written under `autodelphirf_work/readme_example`.
 
-For the checked-in archive, the report scores 14,981 genuine forecast cases.
+For the checked-in archive, the assessment scores 14,981 genuine forecast cases.
 Its overall mean absolute error is 0.000333 for DelphiRF and 0.000437 for the
 last-report baseline (23.8% lower for DelphiRF); DelphiRF also has lower mean
 absolute error at each of the three origins. The paired bootstrap estimate for
@@ -302,7 +305,7 @@ absolute error at each of the three origins. The paired bootstrap estimate for
 These numbers document this fixed example rather than promising the same
 improvement for other archives.
 
-## Returning-user workflow
+## Continue nowcasting for an existing indicator
 
 Use this workflow when the first retrospective run is complete and a newer
 release of the same revision archive becomes available. The new file must be a
@@ -329,7 +332,7 @@ file used for its first run. AutoDelphiRF then:
 5. fits one new pooling plan and model set only when a new retraining origin is
    due; otherwise it loads only the latest applicable models;
 6. forecasts only newly received records whose target is not yet observable;
-7. writes prospective calibration and reliability information for those new
+7. writes prospective calibration and PIT diagnostics for those new
    forecasts; and
 8. atomically appends the new forecasts to the cumulative ledger.
 
@@ -346,10 +349,10 @@ On a scheduled retraining date with no new raw release, run the command with
 forecast rows. In an automated deployment, trigger ordinary updates from the
 raw-data ingestion job and schedule the quiet-date command separately.
 
-Realized accuracy, coverage, and harm assessments cannot be calculated for an
+Realized accuracy and coverage assessments cannot be calculated for an
 unresolved forecast. They are filled in by a later update after its target
-becomes observable. The update-specific `calibration.csv.gz`,
-`reliability.csv.gz`, and `forecast_assessment_status.json` therefore describe
+becomes observable. The update-specific `calibration.csv.gz` and
+`forecast_assessment_status.json` therefore describe
 only forecasts issued by the latest update.
 
 If the archive has not changed, the command exits without rebuilding the data
@@ -377,15 +380,19 @@ autodelphirf_work/
     ├── analysis_contract.json
     ├── forecast_ledger.csv.gz
     ├── model_manifest.json
-    ├── report/report.html
+    ├── web_tables/
+    ├── reassessment_decisions.csv.gz
+    ├── reassessment_by_age.csv
     ├── predictions.csv.gz
     ├── resolved_config.json
     └── run_manifest.json
 ```
 
-The important files for a first-time user are:
+The important files for a new indicator are:
 
-- `results/report/report.html`: the evaluation report;
+- `results/web_tables/`: score summaries for the web results view;
+- `results/reassessment_decisions.csv.gz`: forecast-to-forecast decisions;
+- `results/reassessment_by_age.csv`: evaluation by days since forecast issue;
 - `results/predictions.csv.gz`: row-level forecasts produced by the latest
   successful run or update;
 - `results/forecast_ledger.csv.gz`: forecasts preserved across later archive
@@ -393,9 +400,15 @@ The important files for a first-time user are:
 - `results/resolved_config.json`: the settings actually used by the run; and
 - `results/run_manifest.json`: the run and input provenance record.
 
-The report compares nowcast accuracy and, where available, probabilistic
-forecast performance over reporting lags, locations, and historical forecast
-origins.
+The R training output for each invocation is saved under `results/logs/` as a
+`delphirf_*.log` file. The run manifest records its exact path under
+`delphirf_provenance.training_log_file`. Failed fits and missing-predictor rows
+also remain available as structured `.fit_failures.csv` and
+`.dropped_test_rows.csv` files beside the model predictions. DelphiRF fitting
+shows only aggregate warnings with paths to those files in the console.
+
+The saved prediction and assessment tables support comparisons over reporting
+lags, locations, and historical forecast origins.
 
 Calibration is model-free post-processing. The existing asymmetric endpoint
 correction remains the `endpoint` baseline; AutoDelphiRF also evaluates
@@ -403,6 +416,48 @@ prospective monotone quantile mapping using the location/lag hierarchy and,
 when `revroute_pools.csv` is present, the current origin's RevRoute task pool.
 No strategy triggers model fitting. Their coverage, width, miss direction and
 WIS are compared in `calibration_strategy_comparison.csv`.
+
+The standard run writes `reassessment_decisions.csv.gz` and
+`reassessment_by_age.csv` from original DelphiRF forecasts in the forecast
+ledger. Each new release compares its median with earlier forecasts for the
+same location and target issued 1–14 days ago. A flag means the new median
+lies outside the old central 80% interval; the normalized median jump uses
+the model's working scale. Target values only grade earlier intervals after
+they become observable. The age summary uses 1,000 release-date bootstrap
+resamples. Run the assessment independently from saved forecasts:
+
+```bash
+autodelphirf assess --results autodelphirf_work/results
+```
+
+For a minimal test case, suppose a genuine forecast issued on January 1 has
+working-scale 10th, 50th, and 90th percentiles of 1.0, 1.5, and 2.0. On
+January 8, a new forecast for the same location and reference date has median
+2.3. The new median exceeds the earlier 90th percentile, so the 7-day decision
+is flagged; its normalized jump is `(2.3 - 1.5) / (2.0 - 1.0) = 0.8`.
+On a `log1p` working scale, the earlier reporting-scale interval is approximately
+`[1.72, 6.39]`. A later target value of 7 makes its retrospective interval-miss
+label 1. The target value does not enter the flag or jump calculation:
+
+```python
+import numpy as np
+import pandas as pd
+from autodelphirf.post_assessment.reassessment import reassess
+
+forecasts = pd.DataFrame({
+    "geo_value": ["ca", "ca"],
+    "reference_date": ["2023-12-31", "2023-12-31"],
+    "report_date": ["2024-01-01", "2024-01-08"],
+    "target_date": ["2024-01-28", "2024-01-28"],
+    "q0.1_working": [1.0, 1.8],
+    "q0.5_working": [1.5, 2.3],
+    "q0.9_working": [2.0, 2.8],
+    "miss": [1.0, np.nan],  # grade the old forecast after truth is available
+})
+decision = reassess(forecasts).iloc[0]
+assert decision.age == 7 and decision.flag == 1
+assert np.isclose(decision.jump, 0.8) and decision.miss == 1
+```
 
 Standalone assessment uses genuine test events by default. Rows with
 `genuine_event == false` (including carried-forward pseudo-origins) are removed
@@ -419,11 +474,7 @@ same relative boundary tolerance used for interval coverage, `pit_lower` and
 `pit_upper` span the full tied probability range; `pit_tied` and
 `pit_tied_quantiles` make those cases explicit. This avoids assigning tied or
 discrete forecasts to a rounding-dependent single bin. An existing completed
-run can generate these artifacts without refitting models:
-
-```bash
-autodelphirf assess --results autodelphirf_work/results
-```
+run can generate these optional artifacts without refitting models.
 
 PIT diagnostics can run independently on the original forecast quantiles:
 
@@ -434,8 +485,7 @@ autodelphirf assess \
 ```
 
 To run endpoint recalibration, the two quantile-mapping strategies, and their
-empirical coverage/PIT comparisons—without bootstrap inference or the full
-report—use:
+empirical coverage/PIT comparisons without bootstrap inference, use:
 
 ```bash
 autodelphirf assess \
@@ -443,8 +493,8 @@ autodelphirf assess \
   --recalibration-only
 ```
 
-Assessment defaults to `--event-filter genuine`, so carried-forward forecasts
-are excluded. Use `--event-filter carried` to assess only carried-forward
+The default reassessment accepts genuine forecasts only. For optional PIT and
+recalibration, use `--event-filter carried` to assess only carried-forward
 forecasts or `--event-filter all` to include both.
 
 PIT-only assessment writes `quantile_reliability.csv` and
@@ -462,12 +512,12 @@ quantile mappings that may widen or narrow the distribution. If a prospective
 stratum lacks sufficient completed history, its original quantiles are kept
 and the fallback source and history count are recorded.
 
-Normal retrospective runs generate them with the rest of the assessment. A
-returning-user update refreshes the diagnostics from the cumulative forecast
-ledger as outcomes become observable and applies prospective calibration to
+Normal retrospective runs generate them with the rest of the assessment. An
+update for an existing indicator refreshes the diagnostics from the cumulative
+forecast ledger as outcomes become observable and applies prospective calibration to
 new genuine forecasts using only genuine outcomes available at their issue
-time. Carried-forward predictions remain in the prediction ledger and main
-report, but an update containing only carried-forward rows intentionally emits
+time. Carried-forward predictions remain in the prediction ledger, but an
+update containing only carried-forward rows intentionally emits
 no calibrated intervals for that update.
 
 ## Development
@@ -475,13 +525,13 @@ no calibrated intervals for that update.
 Install development dependencies and run the tests:
 
 ```bash
-python3.11 -m venv .venv
+python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-Python 3.11 is the repository's test interpreter. The slower integration tests
+Python 3.10 or newer is supported. The slower integration tests
 also require R and a compatible DelphiRF installation.
 
 ## License

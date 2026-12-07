@@ -179,27 +179,15 @@ if (quantile_pools) {
 # Processes for the per-quantile pool fits of one origin (1 = in turn).
 fit_cores <- suppressWarnings(as.integer(get_flag("fit-cores", "1")))
 if (is.na(fit_cores) || fit_cores < 1L) stop("--fit-cores must be a positive integer")
-# All pool fits of an origin in one call. DelphiRF::revision_forecast_multi()
-# (DelphiRF >= the multi-fit branch) shares the per-call overhead; otherwise
-# each spec is one revision_forecast() call on the same rows, which is what
-# revision_forecast_multi() is defined to reproduce.
-has_forecast_multi <- exists("revision_forecast_multi", envir = asNamespace("DelphiRF"),
-                             inherits = FALSE)
+# All pool fits of an origin in one call: DelphiRF::revision_forecast_multi() (DelphiRF main).
+if (!exists("revision_forecast_multi", envir = asNamespace("DelphiRF"), inherits = FALSE)) {
+  stop("this DelphiRF has no revision_forecast_multi(); install DelphiRF's main branch: ",
+       "remotes::install_github('cmu-delphi/DelphiRF')", call. = FALSE)
+}
 forecast_specs <- function(train_data, test_data, specs, n_cores, ...) {
-  if (has_forecast_multi) {
-    return(DelphiRF::revision_forecast_multi(
-      train_data = train_data, test_data = test_data, specs = specs, taus = all_taus,
-      save_models = if (keep_models) "per_fit" else "none", n_cores = n_cores, ...))
-  }
-  lapply(specs, function(sp) tryCatch({
-    train <- train_data[sp$train_rows, , drop = FALSE]
-    # revision_forecast takes a test frame even when predictions are
-    # disabled; a training row supplies it and is never forecast.
-    test <- if (length(sp$test_rows)) test_data[sp$test_rows, , drop = FALSE] else train[1, , drop = FALSE]
-    DelphiRF::revision_forecast(
-      train_data = train, test_data = test, params_list = sp$params_list, taus = sp$taus,
-      test_lag_group = sp$test_lag_group, geo = sp$geo, make_predictions = sp$make_predictions, ...)
-  }, error = function(e) e))
+  DelphiRF::revision_forecast_multi(
+    train_data = train_data, test_data = test_data, specs = specs, taus = all_taus,
+    save_models = if (keep_models) "per_fit" else "none", n_cores = n_cores, ...)
 }
 issued_forecasts_path <- get_flag("issued-forecasts", "")
 issued_forecasts <- if (nzchar(issued_forecasts_path) && file.exists(issued_forecasts_path)) {

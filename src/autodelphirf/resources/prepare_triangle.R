@@ -32,27 +32,23 @@ if (is.na(prepare_workers) || prepare_workers < 1L) {
 # triangle is built by the same package version that trains the models.
 if (!requireNamespace("DelphiRF", quietly = TRUE)) {
   stop("DelphiRF is not installed; install it as the AutoDelphiRF README describes, e.g. ",
-       "remotes::install_github('cmu-delphi/DelphiRF@refactor-clean').", call. = FALSE)
+       "remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
 }
 suppressPackageStartupMessages(library(DelphiRF))
 
 preprocess <- DelphiRF::data_preprocessing
 # The triangle keeps only the archive's own reference dates (see
-# drop_synthetic_reference_dates() below). A DelphiRF that can build only those
-# dates returns the same rows for them, much faster; an older one builds them all.
-real_dates_args <- if ("real_reference_dates_only" %in% names(formals(preprocess))) {
-  list(real_reference_dates_only = TRUE)
-} else list()
+# drop_synthetic_reference_dates() below); real_reference_dates_only builds only those.
 # revision_start_lag: revision magnitudes are measured from the initial report
 # (l_min, Ch. 2), not from the lag-0 row that grid completion fills in.
 required_arguments <- c("ref_lag", "lagged_term_list", "value_type", "temporal_resol",
-                        "smoothed", "revision_start_lag")
+                        "smoothed", "revision_start_lag", "real_reference_dates_only")
 missing_arguments <- setdiff(required_arguments, names(formals(preprocess)))
 if (length(missing_arguments) > 0) {
   stop("the available DelphiRF::data_preprocessing() does not accept: ",
        paste(missing_arguments, collapse = ", "),
-       ". This is an older DelphiRF than AutoDelphiRF requires; reinstall it as the ",
-       "AutoDelphiRF README describes.", call. = FALSE)
+       ". This is an older DelphiRF than AutoDelphiRF requires; install DelphiRF's main branch: ",
+       "remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
 }
 
 normalize_weekly <- NULL
@@ -61,7 +57,7 @@ if (identical(spec$temporal_resol, "weekly")) {
                                error = function(e) NULL)
   if (is.null(normalize_weekly)) {
     stop("a weekly archive needs DelphiRF's normalize_weekly_observations(), which this ",
-         "DelphiRF install does not provide. Install a current DelphiRF release.",
+         "DelphiRF install does not provide. Install DelphiRF's main branch.",
          call. = FALSE)
   }
 }
@@ -347,7 +343,7 @@ prepare_location <- function(i) {
       ref_lag = spec$ref_lag, lagged_term_list = as.numeric(spec$lag_terms),
       value_type = spec$value_type, temporal_resol = spec$temporal_resol,
       smoothed = spec$smoothed,
-      target_as_of_date = max_report), real_dates_args)),
+      target_as_of_date = max_report, real_reference_dates_only = TRUE))),
     error = function(e) {
       message("  ", location, ": data_preprocessing() failed -- ", conditionMessage(e))
       NULL

@@ -34,7 +34,7 @@ upload data or run models.
 Install the R dependencies:
 
 ```bash
-Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table"), repos="https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies=TRUE)'
+Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table"), repos="https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF", dependencies=TRUE)'
 ```
 
 DelphiRF declares its own modeling dependencies, including `quantreg`, so
@@ -298,9 +298,7 @@ These top-level fields control RevRoute training and forecasting:
 - `"revroute_pool_workers"` and `"revroute_fit_cores"` set how many processes
   are used within one origin for the nine pooling runs and for the DelphiRF
   fits. Both default to `1`. They change only the runtime, never the results.
-  The fits use DelphiRF's `revision_forecast_multi()` when the installed
-  DelphiRF provides it, and one `revision_forecast()` call per pool otherwise,
-  with identical predictions.
+  The fits use DelphiRF's `revision_forecast_multi()` (DelphiRF main).
 - `"backtest_by_origin": true` fits one forecast origin at a time and writes
   each origin's DelphiRF predictions as soon as they are ready, to
   `_delphirf_predictions.csv.gz.by_origin/origin_NNN.csv.gz` in the results

@@ -299,6 +299,11 @@ These top-level fields control RevRoute training and forecasting:
   are used within one origin for the nine pooling runs and for the DelphiRF
   fits. Both default to `1`. They change only the runtime, never the results.
   The fits use DelphiRF's `revision_forecast_multi()` (DelphiRF main).
+- `"county_mode"`: `"auto"` (default), `"on"` or `"off"`. County mode is for datasets with many
+  locations, such as every US county: it learns the pools in much less memory and time and runs one
+  origin at a time, with the same results. `"auto"` turns it on for daily data with more than 500
+  locations. It keeps temporary pool files in `results/stage2_states` while the pools are learned, so it
+  needs free disk space there (tens of GB for every US county); they are removed afterwards.
 - `"backtest_by_origin": true` fits one forecast origin at a time and writes
   each origin's DelphiRF predictions as soon as they are ready, to
   `_delphirf_predictions.csv.gz.by_origin/origin_NNN.csv.gz` in the results

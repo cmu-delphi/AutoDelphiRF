@@ -1,6 +1,6 @@
-"""Opt-in switches of the ``compact_exact`` pooling backend, all environment variables and all off by default.
-
-The backend itself is chosen with ``AUTODELPHIRF_POOL_BACKEND=compact_exact`` (``revroute.pooling.plan``).
+"""Switches of the ``compact_exact`` pooling backend. County mode (``core.county_mode``) turns the ones
+that give identical results on for large daily datasets; otherwise each is an environment variable, off by
+default. The backend itself: ``AUTODELPHIRF_POOL_BACKEND=compact_exact`` (``revroute.pooling.plan``).
 Within it:
 
 =====================================  =========================================================  ===============
@@ -24,20 +24,22 @@ from __future__ import annotations
 
 import os
 
+from ....core.county_mode import setting as county_setting
+
 #: Selective stage 2: the default I* (unique location x reference date episodes of a pool).
 DEFAULT_INITIATOR_EPISODES = 1440
 
 
 def stage1_linkage() -> str:
     """``pairs`` (default: the admissible pairs are stored and linked) or ``best_candidate``."""
-    value = os.environ.get("AUTODELPHIRF_STAGE1_LINKAGE", "pairs")
+    value = county_setting("stage1_linkage") or os.environ.get("AUTODELPHIRF_STAGE1_LINKAGE", "pairs")
     if value not in ("pairs", "best_candidate"):
         raise ValueError(f"AUTODELPHIRF_STAGE1_LINKAGE must be 'pairs' or 'best_candidate', got {value!r}")
     return value
 
 
 def stage2_prune() -> bool:
-    return os.environ.get("AUTODELPHIRF_STAGE2_PRUNE", "0") == "1"
+    return bool(county_setting("stage2_prune")) or os.environ.get("AUTODELPHIRF_STAGE2_PRUNE", "0") == "1"
 
 
 def stage2_prune_check() -> bool:
@@ -46,7 +48,7 @@ def stage2_prune_check() -> bool:
 
 def stage2_state_dir():
     """The directory for memory-mapped stage-2 states, or None (in memory)."""
-    value = os.environ.get("AUTODELPHIRF_STAGE2_STATE_DIR")
+    value = county_setting("stage2_state_dir") or os.environ.get("AUTODELPHIRF_STAGE2_STATE_DIR")
     if not value:
         return None
     if not os.path.isdir(value):

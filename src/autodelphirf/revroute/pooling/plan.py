@@ -71,7 +71,8 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
     (:func:`.bv_pinball.round_targets`); 0 keeps them exact. It changes results, so an update
     must use the value recorded in the pool summary.
     """
-    backend = os.environ.get("AUTODELPHIRF_POOL_BACKEND", "reference")
+    from ...core.county_mode import setting as county_setting
+    backend = county_setting("pool_backend") or os.environ.get("AUTODELPHIRF_POOL_BACKEND", "reference")
     if backend != "reference":
         # Explicit opt-in to an engineering backend that reproduces these pools from less memory.
         if backend != "compact_exact":

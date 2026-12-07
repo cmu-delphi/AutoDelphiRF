@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from ..comparators.red import ROUTED_TAUS
+from contextlib import nullcontext
 from dataclasses import replace
 from ..core.io import (describe_skipped_locations, load_prepared_triangles, read_csv, read_pool_assignments,
                        read_skipped_locations)
@@ -646,6 +647,21 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
     stage = perf_counter()
     full_schedule = pd.read_csv(config.prepared_dir / config.schedule_file,
                                 parse_dates=["test_date", "experiment_end_date"])
+    # County mode (core.county_mode): same results, computed in less memory and time for many locations.
+    from ..core.county_mode import active as county_mode_active, resolve_county_mode
+    locations = int(prepared.geo_value.nunique()) if "geo_value" in prepared else 1
+    resolution = (str(full_schedule["temporal_resolution"].iloc[0])
+                  if "temporal_resolution" in full_schedule and len(full_schedule) else "daily")
+    county = resolve_county_mode(getattr(config, "county_mode", "auto"), locations, resolution)
+    county_record = {"setting": getattr(config, "county_mode", "auto"), "active": county,
+                     "locations": locations, "temporal_resolution": resolution}
+    if county:
+        print(f"County mode on ({locations:,} locations, {resolution} data): memory-lean exact pooling, "
+              "one origin at a time. The results are the same as without it.", flush=True)
+        if save_models:
+            print("Fitted models are saved (results/models) and can take a lot of disk at this size; "
+                  "`autodelphirf run --no-save-models` keeps none (same forecasts).", flush=True)
+        config = replace(config, backtest_by_origin=True)
     existing_ledger = read_forecast_ledger(output) if incremental_update else pd.DataFrame()
     retraining_required = None
     if incremental_update:
@@ -753,11 +769,15 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
         # model output.
         trained = output / "_delphirf_predictions.csv.gz"
         model_dir = output / "models" if save_models else None
-        _, delphirf_seconds, delphirf_provenance = train_requested_delphirf(
-            config, prepared, schedule, requested_delphirf, trained,
-            model_dir=model_dir, model_mode=model_mode,
-            issued_forecasts=issued_forecasts_file,
-            unresolved_only=incremental_update, save_models=save_models)
+        state_dir = output / "stage2_states"      # county mode: memory-mapped stage-2 pool states
+        with county_mode_active(state_dir) if county else nullcontext():
+            _, delphirf_seconds, delphirf_provenance = train_requested_delphirf(
+                config, prepared, schedule, requested_delphirf, trained,
+                model_dir=model_dir, model_mode=model_mode,
+                issued_forecasts=issued_forecasts_file,
+                unresolved_only=incremental_update, save_models=save_models)
+        if county and state_dir.is_dir() and not any(state_dir.iterdir()):
+            state_dir.rmdir()                    # its files are anonymous and gone once stage 2 ends
         # Without saved models there is no deployment a later update could reuse: no model manifest
         # and no deployment origin (a later update then starts a new deployment).
         if save_models:
@@ -903,7 +923,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                     "working_scale": config.working_scale,
                     "wall_seconds": perf_counter() - started, "method_params": params,
                     "delphirf_provenance": delphirf_provenance, "model_mode": model_mode,
-                    "models_saved": save_models,
+                    "models_saved": save_models, "county_mode": county_record,
                     "post_assessment": False, "forecast_ledger": ledger,
                     "delphirf_seconds": delphirf_seconds,
                     "skipped_locations": skipped_locations.to_dict("records")}
@@ -994,7 +1014,8 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                 "method_params": params,
                 "delphirf_provenance": delphirf_provenance,
                 "uncertainty_layer": config.uncertainty_layer,
-                "model_mode": model_mode, "models_saved": save_models, "forecast_ledger": ledger,
+                "model_mode": model_mode, "models_saved": save_models, "county_mode": county_record,
+                "forecast_ledger": ledger,
                 "reassessment": reassessment,
                 "incremental_update": incremental_update,
                 "retraining_required": retraining_required,

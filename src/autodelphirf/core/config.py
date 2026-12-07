@@ -85,6 +85,9 @@ class DatasetConfig:
     # Run a backtest one origin at a time (pools, DelphiRF fits, predictions), writing each
     # origin's predictions as it finishes. Runtime only: the results are the same.
     backtest_by_origin: bool = False
+    # County mode (core.county_mode): "auto" turns it on for daily data with more than 500 locations;
+    # "on"/"off" force it. Runtime and memory only: the results are the same.
+    county_mode: str = "auto"
 
 
 def load_dataset_config(path: Path) -> DatasetConfig:
@@ -131,6 +134,8 @@ def load_dataset_config(path: Path) -> DatasetConfig:
     backtest_by_origin = raw.get("backtest_by_origin", False)
     if not isinstance(backtest_by_origin, bool):
         raise ValueError("backtest_by_origin must be true or false")
+    from .county_mode import check_county_mode
+    county_mode = check_county_mode(raw.get("county_mode", "auto"))
     revision_offset = raw.get("delphirf_revision_offset", False)
     if not isinstance(revision_offset, bool):
         raise ValueError("delphirf_revision_offset must be true or false")
@@ -151,7 +156,7 @@ def load_dataset_config(path: Path) -> DatasetConfig:
         revision_profile=(dict(raw["revision_profile"]) if raw.get("revision_profile") else None),
         uncertainty_layer=bool(raw.get("uncertainty_layer", True)),
         revroute_pool_rule=pool_rule, backtest_by_origin=backtest_by_origin,
-        delphirf_revision_offset=revision_offset, **compute)
+        delphirf_revision_offset=revision_offset, county_mode=county_mode, **compute)
 
 
 def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
@@ -200,6 +205,7 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "revroute_pool_resolution": config.revroute_pool_resolution,
         "backtest_by_origin": config.backtest_by_origin,
         "delphirf_revision_offset": getattr(config, "delphirf_revision_offset", False),
+        "county_mode": getattr(config, "county_mode", "auto"),
     }
     path.write_text(json.dumps(payload, indent=2) + "\n")
     return path

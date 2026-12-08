@@ -109,7 +109,7 @@ if (length(unknown_methods)) {
        ". This script only produces: ", paste(allowed_methods, collapse = ", "))
 }
 revision_args <- names(formals(DelphiRF::revision_forecast))
-required_revision_args <- c("model_backend", "working_scale")
+required_revision_args <- c("model_backend", "working_scale", "revision_offset")
 missing_revision_args <- setdiff(required_revision_args, revision_args)
 for (helper in c("create_weight_anchors", "incomplete_test_rows")) {
   if (!exists(helper, envir = asNamespace("DelphiRF"))) {
@@ -122,13 +122,11 @@ if (length(missing_revision_args)) {
 }
 model_backend <- match.arg(get_flag("model-backend", "quantreg"), c("quantreg", "quantgen"))
 # --revision-offset true: DelphiRF fits the remaining revision Z* - Z_l with the
-# provisional value Z_l as a fixed offset (DelphiRF's revision_offset). Only
-# passed when on, so an older DelphiRF still runs the default fit.
+# provisional value Z_l as a fixed offset (DelphiRF's revision_offset); false
+# fits the target directly. Always passed to DelphiRF, so the result never
+# depends on DelphiRF's own default.
 revision_offset <- get_bool_flag("revision-offset", TRUE)
-if (revision_offset && !("revision_offset" %in% revision_args)) {
-  stop("--revision-offset needs a DelphiRF whose revision_forecast() has revision_offset.")
-}
-offset_args <- if (revision_offset) list(revision_offset = TRUE) else list()
+offset_args <- list(revision_offset = revision_offset)
 lp_solver <- get_flag("lp-solver", "glpk")
 experiment_taus <- sort(as.numeric(strsplit(get_flag("taus", "0.5"), "[,;[:space:]]+")[[1]]))
 if (!length(experiment_taus) || any(!is.finite(experiment_taus)) ||

@@ -9,6 +9,7 @@ import pytest
 
 from autodelphirf.app import cli
 from autodelphirf.core.config import load_dataset_config, write_resolved_config
+from autodelphirf.core.resources import resource_path
 from autodelphirf.models.delphirf_backend import train_delphirf
 
 
@@ -53,12 +54,15 @@ def _train_command(tmp_path, monkeypatch, **config_fields):
     return captured["command"]
 
 
-def test_the_r_training_call_gets_the_flag_only_when_on(tmp_path, monkeypatch):
-    command = _train_command(tmp_path, monkeypatch)
-    assert command[command.index("--revision-offset") + 1] == "true"
-    assert "--revision-offset" not in _train_command(tmp_path, monkeypatch, delphirf_revision_offset=False)
-    command = _train_command(tmp_path, monkeypatch, delphirf_revision_offset=True)
-    assert command[command.index("--revision-offset") + 1] == "true"
+def test_the_r_training_call_always_states_the_setting(tmp_path, monkeypatch):
+    def flag(**fields):
+        command = _train_command(tmp_path, monkeypatch, **fields)
+        assert command.count("--revision-offset") == 1
+        return command[command.index("--revision-offset") + 1]
+    assert flag() == "true"
+    assert flag(delphirf_revision_offset=True) == "true"
+    # Off must be passed as false: the R driver's own default is on.
+    assert flag(delphirf_revision_offset=False) == "false"
 
 
 def test_the_raw_config_accepts_the_setting(tmp_path):
@@ -99,3 +103,12 @@ def test_update_refuses_a_different_offset(tmp_path):
     with pytest.raises(ValueError, match="delphirf_revision_offset is frozen at false"):
         cli._apply_frozen_update_settings(argparse.Namespace(
             out=str(tmp_path), name="sel", delphirf_revision_offset=True))
+
+
+def test_the_r_driver_always_passes_the_setting_to_delphirf():
+    # DelphiRF's own default must never decide: both fitting calls get the
+    # setting from --revision-offset, true or false.
+    source = resource_path("train_delphirf.R").read_text()
+    assert "offset_args <- list(revision_offset = revision_offset)" in source
+    assert source.count("offset_args)") == 2
+    assert '"revision_offset")' in source.split("required_revision_args <-", 1)[1].split("\n", 1)[0]

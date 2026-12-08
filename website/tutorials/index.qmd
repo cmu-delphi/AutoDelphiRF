@@ -1,0 +1,27 @@
+---
+title: "Tutorials"
+description: "Step-by-step guides to each step of the AutoDelphiRF workflow, with the example data and the commands that produced each result."
+---
+
+::: {.callout-tip}
+## Not a programmer?
+The [Web application](../web-app/index.qmd) takes you from a data file to forecasts and their
+accuracy in four screens, without writing code, and your data never leave your computer.
+:::
+
+These tutorials use the example data that come with AutoDelphiRF and DelphiRF, and each shows
+the commands that produced its results.
+
+| Workflow step | Tutorial and what it covers |
+|---|---|
+| [Pre-forecast diagnosis](explore-archive.qmd) | *Exploring a revision archive and choosing a target lag.* Loading an archive, the reporting triangle, revision trajectories, diagnosis, and target-lag evidence. |
+| [Revision forecasting](end-to-end.qmd) | *End-to-end revision forecasting.* A complete retrospective analysis: configuration, run, forecasts, accuracy by lag and origin, calibration, pooling, and updates. |
+| [Post-forecast assessment](reassessment.qmd) | *Reassessing issued forecasts.* What reassessment computes, the files it writes, and how to read flag precision and false omission by age, on the synthetic example from the homepage. |
+| [Advanced: the DelphiRF R interface](r-interface.qmd) | Using DelphiRF's backtest, preprocessing, and model functions directly in R. |
+
+The example archive (`examples/my_archive.csv`) is a compact outpatient-fraction archive with
+three locations. Results on these pages are illustrations of the workflow, not
+empirical research findings; see @tang2025realtime for published evaluations.
+
+Planned tutorials (multiple locations, count data, weekly data, missing reports, method
+comparisons, operational updates) are listed in the [documentation roadmap](../developers/roadmap.qmd).

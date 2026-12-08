@@ -1,0 +1,73 @@
+---
+title: "In development: quantile-adaptive pooling"
+description: "Settings and behaviour on the quantile-adaptive-pooling development branch that are not yet in the released code documented elsewhere on this site."
+---
+
+::: {.callout-important}
+## Not yet in the released code
+
+Everything on this page is on the
+[`quantile-adaptive-pooling`](https://github.com/cmu-delphi/AutoDelphiRF/tree/quantile-adaptive-pooling)
+branch (commit `140ac50`) and has not been merged. The rest of this website documents the
+current code, where these settings do not exist and the earlier behaviour applies.
+:::
+
+## New configuration fields {#fields}
+
+These fields go at the top level of a raw-archive configuration (`--raw-config`).
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `revroute_pool_rule` | `"quantile_adaptive"` or `"min_rows"` | `"quantile_adaptive"` | How RevRoute merges pools. `quantile_adaptive` builds one partition per quantile level and merges pools while the expected pinball loss of the quantile estimate falls; `min_rows` merges pools with fewer than `revroute_min_pool_rows` training rows. A preparation without a recorded rule keeps `min_rows`. |
+| `revroute_pool_resolution` | number from 0 to 0.1 | `0` | Rounding step of the pooling targets, as a fraction of their 10th–90th percentile spread (the range when the two are equal). `0` is exact. A small value such as `0.001` speeds up archives whose values are nearly all distinct; it can change pools whose merge decision is a near tie. |
+| `backtest_by_origin` | boolean | `false` | Run a retrospective backtest one origin at a time and write each origin's predictions as it finishes. The results are identical to a run of all origins at once. |
+| `revroute_pool_workers`, `revroute_fit_cores` | integer ≥ 1 | `1` | Processes for pooling and for DelphiRF fits. They do not change results. |
+| `revroute_min_pool_rows` | integer ≥ 0 | `200` | Unchanged, but read only by the `min_rows` rule. |
+
+`revroute_pool_rule` and `revroute_pool_resolution` change results, so
+they are recorded by the first run and frozen for later `autodelphirf update` runs, like
+`revroute_min_pool_rows` ([case selection](configuration.qmd#case-selection)).
+
+## Changed defaults and diagnosis rules {#defaults}
+
+| Setting | Released code | Development branch |
+|---|---|---|
+| Diagnosed revision-feature lags (`lag_terms`) | the reference-date spacing and twice it: 1 and 2 days for daily reference dates | 1 and 7 days for daily reference dates, 7 and 14 for weekly ones; other spacings keep their first two multiples |
+| Diagnosed release weekdays (`weekday_groups`) | a weekday with at least 8% of report dates | a weekday with at least half the uniform share of report dates (1/14) |
+| Interval calibration and PIT diagnostics in `run` and `update` | always computed | off by default; request them with `--calibration` and `--pit`. Tables that were not requested are removed from the results |
+| Learned pools with fewer than 10 training rows | widened to the lags with test rows | widened to every lag assigned to the fit |
+
+`autodelphirf assess` is unchanged: its default is still reassessment, with `--pit-only` and
+`--recalibration-only` for the other checks.
+
+## Reassessment {#reassessment}
+
+The [post-forecast assessment tutorial](../tutorials/reassessment.qmd) describes reassessment as on this
+branch. The rule (flag an earlier forecast when the newest median falls outside its 80% interval)
+is unchanged; the differences from the released code are:
+
+- **Scale of the flag.** Flags use the reporting-scale quantiles, where a median equal to an
+  interval bound is an exact tie.
+- **Probability of a miss.** Decisions are scored, and ranked for PR-AUC, by `p_out`, the newest
+  forecast's probability that the value falls outside the earlier 80% interval (its distribution
+  interpolated between the nine quantiles).
+- **Direction.** A flag is upward when the newest median lies above the earlier interval and
+  downward when below.
+- **New columns.** `reassessment_decisions.csv.gz` adds `direction`, `p_below`, `p_above`,
+  `p_out`, `miss_below`, and `miss_above`. `reassessment_by_age.csv` adds `base_up`,
+  `base_down`, `flag_rate_up`, `flag_rate_down`, and `prec_up` and `prec_down` (the share of
+  upward or downward flags whose value fell above or below the earlier interval), each precision
+  with a 95% bootstrap interval.
+
+## Settings of the RevRoute-DelphiRF paper runs {#paper-runs}
+
+The RevRoute-DelphiRF results in the paper's supporting materials used the pooling code of this
+branch (developed as `feature/fast-pooling`) with these settings:
+
+- pooling rule `quantile_adaptive`, with only the MAD of the revision increments in RevRoute's
+  stage-1 process profile;
+- exact pooling targets and all origins at once for NSSP, NHSN, ILINet, and dengue;
+- `revroute_pool_resolution: 0.001` and `backtest_by_origin: true` for both CHNG datasets.
+
+The comparison runs with the minimum-pool-size rule used `revroute_pool_rule: min_rows` and
+`revroute_min_pool_rows: 200`.

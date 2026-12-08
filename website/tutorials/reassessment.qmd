@@ -1,0 +1,135 @@
+---
+title: "Post-forecast assessment"
+subtitle: "Reassessing issued forecasts"
+description: "What forecast-to-forecast reassessment computes, the files it writes, and how to read them, with the synthetic example from the homepage."
+---
+
+A forecast can be scored only once the value it forecasts is reported. Reassessment warns
+earlier: on every new report date, AutoDelphiRF compares each forecast issued in the previous 14 days
+with the newest forecast of the same reference date. This page uses the synthetic archive and
+the AutoDelphiRF run behind the [homepage figures](../index.qmd); its results illustrate the
+output and are not evidence of performance on real data.
+
+::: {.callout-note}
+The direction and probability columns described here are written by the
+`quantile-adaptive-pooling` branch, which is not yet merged; see
+[In development](../reference/development.qmd#reassessment).
+:::
+
+## What is computed {#definitions}
+
+For an earlier forecast issued on day $s$ and new reports on day $r$, with age $a = r - s$
+between 1 and 14 days, one *decision* is recorded:
+
+- **Flag** $F_{s,r}$: 1 if the newest forecast median lies outside the earlier forecast's central
+  80% interval, and 0 otherwise.
+- **Direction**: $+1$ (upward) when the newest median lies above the earlier interval, so the
+  earlier forecast looks too low; $-1$ (downward) when below; 0 when not flagged.
+- **Probability of a miss** $p_{\text{out}} = p_{\text{below}} + p_{\text{above}}$: the newest
+  forecast's probability that the value falls below or above the earlier 80% interval, from its
+  nine quantiles (linear between quantile levels). It ranks decisions from most to least
+  doubtful; a forecast is flagged exactly when one of the two probabilities exceeds 0.5, up to
+  ties at the interval bounds.
+
+Flags are decided on the reporting scale, where a median equal to an interval bound is an exact
+tie; the probabilities use the working scale on which the models are fitted.
+
+Flags use only forecasts issued on or before day $r$. When the value is reported, each decision
+is graded by whether the earlier forecast *missed*: whether the value fell outside its 80%
+interval. Forecasts that merely carried a value forward, or for which no model was available,
+are not reassessed. The implementation is `src/autodelphirf/post_assessment/reassessment.py`.
+
+## Running it {#running}
+
+Reassessment runs at the end of every `autodelphirf run` and `autodelphirf update`, from the
+forecast ledger. To recompute it from saved results without refitting any model:
+
+```bash
+autodelphirf assess --results autodelphirf_work/my_archive/results
+```
+
+Reassessment is the default mode of `assess`; it writes to a new timestamped folder under
+`results/assessments/` unless `--out` is given.
+
+## Output files {#outputs}
+
+
+- `reassessment_decisions.csv.gz`: one row per decision, with the location and reference date,
+  `issue_date` (day $s$), `release_date` (day $r$), `age`, `flag`, `direction`, `p_below`,
+  `p_above`, `p_out`, `miss` (empty until the value is reported), `miss_below` and `miss_above`
+  (the direction of the miss), and `lead_days`, the days from the report date $r$ to the date the value
+  is reported.
+- `reassessment_by_age.csv`: for each age from 1 to 14 days, once values are reported:
+  - `base`, the share of earlier forecasts that missed, and `flag_rate`, the share flagged;
+  - `precision`, the share of flagged forecasts that missed;
+  - `false_omission`, the share of unflagged forecasts that missed;
+  - `sensitivity` and `specificity`;
+  - `pr_auc`, the area under the precision–recall curve when forecasts are ranked by $p_{\text{out}}$;
+  - `lead`, the median warning time in days of correctly flagged misses;
+  - by direction: `base_up` and `base_down`, the shares that missed above or below;
+    `flag_rate_up` and `flag_rate_down`; and `prec_up` and `prec_down`, the share of upward or
+    downward flags whose value fell above or below the earlier interval.
+
+  Precision, false omission, sensitivity, and the two directional precisions have 95% bootstrap
+  intervals from resampling report dates.
+
+## Reading the results {#reading}
+
+A flag is useful if flagged forecasts miss more often than average and unflagged forecasts miss
+less often. @fig-reassessment-by-age shows this for the synthetic example.
+
+```{ojs}
+//| echo: false
+//| label: fig-reassessment-by-age
+//| fig-cap: "Reassessment of every forecast in the synthetic example, from the run's reassessment_by_age.csv. Of earlier forecasts that were flagged, the share that missed (precision, red) is well above the share of all forecasts that missed (grey); of those not flagged, the share that missed (false omission rate, blue) is below it. Both improve as more reports arrive. Bands are 95% bootstrap intervals over report dates. Synthetic data; illustration only."
+{
+  const f = explorerData.reassessment_by_age.fields;
+  const rows = explorerData.reassessment_by_age.rows.map(r => Object.fromEntries(f.map((k, i) => [k, r[i]])));
+  const series = [
+    {key: "precision", lo: "prec_lo", hi: "prec_hi", name: "Flagged forecasts that missed (precision)", color: "#941120"},
+    {key: "false_omission", lo: "for_lo", hi: "for_hi", name: "Unflagged forecasts that missed (false omission)", color: "#007BC0"},
+  ];
+  const long = series.flatMap(s => rows.map(d => ({age: d.age, value: d[s.key], lo: d[s.lo], hi: d[s.hi], name: s.name, color: s.color})));
+  const w = Math.min(width, 680);
+  const plot = Plot.plot({
+    width: w, height: Math.round(Math.max(240, Math.min(w * 0.55, 320))),
+    marginLeft: 48, marginRight: 12, marginTop: 20, marginBottom: 38,
+    style: {fontFamily: "inherit", fontSize: "12px", color: "#172431"},
+    x: {domain: [1, 14], ticks: 14, label: "Days since the earlier forecast was issued →", labelAnchor: "right"},
+    y: {domain: [0, 1], tickFormat: "%", label: "↑ Share of forecasts that missed", grid: true},
+    marks: [
+      Plot.areaY(long, {x: "age", y1: "lo", y2: "hi", z: "name", fill: "color", fillOpacity: 0.15}),
+      Plot.lineY(rows, {x: "age", y: "base", stroke: "#6b7280", strokeDasharray: "5,4", strokeWidth: 1.5}),
+      Plot.lineY(long, {x: "age", y: "value", z: "name", stroke: "color", strokeWidth: 2}),
+      Plot.dot(long, {x: "age", y: "value", fill: "color", r: 3,
+                      title: d => `${d.name}\nDay ${d.age}: ${(100 * d.value).toFixed(0)}% (95% interval ${(100 * d.lo).toFixed(0)}–${(100 * d.hi).toFixed(0)}%)`}),
+      Plot.dot(rows, {x: "age", y: "base", r: 2.5, fill: "#6b7280",
+                      title: d => `All forecasts that missed\nDay ${d.age}: ${(100 * d.base).toFixed(0)}% of ${d.n.toLocaleString()} decisions`}),
+    ],
+  });
+  return html`<div class="forecast-explorer ra">${plot}
+    <div class="wf-legend" aria-hidden="true">
+      <span><i class="sw" style="height:0;border-top:2px solid #941120;border-radius:0"></i>${series[0].name}</span>
+      <span><i class="sw" style="height:0;border-top:2px solid #007BC0;border-radius:0"></i>${series[1].name}</span>
+      <span><i class="sw" style="height:0;border-top:2px dashed #6b7280;border-radius:0"></i>All forecasts that missed</span>
+    </div></div>`;
+}
+```
+
+```{ojs}
+//| echo: false
+explorerData = FileAttachment("../data/explorer/forecasts.json").json()
+```
+
+To list the flagged forecasts of the latest report date, for example:
+
+```python
+import pandas as pd
+
+d = pd.read_csv("results/reassessment_decisions.csv.gz", parse_dates=["release_date"])
+latest = d[d.release_date == d.release_date.max()]
+flagged = latest[latest.flag == 1].sort_values("p_out", ascending=False)
+print(flagged[["geo_value", "reference_date", "issue_date", "direction", "p_out"]])
+```
+
+All output files are described in [Output files](../reference/outputs.qmd).

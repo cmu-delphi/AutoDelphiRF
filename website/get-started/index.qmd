@@ -1,0 +1,64 @@
+---
+title: "Get started"
+description: "What AutoDelphiRF does, which data it accepts, and how to begin."
+---
+
+AutoDelphiRF estimates how recently reported surveillance values will change as later reports
+arrive. It takes a **revision archive** of a single indicator and returns, for every provisional
+observation, predictive quantiles (nine by default) of the value it will have at a chosen **target lag**,
+together with an evaluation of how such forecasts would have performed in real time.
+
+## Data requirements
+
+One file (CSV, gzipped CSV, or Parquet) with one row per version of a value:
+
+| Column | Meaning |
+|---|---|
+| reference date | The day or period the value describes (e.g., the date of the visits). |
+| report date | The date this version of the value was published or updated. |
+| location | Identifier of the location or series. Optional: a single-series archive is supported with `--no-geo`. |
+| value | The count or rate as published on the report date; or two columns, numerator and denominator, for a fraction. |
+
+Column names are configurable. Dates must be written as `YYYY-MM-DD` (a trailing time of day is
+ignored).
+
+Practical requirements:
+
+- **History.** The default retraining calendar starts 60 days after the first report date, and
+  each model is trained on targets that became available in the preceding training window (180 days by
+  default). Longer archives give more training data and more evaluation origins.
+- **Maturity.** Each reference date needs reports up to the target lag $L$ before it can serve
+  as a training example or be scored.
+- **Size per location.** Locations with fewer than 100 archive rows (configurable) are skipped
+  and listed in `skipped_locations.csv`.
+- **Archive size.** Diagnosis reads the full archive and refuses files larger than 20 million
+  rows rather than sampling them.
+
+## The three interfaces
+
+| Interface | Use it when | Guide |
+|---|---|---|
+| Local web application (`autodelphirf web`) | You want each decision presented with its evidence, step by step. | [Web Application](../web-app/index.qmd) |
+| Command line (`autodelphirf …`) | You want reproducible runs, scripting, or operational updates. | [Commands and options](../reference/cli.qmd) |
+| Configuration file (`--raw-config`) | You want the complete analysis recorded in one JSON file. | [Configuration](../reference/configuration.qmd) |
+
+All three call the same Python pipeline, which in turn calls the installed DelphiRF R package
+for feature preparation and model fitting. The [R functions](../reference/r-delphirf.qmd) can
+also be used directly for custom analyses.
+
+## Development status
+
+| | |
+|---|---|
+| Version | `0.1.1.dev0` (pre-release; installed from the `dev` branch) |
+| Interfaces | Command line and configuration files are the supported interfaces. The Python API and the local web application are under active development and may change. |
+| Requirements | Python ≥ 3.10; R with the DelphiRF package (`refactor-clean` branch) |
+| License | [MIT](https://github.com/cmu-delphi/AutoDelphiRF/blob/dev/LICENSE) |
+| Issues | [GitHub issue tracker](https://github.com/cmu-delphi/AutoDelphiRF/issues) |
+: {.status-table}
+
+## Next steps
+
+1. [Install AutoDelphiRF and its R dependencies](installation.qmd).
+2. [Run your first revision forecast](first-forecast.qmd) on the example archive.
+3. [Understand the outputs](outputs.qmd).

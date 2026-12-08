@@ -1,0 +1,890 @@
+---
+title: "AutoDelphiRF"
+subtitle: "Automated probabilistic revision forecasting for public health surveillance"
+description: "AutoDelphiRF turns the revision history of a surveillance indicator into probabilistic forecasts of the values it will have at a chosen target lag, with automated diagnosis, rolling retrospective evaluation, and operational updates. Developed by the Delphi Research Group at Carnegie Mellon University."
+toc: false
+page-layout: article
+title-block-banner: false
+body-classes: home
+---
+
+::: {.home-lede}
+AutoDelphiRF is an integrated framework for modeling, forecasting, and evaluating revisions in
+real-time surveillance data.
+
+Revision archives are rarely simple: reporting schedules vary, values can be revised downward as
+well as upward, and many indicators are fractions rather than counts. AutoDelphiRF turns these
+varied reporting histories into a consistent forecasting workflow.
+:::
+
+[Built for real surveillance data]{.home-features-label}
+
+::::: {.home-features}
+::: {.home-feature}
+[Automatic]{.hf-title}
+Diagnoses the archive and derives the modeling settings from it; you choose the target lag,
+guided by the diagnosis.
+:::
+::: {.home-feature}
+[Count data]{.hf-title}
+Supports negative updates: counts that are revised downward in later reports.
+:::
+::: {.home-feature}
+[Fraction data]{.hf-title}
+Forecasts shares as well as counts, such as ILINet or the fraction of doctor visits, insurance
+claims, or emergency-department visits for a given condition.
+:::
+::: {.home-feature}
+[Irregular revisions]{.hf-title}
+Learns from every intermediate report, such as weekly data updated on several days each week.
+:::
+:::::
+
+::: {.home-affiliation}
+Developed by the [Delphi Research Group](https://delphi.cmu.edu/) at Carnegie Mellon University.
+:::
+
+## Why revision forecasting
+
+Surveillance indicators such as case counts, emergency-department visits, hospital admissions,
+and insurance claims become observable only after care seeking, testing, administrative
+processing, and reporting, so the value available today for a recent date is often provisional
+and is revised as records arrive. Waiting for more records improves completeness at the expense
+of timeliness, while treating provisional values as final distorts estimates of the current level
+and trend of an epidemic.
+
+Revision forecasting is a form of nowcasting
+[@hohle2014bayesian; @mcgough2020nowcasting; @gunther2021nowcasting]: using the information
+available when a forecast is issued, it predicts the value that will be reported for a reference
+date after a prespecified reporting delay. That value, the target, gives every forecast an observable
+endpoint for evaluation, whether revisions go up or down. Unlike
+nowcasting approaches that combine information across indicators, AutoDelphiRF forecasts
+revisions **within a single indicator**, from its own reporting history. This isolates each
+indicator's predictive information, which matters when several nowcasted indicators feed a
+downstream forecasting model. @fig-home-forecast shows such forecasts during two epidemic waves.
+
+```{ojs}
+//| echo: false
+// RevRoute–DelphiRF forecasts for a synthetic archive with two waves
+// (website/data/explorer/; see scripts/make_synthetic_archive.py and
+// scripts/build_forecast_explorer.py).
+explorerData = FileAttachment("data/explorer/forecasts.json").json()
+```
+
+```{ojs}
+//| echo: false
+// Date helpers shared by the homepage figures. Each row of explorerData.issues[].rows is
+// [lag, provisional, q0.025, q0.1, q0.25, q0.5, q0.75, q0.9, q0.975].
+dates = ({
+  day: 864e5,
+  utc: s => new Date(s + "T00:00:00Z"),
+  iso: d => d.toISOString().slice(0, 10),
+  fmt: d3.utcFormat("%-d %b"),   // synthetic data: show day and month only, never a year
+})
+```
+
+```{ojs}
+//| echo: false
+//| label: fig-home-forecast
+//| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the reports available on its report date. Drag the slider, or click or drag on the chart, to move the report date. On each report date the values reported so far (dashed blue) still differ from the targets, the values reported 60 days after each reference date (black; light grey for reference dates after the report date). The forecast quantiles (red) estimate those targets. Illustration only; not evidence of performance on real data."
+{
+  const {day, utc, fmt} = dates;
+  const palette = {fg: "#172431", red: "#941120", blue: "#007BC0", navy: "#002676", later: "#b9c1cc"};
+  const unit = explorerData.unit === "percent" ? "%" : "";
+  const issues = explorerData.issues.map(d => ({
+    date: utc(d.date),
+    rows: d.rows.map(([lag, provisional, q025, q10, q25, q50, q75, q90, q975]) => ({
+      lag, provisional, q025, q10, q25, q50, q75, q90, q975,
+      reference_date: new Date(+utc(d.date) - lag * day)}))
+  }));
+  const targets = explorerData.targets.map(([d, value]) => ({date: utc(d), value}));
+  const truthByDate = new Map(targets.map(d => [+d.date, d.value]));
+  // Start the axis on 1 June 2021, before the first wave, so both waves are shown in full.
+  const x0 = new Date(Math.max(Date.UTC(2021, 5, 1),
+                               Math.min(+targets[0].date, +issues[0].date - explorerData.target_lag * day)));
+  const x1 = new Date(Math.max(+issues[issues.length - 1].date, +targets[targets.length - 1].date));
+  // Scale to the targets; rare provisional spikes and the widest early intervals
+  // are clipped at the top of the chart.
+  const yMax = 1.3 * d3.max(targets, d => d.value);
+  const margin = {left: 52, right: 18, top: 22, bottom: 40};
+  const thumb = 18;   // slider thumb diameter in px, matched in styles.scss
+
+  // Keep the selected report date and toggles when the page is resized.
+  const previous = this && this.feState;
+  const defaultIndex = Math.max(0, issues.findIndex(i => +i.date === Date.UTC(2021, 11, 28)));
+  const state = previous ?? {index: defaultIndex, showForecast: true, showTarget: true};
+
+  const root = html`<div class="forecast-explorer">
+    <div class="fe-row">
+      <span class="fe-date-label">Report date</span>
+      <output class="fe-date" aria-live="polite"></output>
+      <label class="fe-inline"><input type="checkbox" class="fe-forecast"> Show forecast</label>
+      <label class="fe-inline"><input type="checkbox" class="fe-target"> Show targets (value at lag ${explorerData.target_lag})</label>
+    </div>
+    <div class="fe-chart-wrap">
+      <div class="fe-chart"></div>
+      <div class="fe-legend" aria-hidden="true">
+        <div class="fe-legend-col">
+          <span><i class="sw line provisional"></i>Reported by the report date</span>
+          <span><i class="sw line target"></i>Value reported ${explorerData.target_lag} days after the reference date</span>
+          <span><i class="sw line later"></i>…for reference dates after the report date</span>
+        </div>
+        <div class="fe-legend-col">
+          <span><i class="sw line median"></i>Forecast median</span>
+          <span><i class="sw band50"></i>50% interval</span>
+          <span><i class="sw band80"></i>80% interval</span>
+          <span><i class="sw band95"></i>95% interval</span>
+        </div>
+      </div>
+    </div>
+    <div class="fe-slider-track">
+      <input class="fe-slider" type="range" min="0" max=${issues.length - 1} step="1"
+        aria-label="Report date">
+    </div>
+  </div>`;
+  root.feState = state;
+  const chart = root.querySelector(".fe-chart");
+  const slider = root.querySelector(".fe-slider");
+  const output = root.querySelector(".fe-date");
+  const forecastBox = root.querySelector(".fe-forecast");
+  const targetBox = root.querySelector(".fe-target");
+  slider.value = state.index;
+  forecastBox.checked = state.showForecast;
+  targetBox.checked = state.showTarget;
+
+  const chartHeight = Math.min(440, Math.max(300, width * 0.5));
+  const px = d => margin.left + (d - x0) / (x1 - x0) * (width - margin.left - margin.right);
+  const dateAt = clientX => {
+    const box = chart.getBoundingClientRect();
+    const t = +x0 + (clientX - box.left - margin.left) /
+      (width - margin.left - margin.right) * (x1 - x0);
+    return d3.leastIndex(issues, i => Math.abs(+i.date - t));
+  };
+
+  // Inset the legend in the plot on wide screens; below the slider otherwise.
+  const legend = root.querySelector(".fe-legend");
+  if (width >= 600) {
+    Object.assign(legend.style, {left: `${margin.left + 10}px`, top: `${margin.top + 4}px`});
+    legend.classList.add("fe-legend-inset");
+  } else {
+    root.appendChild(legend);   // keep the slider directly under the chart
+  }
+  // Align the slider: the thumb centre travels from thumb/2 to width - thumb/2,
+  // so extend the input by one thumb and shift it left by half a thumb.
+  const left = px(issues[0].date), right = px(x1);
+  Object.assign(slider.style, {marginLeft: `${left - thumb / 2}px`,
+                               width: `${right - left + thumb}px`});
+
+  function render() {
+    const issue = issues[state.index];
+    const rows = issue.rows;
+    output.value = fmt(issue.date);
+    const before = targets.filter(d => d.date <= issue.date);
+    const after = targets.filter(d => d.date >= issue.date);
+    const plot = Plot.plot({
+      width, height: chartHeight,
+      marginLeft: margin.left, marginRight: margin.right, marginTop: margin.top, marginBottom: margin.bottom,
+      style: {fontFamily: "Open Sans, Helvetica Neue, Arial, sans-serif", fontSize: "12px",
+              color: palette.fg, overflow: "visible"},
+      x: {domain: [x0, x1], label: "Reference date", labelAnchor: "center", labelArrow: "none",
+          ticks: width < 560 ? 4 : 8, tickFormat: d3.utcFormat("%b")},
+      y: {domain: [0, yMax], label: unit === "%" ? "Percentage of visits (%)" : "Reported value", labelAnchor: "center",
+          labelArrow: "none", grid: true},
+      marks: [
+        ...(state.showTarget ? [
+          Plot.lineY(after, {clip: true, x: "date", y: "value", stroke: palette.later, strokeWidth: 1.6}),
+          Plot.lineY(before, {clip: true, x: "date", y: "value", stroke: palette.fg, strokeWidth: 1.7})
+        ] : []),
+        ...(state.showForecast ? [
+          Plot.areaY(rows, {clip: true, x: "reference_date", y1: "q025", y2: "q975", fill: palette.red, fillOpacity: 0.13}),
+          Plot.areaY(rows, {clip: true, x: "reference_date", y1: "q10", y2: "q90", fill: palette.red, fillOpacity: 0.22}),
+          Plot.areaY(rows, {clip: true, x: "reference_date", y1: "q25", y2: "q75", fill: palette.red, fillOpacity: 0.35}),
+          Plot.lineY(rows, {clip: true, x: "reference_date", y: "q50", stroke: palette.red, strokeWidth: 2})
+        ] : []),
+        Plot.lineY(rows, {clip: true, x: "reference_date", y: "provisional", stroke: palette.blue,
+                          strokeWidth: 1.8, strokeDasharray: "5,3"}),
+        Plot.ruleX([issue.date], {stroke: palette.navy, strokeWidth: 1.4}),
+        Plot.text([issue.date], {x: d => d, y: yMax, text: () => "report date", dy: -10,
+                                 fill: palette.navy, fontSize: 11, fontWeight: 600}),
+        Plot.tip(rows, Plot.pointerX({
+          x: "reference_date", y: d => state.showForecast ? d.q50 : d.provisional,
+          title: d => {
+            const truth = truthByDate.get(+d.reference_date);
+            return [
+              `Reference date ${fmt(d.reference_date)} (lag ${d.lag} days)`,
+              `Reported by report date: ${d.provisional.toFixed(3)}${unit}`,
+              ...(state.showForecast ? [`Forecast median: ${d.q50.toFixed(3)}${unit}`,
+                  `80% interval: ${d.q10.toFixed(3)}–${d.q90.toFixed(3)}${unit}`] : []),
+              ...(state.showTarget && truth !== undefined
+                  ? [`Value reported at lag ${explorerData.target_lag}: ${truth.toFixed(3)}${unit}`] : [])
+            ].join("\n");
+          }
+        }))
+      ]
+    });
+    chart.replaceChildren(plot);
+  }
+
+  slider.addEventListener("input", () => { state.index = +slider.value; render(); });
+  forecastBox.addEventListener("input", () => { state.showForecast = forecastBox.checked; render(); });
+  targetBox.addEventListener("input", () => { state.showTarget = targetBox.checked; render(); });
+  // Click or drag on the chart to move the report date to the pointer.
+  let dragging = false;
+  const scrub = event => {
+    state.index = dateAt(event.clientX);
+    slider.value = state.index;
+    render();
+  };
+  chart.addEventListener("pointerdown", event => {
+    dragging = true; chart.setPointerCapture(event.pointerId); scrub(event); });
+  chart.addEventListener("pointermove", event => { if (dragging) scrub(event); });
+  const stop = () => { dragging = false; };
+  chart.addEventListener("pointerup", stop);
+  chart.addEventListener("pointercancel", stop);
+  render();
+  return root;
+}
+```
+
+## What AutoDelphiRF does
+
+AutoDelphiRF takes one indicator's revision archive through four stages. Click a stage below to see
+what it does and what it produces.
+
+::: {.wf}
+
+```{=html}
+<div class="wf-steps" role="tablist" aria-label="AutoDelphiRF workflow">
+  <button class="wf-step" role="tab" id="wf-tab-input" aria-controls="wf-input" aria-selected="true" tabindex="0">
+    <span class="wf-num">1</span><span class="wf-name">Input</span><span class="wf-sub">Revision archive</span>
+  </button>
+  <button class="wf-step" role="tab" id="wf-tab-diagnosis" aria-controls="wf-diagnosis" aria-selected="false" tabindex="-1">
+    <span class="wf-num">2</span><span class="wf-name">Pre-forecast diagnosis</span><span class="wf-sub">Reporting process and settings</span>
+  </button>
+  <button class="wf-step" role="tab" id="wf-tab-forecast" aria-controls="wf-forecast" aria-selected="false" tabindex="-1">
+    <span class="wf-num">3</span><span class="wf-name">Revision forecasting</span><span class="wf-sub">Nowcasts and their evaluation</span>
+  </button>
+  <button class="wf-step" role="tab" id="wf-tab-assessment" aria-controls="wf-assessment" aria-selected="false" tabindex="-1">
+    <span class="wf-num">4</span><span class="wf-name">Post-forecast assessment</span><span class="wf-sub">Reassessment of issued forecasts</span>
+  </button>
+</div>
+```
+
+::: {#wf-input .wf-panel role="tabpanel" aria-labelledby="wf-tab-input"}
+
+**What you provide.** A revision archive: every value of one indicator as it was reported on
+each date, with one row per location, reference date, report date, and value (or numerator and
+denominator, for a fraction), as CSV, compressed CSV, or Parquet.
+
+The archive is two-dimensional. Each reference date (the date a value describes) is reported
+again on many report dates, so the data fill a triangle:
+
+```{ojs}
+//| echo: false
+{
+  const T = 13, L = 5;                  // "today" and a later lag L (schematic)
+  const cols = T + 1, rows = T + L + 1;
+  const cells = [];
+  for (let t = 0; t <= T; t++) {
+    for (let s = t; s <= Math.max(T, t + L); s++) {
+      const lag = s - t;
+      let kind;
+      if (s > T) {
+        if (lag > L) continue;
+        kind = lag === L ? "future-target" : "future";
+      } else {
+        kind = lag < L ? "provisional" : lag === L ? "target" : "later";
+      }
+      cells.push({t, s, lag, kind});
+    }
+  }
+  // Provisional reports darken as their lag approaches L.
+  const ramp = d3.interpolateRgb("#d4e6f4", "#007BC0");
+  const fill = d => d.kind === "provisional" ? ramp(d.lag / (L - 1))
+    : {target: "#941120", later: "#eceff3", future: "#ffffff", "future-target": "#ffffff"}[d.kind];
+  const stroke = d => ({future: "#c3cad4", "future-target": "#941120"})[d.kind] ?? "none";
+  const w = Math.min(width, 820);
+  const m = {left: 30, right: 10, top: 36, bottom: 42};
+  const cw = (w - m.left - m.right) / cols;
+  const ch = Math.min(24, cw * 0.62);
+  const h = Math.round(rows * ch + m.top + m.bottom);
+  const angle = -Math.atan(ch / cw) * 180 / Math.PI;   // slope of a diagonal on screen
+  const plot = Plot.plot({
+    width: w, height: h,
+    marginLeft: m.left, marginRight: m.right, marginTop: m.top, marginBottom: m.bottom,
+    className: "big-axis-labels",
+    style: {fontFamily: "Open Sans, sans-serif", fontSize: "12px", color: "#172431", overflow: "visible"},
+    x: {domain: [0, cols], ticks: [], label: "Reference date →", labelAnchor: "right", labelOffset: 30},
+    y: {domain: [0, rows], ticks: [], label: "↑ Report date", labelAnchor: "top", labelOffset: 26},
+    marks: [
+      Plot.rect(cells, {
+        x1: "t", x2: d => d.t + 1, y1: "s", y2: d => d.s + 1, inset: 1.5, rx: 2,
+        fill, stroke, strokeWidth: d => d.kind === "future-target" ? 1.3 : 1,
+        strokeDasharray: d => d.kind.startsWith("future") ? "3,2" : null,
+        title: d => d.kind === "future-target" ? "To forecast: value at lag L, not yet reported"
+          : d.kind === "future" ? "Not yet reported" : `Reported at lag ${d.lag}`
+      }),
+      Plot.text(cells.filter(d => d.kind === "future-target"),
+                {x: d => d.t + 0.5, y: d => d.s + 0.5, text: () => "?", fill: "#941120",
+                 fontWeight: 700, fontSize: Math.max(10, Math.min(14, ch * 0.6))}),
+      Plot.ruleY([T + 1], {x1: 0, x2: cols, stroke: "#002676", strokeWidth: 2}),
+      Plot.text([[0, T + 1]], {text: () => "Today’s reports", textAnchor: "start", dx: 2, dy: -8,
+                               fill: "#002676", fontWeight: 600}),
+      Plot.text([[T - 4, T - 5]], {text: () => "lag 0: first reports", rotate: angle,
+                                   textAnchor: "middle", dy: 9, fill: "#4a5563"}),
+      Plot.text([[T - 2.2, T - 2.2 + L + 1]], {text: () => "lag L", rotate: angle,
+                                   textAnchor: "middle", dy: -9, fill: "#941120", fontWeight: 600})
+    ]
+  });
+  const legend = html`<div class="wf-legend">
+    <span><i class="sw" style="background:linear-gradient(90deg,#d4e6f4,#007BC0)"></i>Provisional reports (lag below L), by lag</span>
+    <span><i class="sw" style="background:#941120"></i>Value at lag L</span>
+    <span><i class="sw" style="background:#eceff3"></i>Reports after lag L</span>
+    <span><i class="sw future"></i>Not yet reported</span>
+    <span><i class="sw future-target"></i>Value at lag L, to forecast</span>
+  </div>`;
+  return html`<figure class="wf-figure">${plot}${legend}
+    <figcaption>Schematic of a revision archive. Each cell is the value of one reference date as
+    reported on one report date; its lag is the difference between the two.</figcaption></figure>`;
+}
+```
+
+- A **column** is the revision history of one reference date: its value as reported on
+  successive report dates.
+- A **row** is one report date: the values of all reference dates published on that date.
+  The top row is everything known today.
+- A **diagonal** is a fixed lag. The lag-0 diagonal holds first reports; the diagonal at a
+  later lag $L$ holds the values reported $L$ days after each reference date.
+
+Only cells on or below today's row are available. The most recent reference dates have only
+a few provisional reports, and their values at lag $L$ (outlined) will be reported only in the
+coming days. Revision forecasting predicts those outlined values from the filled area.
+
+:::
+
+::: {#wf-diagnosis .wf-panel role="tabpanel" aria-labelledby="wf-tab-diagnosis" hidden="hidden"}
+
+**What happens.** AutoDelphiRF reads the archive and applies a documented cleaning contract,
+counting every row it removes. It then diagnoses the reporting process and derives the settings
+that a model of this indicator needs:
+
+- the reporting cadence (daily or weekly) and the spacing of reference dates;
+- the lags of the revision features and the weekday reporting groups;
+- the training window and the retraining calendar.
+
+You can keep these settings or replace any of them with your own. One setting is left to you:
+the **target lag**, which you choose after seeing the diagnosis.
+
+- **Target lag** $L$: the maturity point, in days after the reference date, that defines the
+  value to forecast. The value reported $L$ days after a reference date is its *target*, and
+  targets are the training outcomes of the model.
+- **Reporting lag**: how old an observation is when a forecast is made, the number of days
+  between its reference date and its report date.
+
+In real time, the target value is unavailable until reporting reaches the target lag. Choosing
+a target lag is therefore a compromise:
+
+- **Accuracy.** A target lag that is too short can define target values that still change
+  substantially after it.
+- **Timeliness.** A target lag that is too long removes the newest reports from model training.
+  That lost revision history matters most when reporting patterns change abruptly.
+
+The diagnosis shows the trade-off (@fig-lag-choice). For each lag, the *relative error* compares
+the value available at that lag with the most mature value retained for the same reference date
+(its latest report in the archive): a 1% error means the two differ by 1% of the mature value.
+Percentiles summarize that error across historical records; if the 90th percentile is 1%, then
+90% of records were within 1% at that lag. The diagnosis suggests a range, but AutoDelphiRF never
+chooses the target lag for you and uses your value exactly as entered.
+
+```{python}
+#| echo: false
+# Diagnosis of the shipped example archive, computed at every build with the
+# function behind `autodelphirf diagnose` and the web application.
+import pathlib
+from autodelphirf.pre_diagnosis.preparation import diagnose_archive
+
+_repo = next(p for p in [pathlib.Path.cwd(), *pathlib.Path.cwd().parents]
+             if (p / "examples" / "my_archive.csv").exists())
+_diagnosis = diagnose_archive(
+    _repo / "examples" / "my_archive.csv",
+    geo_col="geo_value", reference_col="time_value", report_col="issue_date",
+    value_cols=("value_covid", "value_total"), value_type="fraction")
+_band = _diagnosis["target_lag_completion_band"]
+ojs_define(lagDiagnosis={
+    "range": {k: _diagnosis["target_lag_suggested_range"][k] for k in ("lower", "upper")},
+    "rows": [dict(lag=int(lag), median=float(err),
+                  **{q: float(_band[lag][q]) for q in ("q60", "q75", "q90", "q95")})
+             for lag, err in sorted(_diagnosis["target_lag_completion_curve"].items(),
+                                    key=lambda kv: int(kv[0]))],
+})
+```
+
+```{ojs}
+//| echo: false
+//| label: fig-lag-choice
+//| fig-cap: "Example data. Relative error by available target lag after the reference date, for the example archive (as in the web application): the value available at each lag compared with the most mature value retained for the same reference date (its latest report in the archive), as a share of the mature value; the line is the median over historical records and the bands the 60th, 75th, 90th, and 95th percentiles. The shaded area is the suggested range: from the first lag at which 90% of records are within 10% of the mature value to the first at which 90% are within 1%. The vertical axis is cut at 30%; the cells below the chart give the exact values. Hover, drag, or use the slider to inspect a lag."
+{
+  const rows = lagDiagnosis.rows;
+  const range = lagDiagnosis.range;
+  const keys = [["median", "Median"], ["q60", "60th percentile"], ["q75", "75th percentile"],
+                ["q90", "90th percentile"], ["q95", "95th percentile"]];
+  const maxLag = d3.max(rows, d => d.lag);
+  // Errors above 30% (early lags, and the few records that differ completely) are clipped
+  // at the top of the axis; the cells below the chart show the exact values.
+  const yMax = 0.3;
+  const byLag = new Map(rows.map(d => [d.lag, d]));
+  const tolerance = v => v <= 0.01 + 1e-9 ? ["within-one", "Within 1%"]
+                       : v <= 0.10 + 1e-9 ? ["within-ten", "Within 10%"] : ["above-ten", "Above 10%"];
+  const previous = this && this.lagState;
+  const state = previous ?? {lag: range.lower ?? rows[0].lag};
+
+  const root = html`<div class="forecast-explorer lag-choice">
+    <div class="lag-chart"></div>
+    <div class="lag-slider-track"><input type="range" class="fe-slider lag-slider" min=${rows[0].lag} max=${maxLag} step="1"
+           aria-label="Lag, in days after the reference date"></div>
+    <div class="lag-cells" role="group" aria-label="Relative error at the selected lag">
+      <div class="lag-cell lag-pick"><span>Lag</span><strong class="lag-value"></strong><small>days after the reference date</small></div>
+      ${keys.map(([k, name]) => html`<div class="lag-cell" data-key=${k}><span>${name}</span><strong></strong><small></small></div>`)}
+    </div>
+  </div>`;
+  root.lagState = state;
+  const chart = root.querySelector(".lag-chart");
+  const slider = root.querySelector(".lag-slider");
+  const w = Math.min(width, 900);
+  const margin = {left: 48, right: 14, top: 44, bottom: 50};
+  const band = (k, opacity) => Plot.areaY(rows, {x: "lag", y1: 0, y2: d => Math.min(d[k], yMax),
+                                                 fill: "#007BC0", fillOpacity: opacity, curve: "step"});
+  const plot = Plot.plot({
+    width: w, height: Math.round(Math.max(240, Math.min(w * 0.5, 320))),
+    marginLeft: margin.left, marginRight: margin.right, marginTop: margin.top, marginBottom: margin.bottom,
+    className: "big-axis-labels",
+    style: {fontFamily: "Open Sans, sans-serif", fontSize: "12px", color: "#172431", overflow: "visible"},
+    x: {domain: [0, maxLag], label: "Days after the reference date (lag) →", labelAnchor: "right", labelOffset: 40},
+    y: {domain: [0, yMax], tickFormat: "%", label: "↑ Relative error", grid: true, clamp: true},
+    marks: [
+      Plot.rect([range], {x1: "lower", x2: "upper", y1: 0, y2: yMax, fill: "#941120", fillOpacity: 0.07}),
+      Plot.ruleX([range.lower, range.upper], {stroke: "#941120", strokeWidth: 1.2}),
+      Plot.text([range], {x: d => (d.lower + d.upper) / 2, y: yMax, text: d => `Suggested range: ${d.lower}–${d.upper} days`,
+                          dy: -12, fill: "#941120", fontWeight: 600}),
+      band("q95", 0.08), band("q90", 0.10), band("q75", 0.13), band("q60", 0.17),
+      Plot.ruleY([0.01, 0.10].filter(v => v <= yMax), {stroke: "#4a5563", strokeDasharray: "5,4", strokeWidth: 1}),
+      Plot.text([0.01, 0.10].filter(v => v <= yMax), {x: maxLag, y: d => d, text: d => `${d * 100}%`,
+                                                       dy: -6, textAnchor: "end", fill: "#4a5563", fontWeight: 600}),
+      Plot.line(rows, {x: "lag", y: "median", stroke: "#007BC0", strokeWidth: 2.5, curve: "step"}),
+    ],
+  });
+  chart.append(plot);
+  const xScale = plot.scale("x"), yScale = plot.scale("y");
+  // Align the slider with the x-axis: the thumb centre (18 px, as in styles.scss) travels
+  // from thumb/2 to width - thumb/2, so extend the input by one thumb and shift it left by
+  // half a thumb. Percentages of the chart width keep it aligned when the chart scales down.
+  const thumb = 18;
+  const track = root.querySelector(".lag-slider-track");
+  track.style.maxWidth = `${w}px`;
+  const pct = v => `${(100 * xScale.apply(v) / w).toFixed(4)}%`;
+  Object.assign(slider.style, {
+    marginLeft: `calc(${pct(rows[0].lag)} - ${thumb / 2}px)`,
+    width: `calc(${pct(maxLag)} - ${pct(rows[0].lag)} + ${thumb}px)`,
+  });
+  const svg = d3.select(plot.tagName === "svg" ? plot : plot.querySelector("svg"));
+  const guide = svg.append("g").attr("pointer-events", "none");
+  const gLine = guide.append("line").attr("stroke", "#002676").attr("stroke-width", 1.2)
+    .attr("y1", margin.top).attr("y2", yScale.apply(0));
+  const gDots = guide.selectAll("circle").data(keys).join("circle").attr("r", 3.5)
+    .attr("fill", "#fff").attr("stroke", "#002676").attr("stroke-width", 1.5);
+  const legend = html`<div class="wf-legend">
+    <span><i class="sw" style="height:0;border-top:2.5px solid #007BC0;border-radius:0"></i>Median</span>
+    ${[["60th", 0.17 + 0.13 + 0.10 + 0.08], ["75th", 0.13 + 0.10 + 0.08], ["90th", 0.18], ["95th", 0.08]].map(([n, o]) =>
+      html`<span><i class="sw" style="background:rgba(0,123,192,${o})"></i>${n} percentile</span>`)}
+    <span><i class="sw" style="background:rgba(148,17,32,0.12);border-left:1.5px solid #941120;border-right:1.5px solid #941120"></i>Suggested range</span>
+  </div>`;
+  chart.append(legend);
+
+  function render() {
+    const d = byLag.get(state.lag) ?? rows[0];
+    slider.value = d.lag;
+    root.querySelector(".lag-value").textContent = d.lag;
+    const gx = xScale.apply(d.lag);
+    gLine.attr("x1", gx).attr("x2", gx);
+    gDots.attr("cx", gx).attr("cy", ([k]) => yScale.apply(Math.min(d[k], yMax)));
+    for (const [k] of keys) {
+      const cell = root.querySelector(`[data-key="${k}"]`);
+      const [cls, label] = tolerance(d[k]);
+      cell.className = `lag-cell ${cls}`;
+      cell.querySelector("strong").textContent = `${(100 * d[k]).toFixed(1)}%`;
+      cell.querySelector("small").textContent = label;
+    }
+  }
+  const pick = event => {
+    const [px] = d3.pointer(event, svg.node());
+    const lag = Math.round(xScale.invert(px));
+    if (lag >= rows[0].lag && lag <= maxLag) { state.lag = lag; render(); }
+  };
+  svg.on("pointermove", pick).on("pointerdown", pick);
+  slider.addEventListener("input", () => { state.lag = +slider.value; render(); });
+  render();
+  return root;
+}
+```
+
+**What you get.** A plain description of how the indicator is reported: how complete early
+values are, on which weekdays reports arrive, and how long values keep changing. The settings
+derived from it are recorded once and reused by every later update, so forecasts stay comparable
+over time. The [pre-forecast diagnosis tutorial](tutorials/explore-archive.qmd) walks through a diagnosis.
+
+:::
+
+::: {#wf-forecast .wf-panel role="tabpanel" aria-labelledby="wf-tab-forecast" hidden="hidden"}
+
+**What happens.** Using only the reports available on a report date, AutoDelphiRF:
+
+1. builds revision features with [DelphiRF](https://doi.org/10.1371/journal.pcbi.1013709), the revision
+   forecasting framework developed at Delphi [@tang2025realtime];
+2. pools location–lag forecasting tasks with similar completed revision behaviour (RevRoute);
+3. fits DelphiRF's weighted lasso quantile regression to each pool, and
+4. forecasts, for every recent provisional value, its *target value*: the value that will be
+   reported at the *target lag* $L$ you chose, at nine quantile levels.
+
+A reference date is forecast again on every report date until its target is reported. As
+reports accumulate, the forecasts move toward the target and their intervals narrow
+(@fig-forecast-by-lag).
+
+```{ojs}
+//| echo: false
+//| label: fig-forecast-by-lag
+//| fig-cap: "Forecasts of one reference date (vertical line) made on three report dates, at lags 0, 3, and 7, in the synthetic archive of @fig-home-forecast. Dashed blue: values reported by that report date; black: target values (reported 60 days after each reference date); red bars: the forecast of the selected reference date's target (median, with 50%, 80%, and 95% intervals). Drag the slider to choose another reference date. Genuine AutoDelphiRF forecasts; illustration only."
+{
+  const {day, utc, iso, fmt} = dates;
+  const unit = explorerData.unit === "percent" ? "%" : "";
+  const lags = [0, 3, 7];
+  const byIssue = new Map(explorerData.issues.map(d => [d.date, d.rows]));
+  const target = new Map(explorerData.targets);
+  const at = (ref, lag) => {
+    const rows = byIssue.get(iso(new Date(+ref + lag * day)));
+    if (!rows) return null;
+    return rows.map(([l, provisional, q025, q10, q25, q50, q75, q90, q975]) =>
+      ({lag: l, date: new Date(+ref + (lag - l) * day), provisional, q025, q10, q25, q50, q75, q90, q975}));
+  };
+  // Reference dates that have forecasts at every lag shown.
+  const refs = explorerData.issues.map(d => utc(d.date))
+    .filter(r => lags.every(l => byIssue.has(iso(new Date(+r + l * day)))));
+  // Start on the rise of the first wave, where early reports are furthest from their targets.
+  const firstHalf = refs.slice(0, Math.floor(refs.length / 2));
+  const peak = d3.greatest(firstHalf, r => target.get(iso(r)) ?? -Infinity);
+  const start = refs.findIndex(r => +r === +new Date(+peak - 12 * day));
+  const previous = this && this.state;
+  const state = previous ?? {index: start >= 0 ? start : 0};
+
+  const root = html`<div class="forecast-explorer lag-panels">
+    <div class="fe-row"><span class="fe-date-label">Reference date</span><span class="fe-date"></span></div>
+    <input type="range" class="fe-slider" min="0" max=${refs.length - 1} step="1" aria-label="Reference date">
+    <div class="lag-panel-row"></div>
+    <div class="wf-legend">
+      <span><i class="sw" style="height:0;border-top:2px dashed #007BC0;border-radius:0"></i>Reported by the report date</span>
+      <span><i class="sw" style="height:0;border-top:2px solid #172431;border-radius:0"></i>Target values</span>
+      <span><i class="sw" style="background:rgba(148,17,32,0.55)"></i>Forecast: 50%, 80%, 95% intervals and median</span>
+    </div>
+  </div>`;
+  root.state = state;
+  const slider = root.querySelector(".fe-slider");
+  const row = root.querySelector(".lag-panel-row");
+
+  function render() {
+    const ref = refs[state.index];
+    slider.value = state.index;
+    root.querySelector(".fe-date").textContent = fmt(ref);
+    const x0 = new Date(+ref - 35 * day), x1 = new Date(+ref + 4 * day);
+    const panels = lags.map(lag => {
+      const rows = (at(ref, lag) ?? []).filter(d => d.date >= x0 && d.date <= ref);
+      return {lag, rows, f: rows.find(d => d.lag === lag)};
+    });
+    const truth = [...target].map(([d, v]) => ({date: utc(d), value: v}))
+      .filter(d => d.date >= x0 && d.date <= ref);
+    const ys = [...truth.map(d => d.value), ...panels.flatMap(p => [...p.rows.map(d => d.provisional), p.f?.q025, p.f?.q975])]
+      .filter(Number.isFinite);
+    const pad = 0.06 * (d3.max(ys) - d3.min(ys));
+    const y = [d3.min(ys) - pad, d3.max(ys) + pad];
+    const narrow = width < 640;
+    const w = narrow ? Math.min(width, 420) : Math.floor((Math.min(width, 900) - 24) / 3);
+    row.replaceChildren(...panels.map(({lag, rows, f}) => {
+      const band = (lo, hi, o) => Plot.rect(f ? [f] : [], {x1: () => new Date(+ref - 1.1 * day), x2: () => new Date(+ref + 1.1 * day),
+                                                           y1: lo, y2: hi, fill: "#941120", fillOpacity: o});
+      const plot = Plot.plot({
+        width: w, height: 230, marginLeft: 40, marginRight: 8, marginTop: 10, marginBottom: 28,
+        style: {fontFamily: "inherit", fontSize: "11px", color: "#172431"},
+        x: {type: "utc", domain: [x0, x1], ticks: 3, tickFormat: fmt, label: null},
+        y: {domain: y, grid: true, ticks: 4, label: null, tickFormat: v => `${+v.toFixed(2)}${unit}`},
+        marks: [
+          Plot.ruleX([ref], {stroke: "#002676", strokeWidth: 1, strokeDasharray: "2,3"}),
+          Plot.line(truth, {x: "date", y: "value", stroke: "#172431", strokeWidth: 1.6}),
+          Plot.line(rows, {x: "date", y: "provisional", stroke: "#007BC0", strokeWidth: 1.6, strokeDasharray: "5,3"}),
+          band("q025", "q975", 0.18), band("q10", "q90", 0.28), band("q25", "q75", 0.45),
+          Plot.ruleY(f ? [f] : [], {x1: () => new Date(+ref - 1.4 * day), x2: () => new Date(+ref + 1.4 * day),
+                                    y: "q50", stroke: "#941120", strokeWidth: 2.5}),
+        ],
+      });
+      return html`<figure class="lag-panel">
+        <div class="lag-panel-title">Report date <strong>${fmt(new Date(+ref + lag * day))}</strong> (lag ${lag})</div>
+        ${plot}</figure>`;
+    }));
+  }
+  slider.addEventListener("input", () => { state.index = +slider.value; render(); });
+  render();
+  return root;
+}
+```
+
+**Evaluating the forecasts.** Once a target value is reported, $L$ days after its reference
+date, you can see how good its forecasts were. AutoDelphiRF fills in each forecast's absolute
+error and weighted interval score, and compares them with simply trusting the latest report, so
+you can see at which lags, for which locations, and over which periods the forecasts help.
+
+**What you get.** For every recent value, a forecast of its target value with prediction
+intervals, as in @fig-home-forecast, and its error once the target is reported. Every forecast
+issued is kept unchanged, and the fitted models are saved, so `autodelphirf update` forecasts new
+reports with the same settings. The [revision forecasting tutorial](tutorials/end-to-end.qmd)
+shows a complete run, how past forecasts are recreated for evaluation, and the output files.
+
+:::
+
+::: {#wf-assessment .wf-panel role="tabpanel" aria-labelledby="wf-tab-assessment" hidden="hidden"}
+
+**Why reassess.** A forecast can be scored only once the value it forecasts is reported, which
+may be weeks after it was issued. Reassessment gives an earlier warning. Every time new reports
+arrive, AutoDelphiRF compares each forecast issued in the previous 14 days with the newest
+forecast of the same reference date, and flags the earlier forecast when the two disagree.
+
+**What happens.** On each of the 14 days after a forecast is issued:
+
+- **Flag.** The earlier forecast is flagged if the newest forecast's median falls outside the
+  earlier forecast's 80% interval.
+- **Direction.** Upward when the newest median lies above the earlier interval (the earlier
+  forecast looks too low), downward when below.
+- **Probability of a miss.** How likely the newest forecast considers it that the value will fall
+  outside the earlier interval. It ranks flagged forecasts from most to least doubtful.
+
+Flags use only forecasts already issued, so they are available in real time. Once the value is
+reported, each flag is checked: the earlier forecast *missed* if the value fell outside its 80%
+interval. Choose a report date, and how many days earlier the forecasts being checked were
+issued, below.
+
+```{ojs}
+//| echo: false
+//| label: fig-reassessment-example
+//| fig-cap: "Reassessment on one report date in the synthetic archive of @fig-home-forecast. For each recent reference date, the bar is the 80% interval of the earlier forecast, issued the chosen number of days before the report date, and the dot is the median of the newest forecast, issued on the report date. When the newest median lies outside the earlier interval, the earlier forecast is flagged (red bar). The black dashed line is the target, the value reported L days after each reference date; it is known only later, so it grades the flags only in retrospect. Drag the slider to change the report date. Genuine AutoDelphiRF forecasts; illustration only."
+{
+  const {day, utc, iso, fmt} = dates;
+  const unit = explorerData.unit === "percent" ? "%" : "";
+  const L = explorerData.target_lag;
+  const H = 14;                          // reassessment horizon (days)
+  const SPAN = 28;                       // reference dates shown
+  const byIssue = new Map(explorerData.issues.map(d => [d.date, d.rows]));
+  const truth = new Map(explorerData.targets);
+  const forecasts = issue => new Map((byIssue.get(iso(issue)) ?? []).map(r =>
+    [iso(new Date(+issue - r[0] * day)), {lo: r[3], med: r[5], hi: r[7]}]));
+  const reports = explorerData.issues.map(d => utc(d.date)).filter(r => byIssue.has(iso(new Date(+r - H * day))));
+  const previous = this && this.raState;
+  const state = previous ?? {index: Math.max(0, reports.findIndex(d => iso(d) === "2021-11-19")), age: 7};
+
+  const root = html`<div class="forecast-explorer ra">
+    <div class="fe-row">
+      <span class="fe-date-label">Report date</span>
+      <output class="fe-date" aria-live="polite"></output>
+      <label class="fe-inline">Earlier forecasts issued
+        <select class="ra-age">${d3.range(1, H + 1).map(a => html`<option value=${a}>${a} day${a > 1 ? "s" : ""} before</option>`)}</select>
+      </label>
+    </div>
+    <input type="range" class="fe-slider ra-slider" min="0" max=${reports.length - 1} step="1" aria-label="Report date">
+    <div class="ra-chart"></div>
+    <div class="wf-legend" aria-hidden="true">
+      <span><i class="sw" style="background:rgba(0,123,192,0.45)"></i>Earlier forecast, 80% interval: not flagged</span>
+      <span><i class="sw" style="background:#941120"></i>flagged</span>
+      <span><i class="sw ra-dot" style="background:#172431"></i>Newest forecast (issued on the report date), median</span>
+      <span><i class="sw" style="height:0;border-top:2px dashed #172431;border-radius:0"></i>Target: value reported ${L} days after the reference date</span>
+    </div>
+    <p class="ra-summary" aria-live="polite"></p>
+  </div>`;
+  root.raState = state;
+  const slider = root.querySelector(".ra-slider");
+  const select = root.querySelector(".ra-age");
+  const output = root.querySelector(".fe-date");
+  const chart = root.querySelector(".ra-chart");
+  const summary = root.querySelector(".ra-summary");
+  slider.value = state.index;
+  select.value = state.age;
+
+  function render() {
+    const report = reports[state.index];
+    const issued = new Date(+report - state.age * day);
+    output.textContent = fmt(report);
+    const earlier = forecasts(issued), newest = forecasts(report);
+    const rows = d3.range(SPAN).map(k => new Date(+issued - k * day)).map(ref => {
+      const e = earlier.get(iso(ref)), n = newest.get(iso(ref));
+      if (!e || !n) return null;
+      const value = truth.get(iso(ref));
+      return {ref, ...e, newMed: n.med, value, flag: n.med < e.lo || n.med > e.hi,
+              miss: value === undefined ? null : value < e.lo || value > e.hi};
+    }).filter(Boolean);
+    const ys = rows.flatMap(d => [d.lo, d.hi, d.newMed, d.value]).filter(Number.isFinite);
+    const pad = 0.08 * (d3.max(ys) - d3.min(ys));
+    const w = Math.min(width, 900);
+    const half = 0.32 * day;
+    chart.replaceChildren(Plot.plot({
+      width: w, height: Math.round(Math.max(260, Math.min(w * 0.5, 340))),
+      marginLeft: 48, marginRight: 12, marginTop: 34, marginBottom: 50,
+      className: "big-axis-labels",
+      style: {fontFamily: "inherit", fontSize: "12px", color: "#172431"},
+      x: {type: "utc", domain: [new Date(+issued - (SPAN - 0.3) * day), new Date(+issued + 0.7 * day)],
+          tickFormat: fmt, ticks: w < 480 ? 4 : 7, label: "Reference date →", labelAnchor: "right", labelOffset: 40},
+      y: {domain: [d3.min(ys) - pad, d3.max(ys) + pad], label: `↑ Forecast${unit ? ` (${unit})` : ""}`,
+          grid: true, nice: true},
+      marks: [
+        Plot.line(rows.filter(d => d.value !== undefined), {x: "ref", y: "value", stroke: "#172431",
+                  strokeWidth: 1.5, strokeDasharray: "6,4"}),
+        Plot.rect(rows, {x1: d => new Date(+d.ref - half), x2: d => new Date(+d.ref + half), y1: "lo", y2: "hi",
+                         fill: d => d.flag ? "#941120" : "#007BC0", fillOpacity: d => d.flag ? 0.85 : 0.4, rx: 1.5,
+                         title: d => `Reference date ${fmt(d.ref)}\nEarlier forecast (issued ${fmt(issued)}): ${d.lo.toFixed(2)}–${d.hi.toFixed(2)}${unit}\nNewest median (issued ${fmt(report)}): ${d.newMed.toFixed(2)}${unit}\n${d.flag ? "Flagged" : "Not flagged"}`}),
+        Plot.dot(rows, {x: "ref", y: "newMed", r: 3.2, fill: "#172431", stroke: "#fff", strokeWidth: 1}),
+      ],
+    }));
+    const flagged = rows.filter(d => d.flag);
+    const graded = flagged.filter(d => d.miss !== null);
+    const missed = graded.filter(d => d.miss).length;
+    const unflaggedMiss = rows.filter(d => !d.flag && d.miss).length;
+    summary.innerHTML = `On ${fmt(report)}, <strong>${flagged.length} of the ${rows.length} forecasts issued on ${fmt(issued)}</strong>`
+      + ` were flagged.` + (graded.length
+        ? ` Once their targets were reported, ${missed} of the ${graded.length} flagged forecasts had missed`
+          + ` (target outside the 80% interval), against ${unflaggedMiss} of the ${rows.length - flagged.length} not flagged.`
+        : "");
+  }
+  slider.addEventListener("input", () => { state.index = +slider.value; render(); });
+  select.addEventListener("change", () => { state.age = +select.value; render(); });
+  render();
+  return root;
+}
+```
+
+**What you get.** With every new report date, a list of recent forecasts that look unreliable,
+and, once values are reported, how often the flags were right. Reassessment runs automatically
+with every forecast; the [post-forecast assessment tutorial](tutorials/reassessment.qmd) shows what it records
+and how to read it.
+
+**Optional: calibration and reliability.** AutoDelphiRF can also check whether the prediction
+intervals are honest, that is, whether 80% intervals contain the target about 80% of the
+time, and recalibrate them from past coverage. The assessment files are described in
+[Output files](reference/outputs.qmd#assessment).
+
+:::
+
+:::
+
+```{=html}
+<script>
+(function () {
+  const root = document.currentScript.closest(".wf") || document.querySelector(".wf");
+  const tabs = Array.from(root.querySelectorAll(".wf-step"));
+  function select(tab, focus) {
+    tabs.forEach((t) => {
+      const on = t === tab;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+    });
+    if (focus) tab.focus();
+  }
+  // The stage cards stay at the top of the window while a stage's content is read, just
+  // below the navbar when it is shown (the navbar hides on scrolling down and returns on
+  // scrolling up). While they are pinned they shrink to a compact bar.
+  const bar = root.querySelector(".wf-steps");
+  const header = document.getElementById("quarto-header");
+  function headerBottom() {
+    return header ? Math.max(0, header.getBoundingClientRect().bottom) : 0;
+  }
+  function update() {
+    const top = headerBottom();
+    root.style.setProperty("--wf-top", `${top}px`);
+    // Pinned while the workflow section has scrolled past the pin line and more than the
+    // bar's height of it is still on screen (independent of the bar's own animated position).
+    const box = root.getBoundingClientRect();
+    bar.classList.toggle("is-stuck", box.top < top && box.bottom > top + bar.offsetHeight + 40);
+  }
+  let queued = false;
+  const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; update(); }); } };
+  window.addEventListener("scroll", schedule, {passive: true});
+  window.addEventListener("resize", schedule);
+  if (header) header.addEventListener("transitionend", schedule);
+  update();
+  // Choosing a stage while the bar is pinned starts its content just below the bar.
+  function showStart() {
+    if (!bar.classList.contains("is-stuck")) return;
+    const panel = document.getElementById(tabs.find(t => t.getAttribute("aria-selected") === "true").getAttribute("aria-controls"));
+    requestAnimationFrame(() => {
+      // Scrolling up brings the navbar back, so leave room for it as well as the bar.
+      const room = (header ? header.offsetHeight : 0) + bar.offsetHeight + 12;
+      const y = window.scrollY + panel.getBoundingClientRect().top - room;
+      window.scrollTo({top: Math.min(window.scrollY, y)});
+      schedule();
+    });
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => { select(tab, false); showStart(); });
+    tab.addEventListener("keydown", (e) => {
+      const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
+      if (step) { e.preventDefault(); select(tabs[(i + step + tabs.length) % tabs.length], true); showStart(); }
+    });
+  });
+})();
+</script>
+```
+
+The workflow is available from three interfaces: a [command-line tool](reference/cli.qmd),
+a [local web application](web-app/index.qmd) that asks for each decision step by step, and a
+[Python API](reference/python-api.qmd). The underlying [DelphiRF R functions](reference/r-delphirf.qmd)
+remain available for direct use in R.
+
+## Get started
+
+AutoDelphiRF runs on your own computer: it needs Python 3.10 or later and R with the DelphiRF
+package. [Get started](get-started/index.qmd) explains which data it accepts, how to
+[install it](get-started/installation.qmd), and how to
+[run your first revision forecast](get-started/first-forecast.qmd) on the example archive
+included in the repository.
+
+## Citation {#citation}
+
+AutoDelphiRF builds on the DelphiRF methodology [@tang2025realtime]. If you use AutoDelphiRF,
+please cite the DelphiRF article and the software, including the version (or commit) you used:
+
+```bibtex
+@article{tang2025realtime,
+  author  = {Tang, Jingjing and Rumack, Aaron and Wilder, Bryan and Rosenfeld, Roni},
+  title   = {Real-time forecasting of data revisions in epidemic surveillance streams},
+  journal = {PLOS Computational Biology},
+  year    = {2025},
+  volume  = {21},
+  number  = {11},
+  pages   = {e1013709},
+  doi     = {10.1371/journal.pcbi.1013709}
+}
+
+@software{autodelphirf,
+  author  = {Tang, Jingjing},
+  title   = {{AutoDelphiRF}: Automated probabilistic revision forecasting for public health surveillance},
+  url     = {https://github.com/cmu-delphi/AutoDelphiRF},
+  version = {0.1.1.dev0},
+  note    = {Delphi Research Group, Carnegie Mellon University}
+}
+```
+
+## Acknowledgments and funding {#acknowledgments}
+
+AutoDelphiRF is developed by the [Delphi Research Group](https://delphi.cmu.edu/) at Carnegie
+Mellon University.
+
+This work was supported by the Centers for Disease Control and Prevention (CDC) of the U.S.
+Department of Health and Human Services (HHS) under award numbers U01IP001121 and NU38FT000005 and
+contract number 75D30123C15907, and by the McCune Foundation under award number 2020049601.
+
+Any opinions, findings, and conclusions or recommendations expressed in this material are those of
+the authors and do not necessarily reflect the views of the United States of America Department of
+Health and Human Services, Centers for Disease Control and Prevention.

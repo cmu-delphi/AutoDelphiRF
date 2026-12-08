@@ -1,0 +1,75 @@
+---
+title: "Understanding the outputs"
+description: "Where a run writes its results, and which files to read first."
+---
+
+A complete run writes everything under its working directory (`--out`, or `work_dir` in a
+configuration file; default `./autodelphirf_work`):
+
+```text
+autodelphirf_work/
+├── mydata.json                 dataset configuration written by preparation
+├── mydata/                     prepared data (one triangle file per location)
+│   ├── preparation.json        resolved settings, overrides, and the diagnosis
+│   ├── raw_cleaning_audit.json rows removed by each cleaning rule
+│   ├── inventory.csv           rows per location
+│   ├── test_dates.csv          retraining origins (the rolling calendar)
+│   └── <location>.parquet
+└── results/
+    ├── predictions.csv.gz      row-level forecasts and scores (latest run or update)
+    ├── forecast_ledger.csv.gz  every forecast ever issued, with outcomes filled in later
+    ├── bootstrap_pairwise_comparisons.csv
+    ├── interval_calibration.csv
+    ├── web_tables/             score summaries shown by the web application
+    ├── reassessment_by_age.csv
+    ├── resolved_config.json    the settings actually used
+    ├── run_manifest.json       provenance of the run
+    ├── models/                 fitted DelphiRF models, reused by later updates
+    └── logs/                   R output of every training invocation
+```
+
+## Read these first
+
+**`results/predictions.csv.gz`.** One row per forecast case and method. The key columns are:
+
+| Column | Meaning |
+|---|---|
+| `geo_value`, `reference_date`, `report_date`, `lag` | The observation being forecast and when the forecast was made ($l = s - t$). |
+| `target_date` | $t + L$, when the target value becomes known. |
+| `method` | `delphirf` (RevRoute pooling with DelphiRF) or `baseline_null` (carry the provisional value forward). |
+| `provisional_value` | The value as reported on `report_date`. |
+| `prediction`, `q0.01` … `q0.99` | Point forecast (the median) and the predictive quantiles, on the reporting scale (by default nine levels, from 0.01 to 0.99). |
+| `truth` | The value at the target lag; missing until it is observable. |
+| `absolute_error`, `wis_reporting` | Scores on the reporting scale (missing until `truth` is known). |
+| `genuine_event` | `true` when a value was actually reported at this lag, `false` when it was carried forward from an earlier report. |
+| `model_available` | `false` when a model could not be fitted or a predictor was missing. |
+
+Each quantile and score also has a `_working` companion on the model's log scale. The full
+schema is in [Output files](../reference/outputs.qmd#predictions).
+
+**`results/bootstrap_pairwise_comparisons.csv`.** Differences in mean absolute error (and, for
+methods with predictive distributions, mean WIS) between methods, with 95% intervals from an
+episode-clustered bootstrap, overall and for early lags ($l \le 14$). A negative estimate for
+`delphirf - baseline_null` means DelphiRF had the smaller error.
+
+**`results/interval_calibration.csv`.** Empirical coverage of the 50%, 80%, and 95% central
+intervals before and after prospective calibration.
+
+**`results/web_tables/`.** Location-balanced score summaries by lag, by origin and lag, and by
+location for early lags; these are what the web application plots.
+
+## Provenance and reproducibility
+
+- `mydata/preparation.json` records the raw archive's SHA-256, every resolved preprocessing
+  setting, which settings were user overrides, and the full diagnosis.
+- `results/resolved_config.json` freezes the effective configuration;
+  `autodelphirf assess --results <dir>` restarts post-forecast assessment from it.
+- `results/run_manifest.json` records methods, case counts, timings, the DelphiRF version and
+  path, fitting failures, and dropped test rows.
+- `results/logs/delphirf_*.log` holds the complete R output of each training call; failed fits
+  and test rows left unforecast because a predictor is missing are listed in
+  `_delphirf_predictions.csv.gz.fit_failures.csv` and `.dropped_test_rows.csv`.
+
+Keep the entire working directory if you intend to run
+operational updates (`autodelphirf update`): the frozen analysis
+contract, saved models, pooling decisions, and forecast ledger are all required.

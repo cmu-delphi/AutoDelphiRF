@@ -1,0 +1,103 @@
+---
+title: "Troubleshooting"
+description: "Common installation and configuration problems and how to resolve them."
+---
+
+AutoDelphiRF reports a user error as a single line beginning `error:` and exits with status 2.
+The messages below are quoted from the source code; each entry explains the cause.
+
+## Installation and environment
+
+**`Rscript was not found on PATH.`**
+R is not installed or not on `PATH`. Install R, or point AutoDelphiRF at a specific
+installation with `export AUTODELPHIRF_RSCRIPT=/path/to/Rscript`. Diagnosis
+(`autodelphirf diagnose`) does not need R.
+
+**`DelphiRF is not installed; install it as the AutoDelphiRF README describes …`**
+The R package is missing from the library that `Rscript` uses. Install it with the
+[R installation command](installation.qmd#install-the-r-dependencies). If you have several R
+libraries, check which one `Rscript -e '.libPaths()'` reports.
+
+**`the available DelphiRF::data_preprocessing() does not accept: …`** or
+**`Installed DelphiRF is too old for this pipeline …`**
+An older DelphiRF is installed. Reinstall from the `refactor-clean` branch.
+
+**`a weekly archive needs DelphiRF's normalize_weekly_observations() …`**
+Weekly archives need a DelphiRF version that provides this internal helper; reinstall from
+`refactor-clean`.
+
+**`writing Parquet triangles needs the 'arrow' R package …`** or
+**`reading … needs pyarrow …`**
+Install R `arrow` and Python `pyarrow` (`pip install "autodelphirf[parquet]"`), or use the CSV
+triangle format with `--triangle-format csv`.
+
+**R output during a run.** Model-fitting output is written to
+`results/logs/delphirf_*.log`, not the console. When fitting fails, the error message names the
+log file.
+
+## Data and configuration
+
+**`raw archive is missing column(s) [...]`**
+The column names do not match. Map them with `--reference-col`, `--report-col`, `--geo-col`,
+and `--value-col`, or in the `columns` block of a configuration file.
+
+**`the geography column 'geo_value' has no valid location on any row …`**
+The archive has no location column. Pass `--no-geo` (or set `"geo_value": null` in the
+configuration) to treat it explicitly as a single series. Cross-location pooling is then
+unavailable; pooling across lags remains.
+
+**`target_lag requires a user decision before preprocessing …`**
+`prepare` and `run` need an explicit target lag. Run `autodelphirf diagnose` to see the
+suggested range, then pass `--target-lag L` (see
+[Choosing a target lag](../tutorials/explore-archive.qmd#choosing-a-target-lag)).
+
+**`--raw-config is a complete input and cannot be combined with: [...]`**
+A configuration file and command-line data options were given together. Put the setting in the
+file, or drop `--raw-config`.
+
+**`a count signal takes exactly one --value-col`** / **`a fraction signal needs either one
+precomputed rate column or two columns, numerator then denominator …`**
+Use one value column for counts and rates; for fractions supply `--value-col numerator
+--value-col denominator` with `--value-type fraction`.
+
+**`lag terms [...] must be multiples of the reference-date spacing …`**
+When reference dates are, for example, weekly but reports are daily, revision-feature lags must
+be multiples of the reference-date spacing. Leave `--lag-terms` unset to use the diagnosed
+values.
+
+**`7-day smoothing needs daily reference dates …`**
+Smoothing averages seven consecutive reference dates, so it cannot be requested when reference
+dates are spaced further apart. Leave smoothing unset.
+
+**`the first retraining origin (…) is after the archive's last report date …`**
+The archive is too short for the requested (or default) calendar. Choose an earlier
+`--first-origin-date`, or supply `--start-date` and `--end-date`.
+
+**`weekday_groups assigns all seven weekdays …`**
+At least one weekday must be left out of the groups to serve as the reference category.
+
+**`… has more than 20,000,000 rows …`**
+Diagnosis reads the whole revision history and refuses very large files instead of sampling
+them. Partition the archive (for example by location) before running AutoDelphiRF.
+
+**Skipped locations.** Locations with fewer than `min_location_rows` archive rows (default 100),
+or for which DelphiRF's preprocessing produced no rows, are listed with the reason in
+`skipped_locations.csv` and are neither forecast nor evaluated.
+
+## Operational updates
+
+**`continuing nowcasting for an existing indicator needs an earlier completed run …`**
+`autodelphirf update` requires the working directory of a completed first run.
+
+**`genuine_training is frozen at … by the first run …`** (and similar for
+`revroute_min_pool_rows`)
+Preparation choices are frozen by the first run so that later forecasts remain comparable.
+Restore the original value in the configuration file.
+
+**`The raw archive is unchanged; models and forecasts are already current.`**
+The archive's SHA-256 matches the archive last processed. To refresh models on a scheduled
+retraining date with no new reports, add `--as-of-date YYYY-MM-DD`.
+
+If a problem is not listed here, please
+[open an issue](https://github.com/cmu-delphi/AutoDelphiRF/issues) with the command, the error
+line, and, for fitting failures, the relevant `results/logs/delphirf_*.log`.

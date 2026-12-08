@@ -1,0 +1,101 @@
+---
+title: "Installation"
+description: "Install AutoDelphiRF, R, and the DelphiRF modeling package, and verify the setup."
+---
+
+AutoDelphiRF is a Python package that calls R for feature preparation and model fitting. A
+complete installation therefore has two parts: the R modeling dependencies and the Python
+package.
+
+## System requirements
+
+| Component | Requirement | Needed for |
+|---|---|---|
+| Python | 3.10 or newer | everything |
+| Python packages | `pandas ≥ 2.0`, `numpy ≥ 1.23`, `scipy ≥ 1.9` (installed automatically); `pyarrow ≥ 12` for Parquet | everything; Parquet triangles |
+| R and `Rscript` | a current R release on `PATH` | `prepare`, `run`, `update`, and the web application's runs |
+| R package DelphiRF | `cmu-delphi/DelphiRF`, branch `refactor-clean` | feature preparation and model fitting |
+| R packages `jsonlite`, `data.table` | CRAN | the R bridges |
+| R package `arrow` | CRAN | the default Parquet triangle format |
+
+`autodelphirf diagnose`, `autodelphirf init`, and `autodelphirf assess` are pure Python and work
+without R.
+
+## 1. Install the R dependencies
+
+Install R from [CRAN](https://cran.r-project.org) if it is not already available, then run:
+
+```bash
+Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table", "arrow"), repos = "https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies = TRUE)'
+```
+
+DelphiRF declares its own modeling dependencies (including `quantreg`, `dplyr`, and `tidyr`),
+so `dependencies = TRUE` installs them. AutoDelphiRF checks at run time that the installed
+DelphiRF provides the arguments it needs (for example `revision_start_lag` in
+`data_preprocessing()` and `working_scale` in `revision_forecast()`) and stops with an
+explanation if it is too old.
+
+## 2. Install AutoDelphiRF
+
+Create a virtual environment with Python 3.10 or newer (replace `python3.10` with the name of
+your interpreter) and install from GitHub:
+
+```bash
+python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install "autodelphirf[parquet] @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
+```
+
+The `[parquet]` extra installs `pyarrow`. Activate the environment with
+`source .venv/bin/activate` in every new terminal session before using `autodelphirf`.
+
+### Development installation
+
+To work on the code or run the bundled example:
+
+```bash
+git clone -b dev https://github.com/cmu-delphi/AutoDelphiRF.git
+cd AutoDelphiRF
+python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[parquet]"
+```
+
+Use `python -m pip install -e ".[dev]"` to include the test dependencies (see the
+[developer guide](../developers/index.qmd)).
+
+## 3. Verify the installation
+
+```bash
+autodelphirf --version
+autodelphirf diagnose --raw-config examples/my_archive.json   # from a clone; no R needed
+```
+
+The diagnosis should report 66,761 rows, 3 locations, and a daily cadence. Then check that R
+can load DelphiRF:
+
+```bash
+Rscript -e 'library(DelphiRF); packageVersion("DelphiRF")'
+```
+
+The local web application also checks the environment when it starts and reports whether
+`Rscript` and DelphiRF were found (see [Web Application](../web-app/index.qmd)).
+
+Next: [run your first revision forecast](first-forecast.qmd).
+
+## If something goes wrong during installation {#installation-problems}
+
+**R `arrow` cannot be installed.** Leave `"arrow"` out of the R command in step 1, and add
+`--triangle-format csv` to `autodelphirf prepare` and `autodelphirf run` (or set
+`"triangle_format": "csv"` in a configuration file). Python `pyarrow` and R `arrow` are separate
+packages; the default Parquet format needs both.
+
+**AutoDelphiRF uses the wrong R installation.** Set the environment variable
+`AUTODELPHIRF_RSCRIPT` to the path of the `Rscript` executable you want it to use.
+
+**AutoDelphiRF says DelphiRF is too old.** Reinstall DelphiRF with the command in step 1; the
+required branch is `refactor-clean`.
+
+For problems when running analyses, see [Troubleshooting](troubleshooting.qmd).

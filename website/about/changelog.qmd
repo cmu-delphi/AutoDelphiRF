@@ -1,0 +1,35 @@
+---
+title: "Changelog"
+description: "Development history of AutoDelphiRF."
+---
+
+AutoDelphiRF has no tagged releases yet. The package version is `0.1.1.dev0`, and the
+development branch is `dev`. The entries below summarize the commit history of `dev`; the
+complete history is on [GitHub](https://github.com/cmu-delphi/AutoDelphiRF/commits/dev).
+
+## Development (`0.1.1.dev0`)
+
+### November 2026
+
+- Forecast reassessment: newer forecasts are compared with earlier forecasts of the same target,
+  with results by forecast age; post-forecast outputs streamlined.
+- Legacy reports and validation outputs removed; assessment outputs retained.
+- Workflows renamed as retrospective setup for a new indicator and continued nowcasting for an
+  existing indicator.
+
+### October 2026
+
+- Prospective calibration diagnostics: quantile-mapping strategies compared with endpoint
+  calibration; interval-censored PIT with explicit handling of ties; faster PIT computation.
+- Minimum RevRoute pool size (`revroute_min_pool_rows`, default 200).
+- Forecasting of non-genuine (carried-forward) events with `genuine_testing: false`, and
+  independent `genuine_training`.
+- Operational update workflow (`autodelphirf update`) with frozen analysis contract, persistent
+  models, and forecast ledger.
+- DelphiRF runtime recorded when post-assessment is skipped.
+- Raw-archive JSON configuration (`--raw-config`, `autodelphirf init`).
+- Redesigned diagnosis and retrospective workflow in the web application.
+- Package reorganized by pipeline stage (pre-diagnosis, RevRoute, models, comparators, workflow,
+  post-assessment); target-lag diagnosis tolerance tightened.
+- Restartable post-forecast assessment (`autodelphirf assess`).
+- Initial publication of the pipeline and the local web application.

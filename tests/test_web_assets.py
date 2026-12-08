@@ -652,7 +652,7 @@ def test_target_lag_suggested_range_is_drawn_and_labelled_on_the_figure(html, sc
 
 def test_target_lag_explanation_states_the_accuracy_timeliness_tradeoff(script):
     copy = " ".join(script.split())
-    assert "finalized value is unavailable" in copy
+    assert "target value is unavailable until reporting reaches the target lag" in copy
     assert "Choosing a target lag is therefore a compromise" in copy
     assert "Accuracy." in copy
     assert "Timeliness." in copy

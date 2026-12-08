@@ -404,11 +404,11 @@ function renderLagQuestion(report, userTargetLag) {
       <div><dt>Reporting lag</dt><dd>How old an observation was when a nowcast was made: the number
         of days between its reference date and report date.</dd></div>
     </dl>
-    <p>In real time, the finalized value is unavailable, and we cannot know exactly
-    when reporting will be complete. Choosing a target lag is therefore a compromise.</p>
+    <p>In real time, the target value is unavailable until reporting reaches the target lag.
+    Choosing a target lag is therefore a compromise.</p>
     <ol class="lag-tradeoffs">
-      <li><strong>Accuracy.</strong> A lag that is too short can define targets that are still far
-        from their eventual values.</li>
+      <li><strong>Accuracy.</strong> A lag that is too short can define target values that still
+        change substantially after it.</li>
       <li><strong>Timeliness.</strong> A lag that is too long removes the newest reports from model
         training. That lost revision history matters most when reporting patterns change abruptly.</li>
     </ol>

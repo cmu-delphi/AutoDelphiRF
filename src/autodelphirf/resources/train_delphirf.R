@@ -124,7 +124,7 @@ model_backend <- match.arg(get_flag("model-backend", "quantreg"), c("quantreg", 
 # --revision-offset true: DelphiRF fits the remaining revision Z* - Z_l with the
 # provisional value Z_l as a fixed offset (DelphiRF's revision_offset). Only
 # passed when on, so an older DelphiRF still runs the default fit.
-revision_offset <- get_bool_flag("revision-offset", FALSE)
+revision_offset <- get_bool_flag("revision-offset", TRUE)
 if (revision_offset && !("revision_offset" %in% revision_args)) {
   stop("--revision-offset needs a DelphiRF whose revision_forecast() has revision_offset.")
 }

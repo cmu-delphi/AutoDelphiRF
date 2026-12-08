@@ -191,7 +191,7 @@ class PreparationSpec:
     #: Backtest one origin at a time, writing each origin's predictions as it finishes (runtime only).
     backtest_by_origin: bool = False
     #: DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset (changes results).
-    delphirf_revision_offset: bool = False
+    delphirf_revision_offset: bool = True
     #: Processes preparing locations in parallel (runtime only; not part of the R spec).
     prepare_workers: int = 1
 
@@ -392,7 +392,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, revroute_pool_workers: int = 1,
                revroute_fit_cores: int = 1, revroute_pool_resolution: float = 0.0,
                backtest_by_origin: bool = False,
-               delphirf_revision_offset: bool = False,
+               delphirf_revision_offset: bool = True,
                prepare_workers: int = 1) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 

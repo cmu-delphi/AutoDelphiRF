@@ -326,7 +326,7 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
         revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
         backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
-        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", False),
+        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", True),
         prepare_workers=getattr(arguments, "prepare_workers", 1))
 
 

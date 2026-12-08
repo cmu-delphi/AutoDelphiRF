@@ -81,7 +81,7 @@ class DatasetConfig:
     revroute_pool_resolution: float = 0.0
     # DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset
     # (DelphiRF's revision_offset). It changes results.
-    delphirf_revision_offset: bool = False
+    delphirf_revision_offset: bool = True
     # Run a backtest one origin at a time (pools, DelphiRF fits, predictions), writing each
     # origin's predictions as it finishes. Runtime only: the results are the same.
     backtest_by_origin: bool = False
@@ -143,7 +143,7 @@ def load_dataset_config(path: Path) -> DatasetConfig:
     chunked_backtest = raw.get("chunked_backtest", True)
     if not isinstance(chunked_backtest, bool):
         raise ValueError("chunked_backtest must be true or false")
-    revision_offset = raw.get("delphirf_revision_offset", False)
+    revision_offset = raw.get("delphirf_revision_offset", True)
     if not isinstance(revision_offset, bool):
         raise ValueError("delphirf_revision_offset must be true or false")
     return DatasetConfig(
@@ -212,7 +212,7 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "revroute_fit_cores": config.revroute_fit_cores,
         "revroute_pool_resolution": config.revroute_pool_resolution,
         "backtest_by_origin": config.backtest_by_origin,
-        "delphirf_revision_offset": getattr(config, "delphirf_revision_offset", False),
+        "delphirf_revision_offset": getattr(config, "delphirf_revision_offset", True),
         "county_mode": getattr(config, "county_mode", "auto"),
         "chunked_backtest": getattr(config, "chunked_backtest", True),
     }

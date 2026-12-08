@@ -12,11 +12,11 @@ from autodelphirf.core.config import load_dataset_config, write_resolved_config
 from autodelphirf.models.delphirf_backend import train_delphirf
 
 
-def test_the_setting_defaults_to_off_and_must_be_a_boolean(tmp_path):
+def test_the_setting_defaults_to_on_and_must_be_a_boolean(tmp_path):
     base = {"name": "x", "prepared_dir": "p", "output_dir": "o", "model_methods": ["delphirf"]}
     path = tmp_path / "d.json"
     path.write_text(json.dumps(base))
-    assert load_dataset_config(path).delphirf_revision_offset is False
+    assert load_dataset_config(path).delphirf_revision_offset is True
     path.write_text(json.dumps({**base, "delphirf_revision_offset": True}))
     config = load_dataset_config(path)
     assert config.delphirf_revision_offset is True
@@ -54,7 +54,8 @@ def _train_command(tmp_path, monkeypatch, **config_fields):
 
 
 def test_the_r_training_call_gets_the_flag_only_when_on(tmp_path, monkeypatch):
-    assert "--revision-offset" not in _train_command(tmp_path, monkeypatch)
+    command = _train_command(tmp_path, monkeypatch)
+    assert command[command.index("--revision-offset") + 1] == "true"
     assert "--revision-offset" not in _train_command(tmp_path, monkeypatch, delphirf_revision_offset=False)
     command = _train_command(tmp_path, monkeypatch, delphirf_revision_offset=True)
     assert command[command.index("--revision-offset") + 1] == "true"

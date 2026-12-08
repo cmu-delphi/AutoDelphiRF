@@ -22,8 +22,7 @@ sort_case_quantiles <- function(m) {
 assemble_prediction_parts <- function(parts, quantile_pools, taus) {
   result <- rbindlist(parts, fill = TRUE)
   if (quantile_pools) {
-    # One row per case: each quantile comes from that quantile's pool. Then
-    # sort the quantiles per case (DelphiRF's within-fit sorting is off).
+    # DelphiRF's within-fit sorting is off, so the quantiles are sorted here.
     keys <- c("method", "fold", "cutoff", "geo_value", "reference_date", "report_date", "lag",
               "target_date")
     first_value <- function(x) { x <- x[!is.na(x)]; if (length(x)) x[[1L]] else NA_real_ }

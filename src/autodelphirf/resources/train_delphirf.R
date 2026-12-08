@@ -721,9 +721,7 @@ close_fold <- function() {
   open_fold <<- NULL
 }
 
-# Rows of one or more origins as written: with per-quantile pools, one row per case whose
-# quantiles come from each quantile's pool, sorted per case. Rows are grouped within an origin
-# (the keys include fold), so the origins' files together hold the same rows as the full file.
+# See assemble_prediction_parts (prediction_quantiles.R).
 assemble_predictions <- function(parts) assemble_prediction_parts(parts, quantile_pools, all_taus)
 
 # Each origin's predictions are written as soon as its fits finish, to

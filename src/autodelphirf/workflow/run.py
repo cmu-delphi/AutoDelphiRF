@@ -22,7 +22,8 @@ from ..post_assessment.reliability import (add_interval_columns, pit_diagnostics
                                            LEVELS,
                                            prospective_calibration,
                                            prospective_quantile_mapping)
-from ..post_assessment.inference import bootstrap, primary_comparison_pairs
+from ..post_assessment.inference import (bootstrap, bootstrap_from_differences,
+                                         primary_comparison_pairs)
 
 from ..core.config import DatasetConfig, write_resolved_config
 from ..comparators.schema import validate_comparator_file
@@ -166,6 +167,19 @@ def derive_working_scale(prepared: pd.DataFrame, config: DatasetConfig) -> str:
     if f"{base}_num" in prepared.columns and f"{base}_denom" in prepared.columns:
         return "log_ratio"
     return "log_value"
+
+
+def check_working_scale(prepared: pd.DataFrame, config: DatasetConfig) -> str:
+    """The working scale derived from the triangle's columns; a different declared one is an error."""
+    derived_scale = derive_working_scale(prepared, config)
+    if config.working_scale is not None and config.working_scale != derived_scale:
+        raise ValueError(
+            f"dataset '{config.name}' declares working_scale='{config.working_scale}' but its "
+            f"prepared triangle is '{derived_scale}'. The working scale follows the value-column "
+            "arity and is not a free choice: a numerator/denominator triangle is always "
+            "log(num+1)-log(denom+1) ('log_ratio'); a single-column triangle is always "
+            "log(value+1) ('log_value'). Remove the declaration to derive it, or correct it.")
+    return derived_scale
 
 
 def _check_transform(wide: pd.DataFrame, config: DatasetConfig) -> None:
@@ -459,19 +473,37 @@ def run_reliability_and_calibration(long: pd.DataFrame, config: DatasetConfig,
             "bootstrap": bootstrap_rows}
 
 
-def method_comparison_bootstrap(long: pd.DataFrame, config: DatasetConfig) -> pd.DataFrame:
-    """Episode-clustered bootstrap comparisons of the prediction layers (overall and early lags)."""
+def bootstrap_comparisons(config: DatasetConfig) -> tuple[list, list, list]:
+    """The method comparison bootstrap's point pairs, distribution pairs, and subsets
+    ``(name, largest lag or None)``."""
     methods_present = {role: name for name, role in BOOTSTRAP_ROLE_BY_METHOD.items()
                        if name in config.prediction_layers}
     point_pairs, distribution_pairs = primary_comparison_pairs(methods_present)
     early_max = EVALUATION_DEFAULTS.get("early_lag_max", 14)
+    return point_pairs, distribution_pairs, [("overall", None), ("early", early_max)]
+
+
+def method_comparison_bootstrap(long: pd.DataFrame, config: DatasetConfig, *,
+                                differences=None) -> pd.DataFrame:
+    """Episode-clustered bootstrap comparisons of the prediction layers (overall and early lags).
+
+    ``differences(subset, metric, left, right)``, when given, supplies the per-case differences
+    (``inference.pair_differences``) instead of ``long``: the chunked backtest assembles them from
+    location chunks."""
+    point_pairs, distribution_pairs, subsets = bootstrap_comparisons(config)
     if not (point_pairs or distribution_pairs):
         return pd.DataFrame(columns=["subset", "comparison", "metric", "estimate", "ci_low",
                                      "ci_high", "improvement_probability", "episodes"])
-    return pd.concat([
-        bootstrap(long, "overall", point_pairs, distribution_pairs),
-        bootstrap(long[long.lag <= early_max], "early", point_pairs, distribution_pairs),
-    ], ignore_index=True)
+    frames = []
+    for subset, max_lag in subsets:
+        if differences is None:
+            data = long if max_lag is None else long[long.lag <= max_lag]
+            frames.append(bootstrap(data, subset, point_pairs, distribution_pairs))
+        else:
+            frames.append(bootstrap_from_differences(
+                lambda metric, left, right, subset=subset: differences(subset, metric, left, right),
+                subset, point_pairs, distribution_pairs))
+    return pd.concat(frames, ignore_index=True)
 
 
 CALIBRATION_OUTPUTS = ("calibration", "calibration_variants", "calibration_comparison",
@@ -587,29 +619,7 @@ def write_runtime_tables(output: Path, timing: pd.DataFrame, params: dict, confi
     return runtime
 
 
-def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_stop=None,
-                 *, model_mode: str = "train", incremental_update: bool = False,
-                 post_assessment: bool = True, calibration: bool = False,
-                 pit: bool = False, save_models: bool = True) -> dict:
-    """``save_models`` (default True) keeps the fitted DelphiRF models in ``results/models`` so a later
-    ``update`` can reuse them; False keeps none (same forecasts, no reusable deployment)."""
-    if not save_models and (incremental_update or model_mode != "train"):
-        raise ValueError("an update reuses the saved models, so it cannot run with save_models=False")
-    started = perf_counter()
-    pipeline_timings = []
-    def record_stage(name, began):
-        pipeline_timings.append({"stage": name, "seconds": perf_counter() - began})
-    output = config.output_dir
-    output.mkdir(parents=True, exist_ok=True)
-    from .operational import (append_forecast_ledger, ensure_analysis_contract,
-                              exclude_issued_cases, raw_archive_state,
-                              read_autodelphirf_preparation, recorded_archive_state,
-                              read_deployment_origin, read_forecast_ledger,
-                              refresh_forecast_ledger_truth, select_update_schedule,
-                              write_deployment_origin, write_model_manifest)
-    from ..post_assessment.reassessment import write_reassessment
-    stage = perf_counter()
-    preparation = read_autodelphirf_preparation(config.prepared_dir)
+def check_cleaning_contract(config: DatasetConfig, preparation: dict) -> None:
     # The diagnosis (Python) and preparation (R) clean the raw archive with one
     # contract; their retained rows legitimately differ by scope (lag bound,
     # as-of date), which each audit states. Only a contract mismatch is an error.
@@ -622,53 +632,10 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                 f"dataset '{config.name}': the diagnosis used raw-cleaning contract "
                 f"{diagnosis_audit.get('contract_version')} but preparation used "
                 f"{preparation_audit.get('contract_version')}; re-run `autodelphirf prepare`.")
-    prepared = load_prepared_triangles(config.prepared_dir)
-    # A location preparation could not build is absent from every forecast and
-    # score below, so say which and why; the run manifest keeps the record with the results.
-    skipped_locations = read_skipped_locations(config.prepared_dir)
-    if not skipped_locations.empty:
-        print(f"{len(skipped_locations)} location(s) were skipped during preparation and are "
-              "not forecast or evaluated:", flush=True)
-        print("\n".join(describe_skipped_locations(skipped_locations)), flush=True)
-    ensure_analysis_contract(config.prepared_dir, output)
-    prepared = normalize_lag_dtypes(prepared)
-    for column in ("reference_date", "report_date", "target_date"):
-        prepared[column] = pd.to_datetime(prepared[column])
-    derived_scale = derive_working_scale(prepared, config)
-    if config.working_scale is not None and config.working_scale != derived_scale:
-        raise ValueError(
-            f"dataset '{config.name}' declares working_scale='{config.working_scale}' but its "
-            f"prepared triangle is '{derived_scale}'. The working scale follows the value-column "
-            "arity and is not a free choice: a numerator/denominator triangle is always "
-            "log(num+1)-log(denom+1) ('log_ratio'); a single-column triangle is always "
-            "log(value+1) ('log_value'). Remove the declaration to derive it, or correct it.")
-    config = replace(config, working_scale=derived_scale)
-    record_stage("load_prepared_data", stage)
-    stage = perf_counter()
-    full_schedule = pd.read_csv(config.prepared_dir / config.schedule_file,
-                                parse_dates=["test_date", "experiment_end_date"])
-    # County mode (core.county_mode): same results, computed in less memory and time for many locations.
-    from ..core.county_mode import active as county_mode_active, resolve_county_mode
-    locations = int(prepared.geo_value.nunique()) if "geo_value" in prepared else 1
-    resolution = (str(full_schedule["temporal_resolution"].iloc[0])
-                  if "temporal_resolution" in full_schedule and len(full_schedule) else "daily")
-    county = resolve_county_mode(getattr(config, "county_mode", "auto"), locations, resolution)
-    county_record = {"setting": getattr(config, "county_mode", "auto"), "active": county,
-                     "locations": locations, "temporal_resolution": resolution}
-    if county:
-        print(f"County mode on ({locations:,} locations, {resolution} data): memory-lean exact pooling, "
-              "one origin at a time. The results are the same as without it.", flush=True)
-        if save_models:
-            print("Fitted models are saved (results/models) and can take a lot of disk at this size; "
-                  "`autodelphirf run --no-save-models` keeps none (same forecasts).", flush=True)
-        config = replace(config, backtest_by_origin=True)
-    existing_ledger = read_forecast_ledger(output) if incremental_update else pd.DataFrame()
-    retraining_required = None
-    if incremental_update:
-        schedule, retraining_required = select_update_schedule(
-            full_schedule, read_deployment_origin(output))
-    else:
-        schedule = full_schedule
+
+
+def modeling_profile_of(config: DatasetConfig, preparation: dict) -> dict:
+    """The weekday groups and lag terms fixed at preparation (what training uses)."""
     resolved_preprocessing = preparation["resolved_preprocessing"]
     modeling_profile = {
         "weekday_groups": resolved_preprocessing.get("weekday_groups") or {},
@@ -688,13 +655,13 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
             "and lag terms are chosen at preparation: set preprocessing.weekday_groups (ISO "
             "weekday numbers) in the raw configuration and re-run `autodelphirf prepare`, then "
             "remove revision_profile from the dataset JSON.")
-    summary, missingness = diagnose_prepared_data(prepared, full_schedule, modeling_profile)
-    (output / "diagnostics").mkdir(exist_ok=True)
-    (output / "diagnostics" / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
-    missingness.to_csv(output / "diagnostics" / "missingness.csv", index=False)
-    record_stage("input_diagnosis", stage)
-    if diagnosis_only:
-        return summary
+    return modeling_profile
+
+
+def resolve_run_target_lag(config: DatasetConfig, schedule: pd.DataFrame, preparation: dict,
+                           output: Path) -> int:
+    """The run's target lag (the schedule's, chosen at preparation); recorded in
+    ``target_lag_resolution.json``."""
     # The target lag is settled before any case is built or model trained.
     # Target lag L is the user's choice, made at `autodelphirf prepare` and
     # recorded in the prepared schedule: the triangle's target column and
@@ -726,6 +693,189 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                          "diagnosed": diagnosed}
     (output / "target_lag_resolution.json").write_text(
         json.dumps(target_lag_record, indent=2, default=str) + "\n")
+    return resolved
+
+
+def forecast_params(config: DatasetConfig, schedule: pd.DataFrame, target_lag: int) -> dict:
+    """The method parameters of a run (replay and the runtime tables)."""
+    params = dict(config.method_params)
+    if config.initial_lag is not None:
+        params["initial_lag"] = config.initial_lag
+    params["include_red"] = "red" in config.prediction_layers
+    params["target_column"] = str(schedule.target_column.iloc[0])
+    params["target_lag"] = target_lag
+    return params
+
+
+def issue_forecasts(cases: pd.DataFrame, prepared: pd.DataFrame, schedule: pd.DataFrame,
+                    config: DatasetConfig, params: dict, *, should_stop=None, record_stage=None,
+                    began: float | None = None, allow_empty_comparator: bool = False):
+    """Forecast cases (``build_cases``) -> ``(wide, long, timing)``: issued context, the replay, the
+    comparator (DelphiRF) predictions, and the standardized long rows with their scores.
+
+    Row by row: a case's rows depend only on its own location's prepared rows and comparator rows,
+    so the chunked backtest (``workflow.county_backtest``) calls this one location chunk at a time.
+    """
+    record_stage = record_stage or (lambda name, began: None)
+    stage = perf_counter() if began is None else began
+    cases = attach_issued_context(attach_revision_progress(cases, prepared), prepared)
+    record_stage("case_construction_and_features", stage)
+    stage = perf_counter()
+    # Training windows are schedule data, not a dataset-wide constant. Pass
+    # the fold -> days mapping so retrospective studies may vary them across
+    # origins without splitting the dataset into separate runs.
+    fold_ids = (schedule["fold_id"].astype(int) if "fold_id" in schedule
+                else pd.Series(schedule.index + 1, index=schedule.index))
+    training_windows = dict(zip(fold_ids, schedule.training_days.astype(int)))
+    wide, timing = replay(cases, prepared, training_windows,
+                          should_stop=should_stop, **params)
+    record_stage("revroute_execution", stage)
+    if config.comparator_file:
+        stage = perf_counter()
+        comparator = read_csv(config.comparator_file)
+        if not (allow_empty_comparator and comparator.empty):
+            validate_comparator_file(config.comparator_file, config.comparator_method_column,
+                                     config.comparator_prediction_column,
+                                     config.comparator_methods, config.comparator_columns)
+        for column in ("cutoff", "reference_date", "report_date", "target_date"):
+            if column in comparator:
+                comparator[column] = pd.to_datetime(comparator[column])
+        merge_keys = [key for key in KEYS if key in comparator]
+        template = config.comparator_quantile_template
+        for output_name, source_name in config.comparator_methods.items():
+            selected = comparator[comparator[config.comparator_method_column].eq(source_name)]
+            wanted = {config.comparator_prediction_column: output_name}
+            # DelphiRF owns the inverse transformation and emits both scales.
+            # Keep the paired working-scale columns alongside the public raw
+            # predictions; AutoDelphiRF must not reconstruct model outputs.
+            if "prediction_working" in selected.columns:
+                wanted["prediction_working"] = f"{output_name}_working"
+            if template:
+                # Rename the file's quantile columns into this method's own
+                # namespace so several comparators can each carry a full
+                # distribution without colliding.
+                missing = [template.format(tau=tau) for tau in ROUTED_TAUS
+                           if template.format(tau=tau) not in selected.columns]
+                if missing:
+                    raise ValueError(
+                        f"comparator '{source_name}' declares comparator_quantile_template "
+                        f"{template!r} but is missing {missing}")
+                wanted.update({template.format(tau=tau): f"{output_name}_tau{tau:g}"
+                               for tau in ROUTED_TAUS})
+                working_quantiles = {
+                    f"{template.format(tau=tau)}_working":
+                    f"{output_name}_tau{tau:g}_working"
+                    for tau in ROUTED_TAUS
+                }
+                present_working = {source: destination
+                                   for source, destination in working_quantiles.items()
+                                   if source in selected.columns}
+                if present_working and len(present_working) != len(working_quantiles):
+                    raise ValueError(
+                        f"comparator '{source_name}' has an incomplete set of working-scale "
+                        "quantile columns")
+                wanted.update(present_working)
+            values = selected[merge_keys + list(wanted)].rename(columns=wanted)
+            # Each method keeps its own availability pattern. Taking an inner
+            # intersection here would let one failed method erase valid
+            # predictions from every other method for that case.
+            wide = wide.merge(values, on=merge_keys, how="left", validate="one_to_one")
+        needed = list(config.comparator_columns.values())
+        if needed:
+            values = comparator[merge_keys + needed].drop_duplicates()
+            wide = wide.merge(values, on=merge_keys, how="left", validate="one_to_one")
+        record_stage("external_comparator_ingestion", stage)
+    stage = perf_counter()
+    long = standardize_predictions(wide, config)
+    # A failed model forecast is recorded as unavailable (model_available False,
+    # no prediction), in the ledger as everywhere else. Its case is issued once
+    # and never forecast again by a later update.
+    record_stage("standardize_predictions", stage)
+    return wide, long, timing
+
+
+def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_stop=None,
+                 *, model_mode: str = "train", incremental_update: bool = False,
+                 post_assessment: bool = True, calibration: bool = False,
+                 pit: bool = False, save_models: bool = True) -> dict:
+    """``save_models`` (default True) keeps the fitted DelphiRF models in ``results/models`` so a later
+    ``update`` can reuse them; False keeps none (same forecasts, no reusable deployment)."""
+    if not save_models and (incremental_update or model_mode != "train"):
+        raise ValueError("an update reuses the saved models, so it cannot run with save_models=False")
+    # County mode: by default the backtest runs chunk by chunk, never holding the whole triangle in memory.
+    from .county_backtest import chunked_backtest_choice, run_county_backtest
+    chunked, reasons = chunked_backtest_choice(
+        config, diagnosis_only=diagnosis_only, model_mode=model_mode, incremental_update=incremental_update,
+        calibration=calibration, pit=pit)
+    if chunked:
+        return run_county_backtest(config, post_assessment=post_assessment, save_models=save_models)
+    if reasons:
+        print("County mode: loading the whole prepared triangle rather than running the chunked backtest, "
+              f"because {'; '.join(reasons)}.", flush=True)
+    started = perf_counter()
+    pipeline_timings = []
+    def record_stage(name, began):
+        pipeline_timings.append({"stage": name, "seconds": perf_counter() - began})
+    output = config.output_dir
+    output.mkdir(parents=True, exist_ok=True)
+    from .operational import (append_forecast_ledger, ensure_analysis_contract,
+                              exclude_issued_cases, raw_archive_state,
+                              read_autodelphirf_preparation, recorded_archive_state,
+                              read_deployment_origin, read_forecast_ledger,
+                              refresh_forecast_ledger_truth, select_update_schedule,
+                              write_deployment_origin, write_model_manifest)
+    from ..post_assessment.reassessment import write_reassessment
+    stage = perf_counter()
+    preparation = read_autodelphirf_preparation(config.prepared_dir)
+    check_cleaning_contract(config, preparation)
+    prepared = load_prepared_triangles(config.prepared_dir)
+    # A location preparation could not build is absent from every forecast and
+    # score below, so say which and why; the run manifest keeps the record with the results.
+    skipped_locations = read_skipped_locations(config.prepared_dir)
+    if not skipped_locations.empty:
+        print(f"{len(skipped_locations)} location(s) were skipped during preparation and are "
+              "not forecast or evaluated:", flush=True)
+        print("\n".join(describe_skipped_locations(skipped_locations)), flush=True)
+    ensure_analysis_contract(config.prepared_dir, output)
+    prepared = normalize_lag_dtypes(prepared)
+    for column in ("reference_date", "report_date", "target_date"):
+        prepared[column] = pd.to_datetime(prepared[column])
+    config = replace(config, working_scale=check_working_scale(prepared, config))
+    record_stage("load_prepared_data", stage)
+    stage = perf_counter()
+    full_schedule = pd.read_csv(config.prepared_dir / config.schedule_file,
+                                parse_dates=["test_date", "experiment_end_date"])
+    # County mode (core.county_mode): same results, computed in less memory and time for many locations.
+    from ..core.county_mode import active as county_mode_active, resolve_county_mode
+    locations = int(prepared.geo_value.nunique()) if "geo_value" in prepared else 1
+    resolution = (str(full_schedule["temporal_resolution"].iloc[0])
+                  if "temporal_resolution" in full_schedule and len(full_schedule) else "daily")
+    county = resolve_county_mode(getattr(config, "county_mode", "auto"), locations, resolution)
+    county_record = {"setting": getattr(config, "county_mode", "auto"), "active": county,
+                     "locations": locations, "temporal_resolution": resolution}
+    if county:
+        print(f"County mode on ({locations:,} locations, {resolution} data): memory-lean exact pooling, "
+              "one origin at a time. The results are the same as without it.", flush=True)
+        if save_models:
+            print("Fitted models are saved (results/models) and can take a lot of disk at this size; "
+                  "`autodelphirf run --no-save-models` keeps none (same forecasts).", flush=True)
+        config = replace(config, backtest_by_origin=True)
+    existing_ledger = read_forecast_ledger(output) if incremental_update else pd.DataFrame()
+    retraining_required = None
+    if incremental_update:
+        schedule, retraining_required = select_update_schedule(
+            full_schedule, read_deployment_origin(output))
+    else:
+        schedule = full_schedule
+    modeling_profile = modeling_profile_of(config, preparation)
+    summary, missingness = diagnose_prepared_data(prepared, full_schedule, modeling_profile)
+    (output / "diagnostics").mkdir(exist_ok=True)
+    (output / "diagnostics" / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+    missingness.to_csv(output / "diagnostics" / "missingness.csv", index=False)
+    record_stage("input_diagnosis", stage)
+    if diagnosis_only:
+        return summary
+    resolved = resolve_run_target_lag(config, schedule, preparation, output)
     # One target definition for training, scoring, calibration, reliability and
     # the ledger: the prepared target_date (t + L), used as stored, and the
     # as-of date recorded at preparation.
@@ -824,85 +974,10 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                 json.dumps(manifest, indent=2, default=str) + "\n")
             return manifest
         raise ValueError("the configured test windows produced no forecast cases")
-    cases = attach_issued_context(attach_revision_progress(cases, prepared), prepared)
-    record_stage("case_construction_and_features", stage)
-    params = dict(config.method_params)
-    if config.initial_lag is not None:
-        params["initial_lag"] = config.initial_lag
-    params["include_red"] = "red" in config.prediction_layers
-    params["target_column"] = str(schedule.target_column.iloc[0])
-    params["target_lag"] = resolved
-    stage = perf_counter()
-    # Training windows are schedule data, not a dataset-wide constant. Pass
-    # the fold -> days mapping so retrospective studies may vary them across
-    # origins without splitting the dataset into separate runs.
-    fold_ids = (schedule["fold_id"].astype(int) if "fold_id" in schedule
-                else pd.Series(schedule.index + 1, index=schedule.index))
-    training_windows = dict(zip(fold_ids, schedule.training_days.astype(int)))
-    wide, timing = replay(cases, prepared, training_windows,
-                          should_stop=should_stop, **params)
-    record_stage("revroute_execution", stage)
-    if config.comparator_file:
-        stage = perf_counter()
-        comparator = read_csv(config.comparator_file)
-        if not (incremental_update and comparator.empty):
-            validate_comparator_file(config.comparator_file, config.comparator_method_column,
-                                     config.comparator_prediction_column,
-                                     config.comparator_methods, config.comparator_columns)
-        for column in ("cutoff", "reference_date", "report_date", "target_date"):
-            if column in comparator:
-                comparator[column] = pd.to_datetime(comparator[column])
-        merge_keys = [key for key in KEYS if key in comparator]
-        template = config.comparator_quantile_template
-        for output_name, source_name in config.comparator_methods.items():
-            selected = comparator[comparator[config.comparator_method_column].eq(source_name)]
-            wanted = {config.comparator_prediction_column: output_name}
-            # DelphiRF owns the inverse transformation and emits both scales.
-            # Keep the paired working-scale columns alongside the public raw
-            # predictions; AutoDelphiRF must not reconstruct model outputs.
-            if "prediction_working" in selected.columns:
-                wanted["prediction_working"] = f"{output_name}_working"
-            if template:
-                # Rename the file's quantile columns into this method's own
-                # namespace so several comparators can each carry a full
-                # distribution without colliding.
-                missing = [template.format(tau=tau) for tau in ROUTED_TAUS
-                           if template.format(tau=tau) not in selected.columns]
-                if missing:
-                    raise ValueError(
-                        f"comparator '{source_name}' declares comparator_quantile_template "
-                        f"{template!r} but is missing {missing}")
-                wanted.update({template.format(tau=tau): f"{output_name}_tau{tau:g}"
-                               for tau in ROUTED_TAUS})
-                working_quantiles = {
-                    f"{template.format(tau=tau)}_working":
-                    f"{output_name}_tau{tau:g}_working"
-                    for tau in ROUTED_TAUS
-                }
-                present_working = {source: destination
-                                   for source, destination in working_quantiles.items()
-                                   if source in selected.columns}
-                if present_working and len(present_working) != len(working_quantiles):
-                    raise ValueError(
-                        f"comparator '{source_name}' has an incomplete set of working-scale "
-                        "quantile columns")
-                wanted.update(present_working)
-            values = selected[merge_keys + list(wanted)].rename(columns=wanted)
-            # Each method keeps its own availability pattern. Taking an inner
-            # intersection here would let one failed method erase valid
-            # predictions from every other method for that case.
-            wide = wide.merge(values, on=merge_keys, how="left", validate="one_to_one")
-        needed = list(config.comparator_columns.values())
-        if needed:
-            values = comparator[merge_keys + needed].drop_duplicates()
-            wide = wide.merge(values, on=merge_keys, how="left", validate="one_to_one")
-        record_stage("external_comparator_ingestion", stage)
-    stage = perf_counter()
-    long = standardize_predictions(wide, config)
-    # A failed model forecast is recorded as unavailable (model_available False,
-    # no prediction), in the ledger as everywhere else. Its case is issued once
-    # and never forecast again by a later update.
-    record_stage("standardize_predictions", stage)
+    params = forecast_params(config, schedule, resolved)
+    wide, long, timing = issue_forecasts(
+        cases, prepared, schedule, config, params, should_stop=should_stop,
+        record_stage=record_stage, began=stage, allow_empty_comparator=incremental_update)
     stage = perf_counter()
     scored_long = long[long.truth.notna()].copy()
     if not post_assessment:

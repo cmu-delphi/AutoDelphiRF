@@ -51,7 +51,8 @@ def test_county_mode_gives_the_same_results(tmp_path):
                                        "temporal_resolution": "daily"}
     config = load_dataset_config(work / "county.json")
     on = tmp_path / "on" / "results"
-    run_pipeline(replace(config, output_dir=on, county_mode="on"))
+    # The whole-triangle county path (the chunked backtest, its default, is tested in test_county_backtest).
+    run_pipeline(replace(config, output_dir=on, county_mode="on", chunked_backtest=False))
     manifest = json.loads((on / "run_manifest.json").read_text())
     assert manifest["county_mode"]["active"] is True
     assert not (on / "stage2_states").exists()
@@ -86,7 +87,7 @@ def test_batched_delphirf_fits_give_the_same_forecasts(tmp_path, monkeypatch):
     monkeypatch.setattr(batched_fit, "fit_in_batches", recording)
     monkeypatch.setattr(county_mode, "FIT_BATCH_ROWS", 1_500)
     batched = tmp_path / "batched" / "results"
-    run_pipeline(replace(config, output_dir=batched, county_mode="on"))
+    run_pipeline(replace(config, output_dir=batched, county_mode="on", chunked_backtest=False))
     assert runs and max(r["batches"] for r in runs) > 2
     keys = ["method", "fold", "geo_value", "reference_date", "report_date", "lag"]
     a = pd.read_csv(plain / "predictions.csv.gz").sort_values(keys).reset_index(drop=True)
@@ -94,3 +95,5 @@ def test_batched_delphirf_fits_give_the_same_forecasts(tmp_path, monkeypatch):
     pd.testing.assert_frame_equal(a, b)
     for name in ("revroute_pools_by_quantile.csv", "revroute_pool_summary.csv"):
         assert (plain / name).read_bytes() == (batched / name).read_bytes(), name
+    # Each origin's batch inputs are temporary: removed once its forecasts are assembled.
+    assert not list(batched.rglob("*.batches"))

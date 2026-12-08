@@ -10,7 +10,10 @@ identical results:
 * stage-2 pool states in memory-mapped files in the run's output folder (removed when stage 2 ends);
 * the backtest one origin at a time (``backtest_by_origin``);
 * each origin's DelphiRF pool fits in batches of about ``FIT_BATCH_ROWS`` triangle rows, ``FIT_BATCH_WORKERS``
-  R processes at a time, each loading only its fits' rows (``models.batched_fit``).
+  R processes at a time, each loading only its fits' rows (``models.batched_fit``);
+* by default (``chunked_backtest``), ``run``'s backtest never loads the whole triangle: each origin from a
+  slice of the prepared files, the assessment location chunk by location chunk
+  (``workflow.county_backtest``).
 
 Settings that change results -- selective stage 2 and the rounding resolution of the pool targets -- are
 never switched on by county mode; they stay explicit settings.

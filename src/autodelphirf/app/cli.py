@@ -430,8 +430,10 @@ def command_run(arguments: argparse.Namespace) -> int:
         print(f"\nInput diagnosis written to {config.output_dir / 'diagnostics'}")
         return 0
     if arguments.no_post_assessment:
-        print(f"\nDone. Evaluated predictions: {config.output_dir / 'predictions.csv.gz'} "
-              "(post-assessment skipped)")
+        evaluated = config.output_dir / "predictions.csv.gz"
+        if not evaluated.is_file():     # the chunked backtest (county mode) writes them by location chunk
+            evaluated = config.output_dir / "predictions_by_location"
+        print(f"\nDone. Evaluated predictions: {evaluated} (post-assessment skipped)")
         return 0
     print(f"\nDone. Results: {config.output_dir}")
     return 0

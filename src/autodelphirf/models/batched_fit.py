@@ -8,8 +8,9 @@ unchanged R script with batch flags (see the header of ``train_delphirf.R``). Th
 assembled once with the same assembly R uses (``assemble_delphirf_parts.R``). Forecasts are identical to the
 one-process fit.
 
-Planning reads one location file at a time. For each task (location, lag) it counts the training and test
-rows of this origin exactly as ``train_delphirf.R`` selects them, and it groups each quantile's pools into
+Planning reads the prepared files (``PREP_WORKERS`` processes, one file each at a time). For each task
+(location, lag) it counts the training and test rows of this origin exactly as ``train_delphirf.R`` selects
+them, and it groups each quantile's pools into
 fits as R does: a fit is a distinct set of learned members; a test task missing from a quantile's partition
 is served by the pool of the same location's nearest lag (first row on ties), or of the nearest lag overall
 for a new location. A fit loads its members and the tasks it serves. A fit with fewer than 10 member
@@ -18,15 +19,17 @@ lags; one that may widen to all rows goes to a batch that loads everything. The 
 never vary over the triangle's genuine rows are screened here once, as R would over the whole triangle.
 
 After assembly, every test row of the origin must be forecast, recorded as dropped, or belong to a fit
-recorded as failed; otherwise the run stops.
+recorded as failed; otherwise the run stops. The batch folder is then removed.
 """
 from __future__ import annotations
 
 import gzip
 import json
 import re
+import shutil
 import subprocess
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
@@ -38,6 +41,10 @@ from ..core.resources import resource_path
 
 #: R's rule: a fit with fewer member training rows widens to its lags.
 MIN_FIT_ROWS = 10
+#: Processes that scan the prepared files and write the batch inputs (one file each at a time).
+PREP_WORKERS = 4
+#: gzip level of the batch input files: R reads their text, which is the same at any level.
+BATCH_INPUT_GZIP_LEVEL = 1
 REVROUTE = "RevRoute DelphiRF"
 _CALENDAR = re.compile(r"_(ref|issue)$")
 
@@ -46,7 +53,8 @@ def _flag(command, name, default=None):
     return command[command.index(name) + 1] if name in command else default
 
 
-def _read_lines(path: Path) -> list[str]:
+def read_lines(path: Path) -> list[str]:
+    """A text file's lines (gzipped or not), without line endings: the header and one line per row."""
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", newline="") as f:
         lines = f.read().split("\n")
@@ -88,48 +96,69 @@ class _Origin:
         self.target_column = str(row.target_column)
 
 
-def _scan(files, origin: _Origin, genuine_training: bool, genuine_testing: bool, weekday_groups: dict):
+def _scan_file(path: Path, origin: _Origin, genuine_training: bool, genuine_testing: bool, weekday_groups: dict):
+    """One prepared file: per task (all rows, training rows, test rows), in first-seen order; per calendar
+    indicator, at most two distinct non-missing values over its genuine rows."""
+    d = pd.read_csv(path, dtype={"geo_value": str}, low_memory=False)
+    if "geo_value" not in d:
+        d["geo_value"] = path.name.split(".")[0]
+    report = pd.to_datetime(d["report_date"]); target = pd.to_datetime(d["target_date"])
+    finite = np.isfinite(pd.to_numeric(d["value_7dav"], errors="coerce").to_numpy(float))
+    genuine = d["genuine_event"].astype("boolean").fillna(False).to_numpy(bool) \
+        if "genuine_event" in d else np.zeros(len(d), bool)
+    tr = ((report < origin.next_cutoff) & (report <= origin.cutoff) & (target <= origin.cutoff)
+          & (target > origin.cutoff - pd.Timedelta(days=origin.training_days))
+          & d[origin.target_column].notna()).to_numpy() & finite
+    te = ((report >= origin.cutoff) & (report < origin.next_cutoff)).to_numpy() & finite
+    if genuine_training:
+        tr &= genuine
+    if genuine_testing:
+        te &= genuine
+    counts = pd.DataFrame({"g": d["geo_value"].astype(str).to_numpy(), "l": d["lag"].astype(int).to_numpy(),
+                           "tr": tr.astype(np.int64), "te": te.astype(np.int64)}) \
+        .groupby(["g", "l"], sort=False).agg(n=("tr", "size"), tr=("tr", "sum"), te=("te", "sum"))
+    tasks = [((str(g), int(lag)), int(n), int(a), int(b)) for (g, lag), n, a, b in
+             zip(counts.index, counts["n"].to_numpy(), counts["tr"].to_numpy(), counts["te"].to_numpy())]
+    g_rows = d[genuine]
+    columns = {c: g_rows[c] for c in d.columns if _CALENDAR.search(c)}
+    for group, members in (weekday_groups or {}).items():
+        for axis in ("ref", "issue"):
+            sources = [f"{m}_{axis}" for m in members]
+            if all(s in g_rows for s in sources):
+                block = g_rows[sources].apply(pd.to_numeric, errors="coerce")
+                columns[f"{group}_{axis}"] = (block.sum(axis=1, min_count=len(sources)) > 0).astype(float) \
+                    .where(block.notna().all(axis=1))
+    # Two distinct values decide that an indicator varies; the first two of each file are enough.
+    values = {c: pd.to_numeric(v, errors="coerce").dropna().unique().tolist()[:2] for c, v in columns.items()}
+    return tasks, values
+
+
+def _scan(files, origin: _Origin, genuine_training: bool, genuine_testing: bool, weekday_groups: dict,
+          workers: int = 1):
     """Per task: all rows, training rows and test rows of this origin; per lag: tasks; and the calendar
     indicators constant over the genuine rows of every file."""
     rows, train, test = defaultdict(int), defaultdict(int), defaultdict(int)
     tasks_at_lag = defaultdict(set)
     seen = {}               # calendar column -> set of distinct non-missing values (at most 2 kept)
-    for path in files:
-        d = pd.read_csv(path, dtype={"geo_value": str}, low_memory=False)
-        if "geo_value" not in d:
-            d["geo_value"] = path.name.split(".")[0]
-        report = pd.to_datetime(d["report_date"]); target = pd.to_datetime(d["target_date"])
-        finite = np.isfinite(pd.to_numeric(d["value_7dav"], errors="coerce").to_numpy(float))
-        genuine = d["genuine_event"].astype("boolean").fillna(False).to_numpy(bool) \
-            if "genuine_event" in d else np.zeros(len(d), bool)
-        tr = ((report < origin.next_cutoff) & (report <= origin.cutoff) & (target <= origin.cutoff)
-              & (target > origin.cutoff - pd.Timedelta(days=origin.training_days))
-              & d[origin.target_column].notna()).to_numpy() & finite
-        te = ((report >= origin.cutoff) & (report < origin.next_cutoff)).to_numpy() & finite
-        if genuine_training:
-            tr &= genuine
-        if genuine_testing:
-            te &= genuine
-        keys = list(zip(d["geo_value"].astype(str), d["lag"].astype(int)))
-        for k, a, b in zip(keys, tr, te):
-            rows[k] += 1; train[k] += int(a); test[k] += int(b)
-        for g, lag in set(keys):
-            tasks_at_lag[lag].add((g, lag))
-        g_rows = d[genuine]
-        columns = {c: g_rows[c] for c in d.columns if _CALENDAR.search(c)}
-        for group, members in (weekday_groups or {}).items():
-            for axis in ("ref", "issue"):
-                sources = [f"{m}_{axis}" for m in members]
-                if all(s in g_rows for s in sources):
-                    block = g_rows[sources].apply(pd.to_numeric, errors="coerce")
-                    columns[f"{group}_{axis}"] = (block.sum(axis=1, min_count=len(sources)) > 0).astype(float) \
-                        .where(block.notna().all(axis=1))
-        for c, values in columns.items():
+    args = (origin, genuine_training, genuine_testing, weekday_groups)
+    for tasks, values in _map_files(_scan_file, files, args, workers):
+        for k, n, a, b in tasks:
+            rows[k] += n; train[k] += a; test[k] += b
+            tasks_at_lag[k[1]].add(k)
+        for c, v in values.items():
             s = seen.setdefault(c, set())
             if len(s) < 2:
-                s.update(pd.to_numeric(values, errors="coerce").dropna().unique().tolist()[:2])
+                s.update(v)
     constant = sorted(c for c, s in seen.items() if len(s) < 2)
     return rows, train, test, tasks_at_lag, constant
+
+
+def _map_files(function, files, args, workers: int):
+    """``function(path, *args)`` for each file, in file order; in ``workers`` processes when more than one."""
+    if int(workers) <= 1 or len(files) <= 1:
+        return [function(path, *args) for path in files]
+    with ProcessPoolExecutor(max_workers=min(int(workers), len(files))) as pool:
+        return list(pool.map(function, files, *[[a] * len(files) for a in args]))
 
 
 def _fits(pools: pd.DataFrame, test_tasks: set):
@@ -156,14 +185,14 @@ def _fits(pools: pd.DataFrame, test_tasks: set):
     return list(fits.values())
 
 
-def plan(command, config, fold: int, pools_path: Path, batch_rows: int):
+def plan(command, config, fold: int, pools_path: Path, batch_rows: int, workers: int = 1):
     """Batches of fits, each with the tasks it loads; the constant calendar indicators; expected tests."""
     files = triangle_files(Path(command[2]))
     origin = _Origin(Path(command[4]), fold)
     weekday_groups = json.loads(_flag(command, "--weekdays-json", "{}") or "{}")
     rows, train, test, tasks_at_lag, constant = _scan(
         files, origin, getattr(config, "genuine_training", True), getattr(config, "genuine_testing", True),
-        weekday_groups)
+        weekday_groups, workers)
     pools = pd.read_csv(pools_path, dtype={"geo_value": str})
     pools = pools[pd.to_datetime(pools.cutoff) == origin.cutoff].copy()
     pools["lag"] = pools.lag.astype(int)
@@ -199,29 +228,39 @@ def plan(command, config, fold: int, pools_path: Path, batch_rows: int):
     return {"files": files, "batches": batches, "constant": constant, "test": test, "origin": origin}
 
 
-def _write_inputs(files, batches, root: Path):
+def _write_file(path: Path, wanted: list, root: Path) -> None:
+    """One prepared file's rows for each batch that loads any of them, as verbatim lines."""
+    d = pd.read_csv(path, usecols=lambda c: c in ("geo_value", "lag"), dtype={"geo_value": str})
+    geo = d["geo_value"].astype(str).to_numpy() if "geo_value" in d else np.full(len(d), path.name.split(".")[0])
+    if not any(w.keys() & set(pd.unique(geo)) for w in wanted):
+        return
+    code, tasks = pd.factorize(pd.MultiIndex.from_arrays([geo, d["lag"].astype(int).to_numpy()]), sort=False)
+    lines = None
+    for i, w in enumerate(wanted):
+        take = np.fromiter((lag in w.get(g, ()) for g, lag in tasks), bool, len(tasks))
+        if not take.any():
+            continue
+        if lines is None:
+            lines = read_lines(path)
+            body = np.asarray(lines[1:], dtype=object)
+        text = "\n".join([lines[0]] + body[np.flatnonzero(take[code])].tolist()) + "\n"
+        target = root / f"batch_{i:03d}" / "prepared" / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix == ".gz":
+            with gzip.open(target, "wt", newline="", compresslevel=BATCH_INPUT_GZIP_LEVEL) as f:
+                f.write(text)
+        else:
+            with open(target, "w", newline="") as f:
+                f.write(text)
+
+
+def _write_inputs(files, batches, root: Path, workers: int = 1):
     """Each batch's prepared folder: the rows of its tasks, verbatim lines of the prepared files."""
     wanted = [defaultdict(set) for _ in batches]          # batch -> location -> lags
     for i, b in enumerate(batches):
         for g, lag in b["load"]:
             wanted[i][g].add(lag)
-    for path in files:
-        lines = None
-        for i, b in enumerate(batches):
-            if lines is None:
-                lines = _read_lines(path)
-                d = pd.read_csv(path, usecols=lambda c: c in ("geo_value", "lag"), dtype={"geo_value": str})
-                geo = d["geo_value"].astype(str).to_numpy() if "geo_value" in d else \
-                    np.full(len(d), path.name.split(".")[0])
-                lag = d["lag"].astype(int).to_numpy()
-            keep = [j for j in range(len(lag)) if lag[j] in wanted[i].get(geo[j], ())]
-            if not keep:
-                continue
-            target = root / f"batch_{i:03d}" / "prepared" / path.name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            opener = gzip.open if path.suffix == ".gz" else open
-            with opener(target, "wt", newline="") as f:
-                f.write("\n".join([lines[0]] + [lines[j + 1] for j in keep]) + "\n")
+    _map_files(_write_file, files, ([dict(w) for w in wanted], Path(root)), workers)
 
 
 def _pairs_frame(fits):
@@ -237,10 +276,10 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
     work = output.parent / f"{output.name}.batches"
     work.mkdir(parents=True, exist_ok=True)
     began = perf_counter()
-    p = plan(command, config, fold, Path(pools), int(batch_rows))
+    p = plan(command, config, fold, Path(pools), int(batch_rows), PREP_WORKERS)
     batches = p["batches"]
     (work / "constant_calendar.txt").write_text("".join(f"{c}\n" for c in p["constant"]))
-    _write_inputs(p["files"], batches, work)
+    _write_inputs(p["files"], batches, work, PREP_WORKERS)
     jobs = []
     for i, b in enumerate(batches):
         bdir = work / f"batch_{i:03d}"
@@ -254,8 +293,7 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
                 "--batch-complete", "true" if b["complete"] else "false"]
         jobs.append((i, cmd, log_dir / f"{output.name}.batch_{i:03d}.log"))
     log_dir.mkdir(parents=True, exist_ok=True)
-    running, done = [], []
-    pending = list(jobs)
+    running, pending = [], list(jobs)
     while pending or running:
         while pending and len(running) < max(1, int(workers)):
             i, cmd, log = pending.pop(0)
@@ -267,7 +305,6 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
             for _, other, h, _ in running:
                 other.kill(); h.close()
             raise RuntimeError(f"DelphiRF batch {i} failed (Rscript exit {rc}); R output: {log}")
-        done.append(i)
     parts = [str(work / f"batch_{i:03d}" / "raw_parts.rds") for i in range(len(batches))]
     taus = _flag(command, "--taus", "0.5")
     rscript = command[0]
@@ -283,6 +320,9 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
     _merge_side_files(work, len(batches), output, p["origin"], seconds)
     _check_coverage(output, p["test"], Path(str(output) + ".dropped_test_rows.csv"),
                     Path(str(output) + ".fit_failures.csv"))
+    # The batch inputs and raw parts are temporary (as large as several copies of the origin's rows); the
+    # origin's outputs are complete. A failed origin keeps them for inspection.
+    shutil.rmtree(work)
     return {"batches": len(batches), "fits": sum(len(b["fits"]) for b in batches),
             "widened_fits": sum(f["fallback"] for b in batches for f in b["fits"]),
             "complete_batch": any(b["complete"] for b in batches),

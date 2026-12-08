@@ -239,6 +239,7 @@ def _task_medians(cases, cache, target_lag, value_column, stage_gap, episode_key
     stages = [float(v) for v in med_stage]
     return tasks, rowsets, raw_profiles, trajectories, stages
 
+
 def assemble_task_geometry(parts) -> TaskGeometry | None:
     """One ``TaskGeometry`` from the task summaries of disjoint sets of locations (``task_summaries``).
 

@@ -34,6 +34,19 @@ def primary_comparison_pairs(methods: dict[str, str]) -> tuple[list[tuple[str, s
     return point_pairs, distribution_pairs
 
 
+def pair_differences(data: pd.DataFrame, metric: str, left: str, right: str, *,
+                     key: list[str] = DEFAULT_KEY):
+    """Per-case ``left - right`` differences of ``metric``, sorted by ``key`` (``key`` columns and
+    ``difference``), or None when a method is absent or no case has both."""
+    pivot = data.pivot_table(index=key, columns="method", values=metric, aggfunc="first")
+    if left not in pivot or right not in pivot:
+        return None
+    pivot = pivot.dropna(subset=[left, right])
+    if pivot.empty:
+        return None
+    return (pivot[left] - pivot[right]).reset_index(name="difference")
+
+
 def bootstrap(data: pd.DataFrame, subset: str, point_pairs: list[tuple[str, str]],
               distribution_pairs: list[tuple[str, str]], *, reps: int | None = None, seed: int = 8,
               key: list[str] = DEFAULT_KEY, episode_column: str = "reference_date") -> pd.DataFrame:
@@ -44,18 +57,24 @@ def bootstrap(data: pd.DataFrame, subset: str, point_pairs: list[tuple[str, str]
     ``data`` must be a long prediction table with columns ``method``,
     ``absolute_error``, ``wis_reporting``, and every column in ``key``.
     """
+    return bootstrap_from_differences(
+        lambda metric, left, right: pair_differences(data, metric, left, right, key=key),
+        subset, point_pairs, distribution_pairs, reps=reps, seed=seed, episode_column=episode_column)
+
+
+def bootstrap_from_differences(differences, subset: str, point_pairs: list[tuple[str, str]],
+                               distribution_pairs: list[tuple[str, str]], *, reps: int | None = None,
+                               seed: int = 8, episode_column: str = "reference_date") -> pd.DataFrame:
+    """:func:`bootstrap` given ``differences(metric, left, right)``: the :func:`pair_differences`
+    table (rows in ``key`` order), or None. The chunked backtest assembles it from location chunks."""
     reps = DEFAULT_REPS if reps is None else reps
     rng = np.random.default_rng(seed)
     rows = []
     for metric, pairs in (("absolute_error", point_pairs), ("wis_reporting", distribution_pairs)):
         for left, right in pairs:
-            pivot = data.pivot_table(index=key, columns="method", values=metric, aggfunc="first")
-            if left not in pivot or right not in pivot:
+            diff = differences(metric, left, right)
+            if diff is None or diff.empty:
                 continue
-            pivot = pivot.dropna(subset=[left, right])
-            if pivot.empty:
-                continue
-            diff = (pivot[left] - pivot[right]).reset_index(name="difference")
             cluster = diff.groupby(episode_column)["difference"].agg(["sum", "size"])
             if cluster.empty:
                 continue

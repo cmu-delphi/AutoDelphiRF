@@ -196,27 +196,17 @@ in `tutorials/r-interface.qmd` is maintained by hand in the same way.
   any rendering error, and checks internal links and anchors; external links are checked without
   failing the build;
 - on pushes to `main` and on manual runs from `main`, it deploys `website/_site/` to GitHub Pages;
-- while a preview branch is configured (`PREVIEW_BRANCH`, currently
-  `feature/documentation-website`), pushes to that branch also deploy. GitHub Pages has one site per
-  repository, so a preview deployment replaces the published site; preview builds carry a
-  `noindex, nofollow` robots tag and a disallow-all `robots.txt`. To end the preview, remove the
-  branch from `on.push.branches`, `PREVIEW_BRANCH`, the deploy job's condition, and the
-  `github-pages` environment's allowed branches;
 - it uses read-only repository permissions, and only the deployment job receives `pages: write`
   and `id-token: write`.
 
 ### Repository settings required for deployment
 
-GitHub Pages for this repository currently uses the legacy "Deploy from a branch" source
-(`dev`, folder `/docs`), which publishes `demo.html`. To deploy the website, a repository
-administrator must:
+Deployment needs two repository settings, made once by an administrator:
 
-1. Open **Settings → Pages** and set **Source** to **GitHub Actions**.
-2. Under **Settings → Environments → github-pages**, allow deployments from `main` (the default
+1. **Settings → Pages → Source** set to **GitHub Actions**.
+2. **Settings → Environments → github-pages** allowing deployments from `main` (the default
    rule created by GitHub allows the default branch).
-3. Merge the website into `main`, or run the workflow manually on `main`.
 
-The build copies `docs/demo.html` to `demo.html` in the site, so the existing demonstration
-address <https://cmu-delphi.github.io/AutoDelphiRF/demo.html> keeps working after the switch.
-Between changing the setting and the first successful deployment, the site is unavailable. No
-custom domain or paid service is needed.
+The build copies `docs/demo.html` to `demo.html` in the site, so the demonstration stays at
+<https://cmu-delphi.github.io/AutoDelphiRF/demo.html>. No custom domain or paid service is
+needed.

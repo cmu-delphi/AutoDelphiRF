@@ -1,11 +1,7 @@
 name: Documentation website
 
 # Builds the Quarto website in website/ on pull requests and pushes, and
-# deploys it to GitHub Pages from main, or from the preview branch named in
-# PREVIEW_BRANCH (on push or a manual run). A preview deployment replaces the
-# repository's single Pages site and is marked noindex. To end the preview,
-# delete the branch from the `on.push.branches` list, PREVIEW_BRANCH, and the
-# github-pages environment's allowed branches.
+# deploys it to GitHub Pages from main (on push or a manual run).
 # Deployment requires Settings -> Pages -> Source: "GitHub Actions"; see
 # website/developers/index.qmd ("Repository settings required for deployment").
 
@@ -19,7 +15,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/website.yml"
   push:
-    branches: [main, dev, feature/documentation-website]
+    branches: [main, dev]
     paths:
       - "website/**"
       - "src/**"
@@ -39,7 +35,6 @@ concurrency:
 env:
   QUARTO_VERSION: "1.5.57"
   PYTHON_VERSION: "3.10"
-  PREVIEW_BRANCH: feature/documentation-website
 
 jobs:
   build:
@@ -85,34 +80,15 @@ jobs:
             website/_site
           fail: false
 
-      - name: Mark preview deployment as not indexable
-        if: github.event_name != 'pull_request' && github.ref_name == env.PREVIEW_BRANCH
-        shell: python
-        run: |
-          from pathlib import Path
-          site = Path("website/_site")
-          (site / "robots.txt").write_text("User-agent: *\nDisallow: /\n")
-          tag = '<meta name="robots" content="noindex, nofollow">'
-          for page in site.rglob("*.html"):
-              if "site_libs" in page.parts:
-                  continue
-              html = page.read_text(encoding="utf-8")
-              if tag not in html:
-                  page.write_text(html.replace("<head>", "<head>\n" + tag, 1), encoding="utf-8")
-
       - name: Upload Pages artifact
-        if: >-
-          github.event_name != 'pull_request' &&
-          (github.ref == 'refs/heads/main' || github.ref_name == env.PREVIEW_BRANCH)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
           path: website/_site
 
   deploy:
     needs: build
-    if: >-
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/main' || github.ref_name == 'feature/documentation-website')
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       pages: write

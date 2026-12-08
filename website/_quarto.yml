@@ -20,7 +20,7 @@ project:
     - "!about/index.qmd"
   resources:
     - assets/
-    - data/explorer/forecast_explorer.json
+    - data/explorer/forecasts.json
 
 execute:
   # Figures and tables are computed at render time from synthetic data or the

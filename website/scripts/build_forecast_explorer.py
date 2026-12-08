@@ -4,10 +4,10 @@ The figure steps through every forecast that the primary method
 (RevRoute-DelphiRF, ``delphirf``) issued for one location in a completed run.
 This script reduces that run's ``predictions.csv.gz`` to a compact JSON file:
 
-* ``issues``: for each issue (report) date, one row per reporting lag with the
+* ``issues``: for each report date on which forecasts were issued, one row per reporting lag with the
   provisional value and the forecast quantiles;
-* ``eventual``: the value at the target lag of each reference date, stored once
-  (it does not depend on the issue date);
+* ``targets``: the value at the target lag of each reference date, stored once
+  (it does not depend on the report date);
 * ``reassessment_by_age``: the run's ``reassessment_by_age.csv`` (flag
   precision, false omission rate, and sensitivity by days since issue, with
   bootstrap intervals);
@@ -19,7 +19,7 @@ From the repository root, with AutoDelphiRF and DelphiRF installed:
 
     autodelphirf run --raw-config website/data/explorer/run_config.json
     python website/scripts/build_forecast_explorer.py \
-        autodelphirf_work/explorer/results website/data/explorer/forecast_explorer.json \
+        autodelphirf_work/explorer/results website/data/explorer/forecasts.json \
         --geo synthetic --unit percent --delphirf-ref "cmu-delphi/DelphiRF@refactor-clean (commit <sha>)"
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ def main() -> None:
             "date": report_date.strftime("%Y-%m-%d"),
             "rows": group[["lag", "provisional_value", *QUANTILES]].values.tolist(),
         })
-    eventual = (rows.dropna(subset=["truth"]).drop_duplicates("reference_date")
+    targets = (rows.dropna(subset=["truth"]).drop_duplicates("reference_date")
                 .sort_values("reference_date"))
     by_age = pd.read_csv(arguments.results / "reassessment_by_age.csv")
     by_age_fields = ["age", "n", "base", "flag_rate", "precision", "prec_lo", "prec_hi",
@@ -84,8 +84,8 @@ def main() -> None:
         "target_lag": int((rows.target_date - rows.reference_date).dt.days.iloc[0]),
         "row_fields": ["lag", "provisional_value", *QUANTILES],
         "issues": issues,
-        "eventual": [[d.strftime("%Y-%m-%d"), v]
-                     for d, v in zip(eventual.reference_date, eventual.truth)],
+        "targets": [[d.strftime("%Y-%m-%d"), v]
+                    for d, v in zip(targets.reference_date, targets.truth)],
         "reassessment_by_age": {
             "fields": by_age_fields,
             "rows": by_age[by_age_fields].round(4).values.tolist(),
@@ -101,7 +101,7 @@ def main() -> None:
     }
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     arguments.output.write_text(json.dumps(payload, separators=(",", ":")) + "\n")
-    print(f"Wrote {len(issues)} issue dates and {len(eventual)} target values to {arguments.output}")
+    print(f"Wrote {len(issues)} report dates and {len(targets)} target values to {arguments.output}")
 
 
 if __name__ == "__main__":

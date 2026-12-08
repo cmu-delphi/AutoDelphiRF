@@ -118,7 +118,7 @@ less often. @fig-reassessment-by-age shows this for the synthetic example.
 
 ```{ojs}
 //| echo: false
-explorerData = FileAttachment("../data/explorer/forecast_explorer.json").json()
+explorerData = FileAttachment("../data/explorer/forecasts.json").json()
 ```
 
 To list the flagged forecasts of the latest report date, for example:

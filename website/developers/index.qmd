@@ -111,8 +111,8 @@ few minutes. `website/_site/` and `website/.quarto/` are build outputs and are n
 | `scripts/copy_demo.py` | Post-render: copies `docs/demo.html` to `_site/demo.html`. |
 | `scripts/check_links.py` | Checks internal links and anchors in `_site/`. |
 | `data/tutorial/` | Committed summary tables of the end-to-end tutorial run. |
-| `data/explorer/` | Interactive homepage figure: `run_config.json` (the run) and `forecast_explorer.json` (its forecasts and reassessment summary), drawn by Observable JavaScript (`{ojs}` cells) in `index.qmd`. |
-| `scripts/make_synthetic_archive.py`, `scripts/build_forecast_explorer.py` | Run manually: generate the synthetic archive for the homepage figure, and reduce its run to `data/explorer/forecast_explorer.json`. |
+| `data/explorer/` | Interactive homepage figure: `run_config.json` (the run) and `forecasts.json` (its forecasts and reassessment summary), drawn by Observable JavaScript (`{ojs}` cells) in `index.qmd`. |
+| `scripts/make_synthetic_archive.py`, `scripts/build_forecast_explorer.py` | Run manually: generate the synthetic archive for the homepage figure, and reduce its run to `data/explorer/forecasts.json`. |
 
 `reference/cli.qmd` and `reference/python-api.qmd` are regenerated on every render and are not
 committed (they are listed in `website/.gitignore`); edit the generator scripts or the source
@@ -136,7 +136,7 @@ archive's random variation. To regenerate it:
 python website/scripts/make_synthetic_archive.py autodelphirf_work/explorer/synthetic_archive.csv
 autodelphirf run --raw-config website/data/explorer/run_config.json
 python website/scripts/build_forecast_explorer.py \
-  autodelphirf_work/explorer/results website/data/explorer/forecast_explorer.json \
+  autodelphirf_work/explorer/results website/data/explorer/forecasts.json \
   --geo synthetic --unit percent --delphirf-ref "cmu-delphi/DelphiRF@refactor-clean (commit <sha>)"
 ```
 

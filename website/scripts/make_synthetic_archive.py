@@ -9,19 +9,19 @@ taken from the example archive.
 * Values at the target lag (60 days) follow a low baseline with a modest spring
   rise and two epidemic waves (August 2021 and January 2022), smooth day-to-day
   noise, and a mild reference-weekday effect.
-* Earlier releases follow a revision pattern estimated from the checked-in
+* Earlier reports follow a revision pattern estimated from the checked-in
   example archive (``examples/my_archive.csv``), using every reference
-  date with a complete set of releases at lags 0-60 and the ratio of the value
+  date with a complete set of reports at lags 0-60 and the ratio of the value
   reported at each lag to the value at lag 60:
 
   - a completeness curve: the median ratio at each lag, made non-decreasing
     (about 72% of the target value in the first days, 96% after a week);
-  - a reference-weekday effect on early releases: the median deviation of each
+  - a reference-weekday effect on early reports: the median deviation of each
     weekday's early ratios (Sunday reference dates, for example, are first
     reported much less completely);
   - a dependence on the epidemic trend: for each lag, the slope of the log
     ratio on the 7-day log growth of the target values (within each
-    location). Early releases are less complete while values rise and more
+    location). Early reports are less complete while values rise and more
     complete while they fall, so provisional values lag behind turning points;
   - a slow drift of the whole pattern over time: on each calendar date, the
     31-day rolling median of the residuals (after the effects above) at each
@@ -30,7 +30,7 @@ taken from the example archive.
     changes;
   - random variation whose spread at each lag is a fixed fraction
     (``NOISE_SCALE``) of the example archive's robust spread, shared across the
-    releases of a reference date and correlated between neighbouring dates.
+    reports of a reference date and correlated between neighbouring dates.
 
   The pattern is therefore systematic, as in the example archive, but less noisy.
 
@@ -73,7 +73,7 @@ def example_revision_ratios(path: Path) -> tuple[pd.DataFrame, pd.Series]:
 def revision_pattern(ratios: pd.DataFrame, target: pd.Series
                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, pd.DataFrame]:
     """Completeness curve, robust log spread by lag, weekday effect on early
-    releases, slope of the log ratio on 7-day log growth by lag, and the drift
+    reports, slope of the log ratio on 7-day log growth by lag, and the drift
     of the pattern over calendar time (dates x lags)."""
     log_ratios = np.log(ratios)
     completeness = np.exp(log_ratios.median()).to_numpy()
@@ -146,7 +146,7 @@ def main() -> None:
     growth = np.concatenate([np.zeros(7), log_level[7:] - log_level[:-7]])
 
     # Log-scale revision factor for each (reference date, lag): the completeness
-    # curve, a weekday effect that fades as releases complete, the trend effect,
+    # curve, a weekday effect that fades as reports complete, the trend effect,
     # the drift of the example pattern on the same calendar dates (zero outside them),
     # and noise made of
     # a component shared across lags (correlated between neighbouring dates)

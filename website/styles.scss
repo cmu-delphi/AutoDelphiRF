@@ -119,7 +119,7 @@ figure.figure, .quarto-figure {
   margin-top: 1.25rem;
   margin-bottom: 1.5rem;
 }
-.figure-caption, figcaption {
+figcaption {
   color: #4a5563;
   font-size: 0.9rem;
 }
@@ -176,16 +176,22 @@ figure.figure, .quarto-figure {
   padding-left: 0.75rem;
   margin: 1.25rem 0 1.75rem 0;
 }
-// Homepage workflow: four selectable stages with a details panel.
 // Homepage workflow. Follows delphidocs: white ground, 2px Berkeley-blue rules
 // (as under the navbar, above the footer, and beside the table of contents),
 // serif headings, skibo-red accents, and the template's 10% skibo-red hover.
 .wf { margin: 1rem 0 2rem 0; }
+// The stage cards stay pinned below the navbar while a stage is read (index.qmd sets
+// --wf-top to the navbar's bottom edge, 0 while it is hidden).
 .wf-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.6rem;
   margin-bottom: 0.9rem;
+  position: sticky;
+  top: var(--wf-top, 0px);
+  z-index: 1020;
+  background: #fff;
+  transition: top 0.2s;
 }
 // Each stage is a card that looks clickable: tinted ground, border, shadow,
 // and a "Show details" cue that turns into "Showing" on the selected stage.
@@ -245,15 +251,7 @@ figure.figure, .quarto-figure {
 .wf-step[aria-selected="true"]::after { content: "Showing below \2193"; color: $delphi-skibo-red; }
 .wf-step[aria-selected="true"] .wf-num,
 .wf-step[aria-selected="true"] .wf-name { color: $delphi-skibo-red; }
-// The stage cards stay pinned below the navbar while a stage is read (index.qmd sets
-// --wf-top to the navbar's bottom edge, 0 while it is hidden) and shrink to a compact bar.
-.wf-steps {
-  position: sticky;
-  top: var(--wf-top, 0px);
-  z-index: 1020;
-  background: #fff;
-  transition: top 0.2s;
-}
+// While pinned (see .wf-steps above), the stage cards shrink to a compact bar.
 .wf-steps.is-stuck {
   padding: 0.45rem 0;
   border-bottom: 2px solid $delphi-berkeley-blue;
@@ -292,6 +290,7 @@ figure.figure, .quarto-figure {
   max-width: 900px;
   margin: 0.5rem 0;
   font-size: 0.9rem;
+  .wf-legend { justify-content: center; }
   .lag-slider-track { width: 100%; margin: 0.5rem 0; }
   .lag-slider { margin: 0; }
   .lag-cells {
@@ -350,7 +349,6 @@ figure.figure, .quarto-figure {
 .notation td:first-child { white-space: nowrap; }
 
 // Reference pages.
-.ref-signature pre { background: #f6f7f9; }
 .ref-badge {
   font-size: 0.72rem;
   font-weight: 700;
@@ -387,8 +385,6 @@ mjx-container[display="true"] {
   }
 }
 
-// Mermaid diagrams: keep labels legible rather than shrinking wide graphs.
-pre.mermaid, .mermaid-js { text-align: center; }
 
 // The homepage shows its own lede; its front-matter description is metadata only.
 body.home .quarto-title-block .description, body.home #title-block-header .description {
@@ -465,7 +461,7 @@ span.math.display { display: block; max-width: 100%; overflow-x: auto; overflow-
   .sw.line { height: 0; border-top: 2px solid; }
   .sw.median { border-color: $delphi-skibo-red; }
   .sw.provisional { border-top: 2px dashed $delphi-highlands-blue; }
-  .sw.eventual { border-color: $delphi-fg; }
+  .sw.target { border-color: $delphi-fg; }
   .sw.later { border-color: #b9c1cc; }
 }
 
@@ -483,4 +479,3 @@ svg.big-axis-labels [aria-label$="-axis label"] {
 .lag-panels .lag-panel { margin: 0; }
 .lag-panels .lag-panel-title { font-size: 0.85rem; color: #4a5563; margin-bottom: 0.15rem; }
 .lag-panels .lag-panel-title strong { color: $delphi-berkeley-blue; }
-.forecast-explorer.ra .ra-status-label { font-size: 0.82rem; font-weight: 600; color: $delphi-berkeley-blue; margin: 0.4rem 0 0 48px; }

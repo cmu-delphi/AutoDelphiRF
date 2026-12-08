@@ -68,7 +68,19 @@ downstream forecasting model. @fig-home-forecast shows such forecasts during two
 // RevRoute–DelphiRF forecasts for a synthetic archive with two waves
 // (website/data/explorer/; see scripts/make_synthetic_archive.py and
 // scripts/build_forecast_explorer.py).
-explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
+explorerData = FileAttachment("data/explorer/forecasts.json").json()
+```
+
+```{ojs}
+//| echo: false
+// Date helpers shared by the homepage figures. Each row of explorerData.issues[].rows is
+// [lag, provisional, q0.025, q0.1, q0.25, q0.5, q0.75, q0.9, q0.975].
+dates = ({
+  day: 864e5,
+  utc: s => new Date(s + "T00:00:00Z"),
+  iso: d => d.toISOString().slice(0, 10),
+  fmt: d3.utcFormat("%-d %b"),   // synthetic data: show day and month only, never a year
+})
 ```
 
 ```{ojs}
@@ -76,11 +88,8 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
 //| label: fig-home-forecast
 //| fig-cap: "Revision forecasts issued by AutoDelphiRF for a synthetic surveillance archive with two epidemic waves. The archive is synthetic: its revision pattern (how complete early reports are by reporting lag, weekday, and epidemic trend, and how that pattern drifted over time) is estimated from the example archive shipped with AutoDelphiRF, and every forecast shown is genuine AutoDelphiRF output computed with only the reports available on its report date. Drag the slider, or click or drag on the chart, to move the report date. On each report date the values reported so far (dashed blue) still differ from the targets, the values reported 60 days after each reference date (black; light grey for reference dates after the report date). The forecast quantiles (red) estimate those targets. Illustration only; not evidence of performance on real data."
 {
-  const day = 864e5;
-  const utc = s => new Date(s + "T00:00:00Z");
+  const {day, utc, fmt} = dates;
   const palette = {fg: "#172431", red: "#941120", blue: "#007BC0", navy: "#002676", later: "#b9c1cc"};
-  // Synthetic data: show day and month only, never a year.
-  const fmt = d3.utcFormat("%-d %b");
   const unit = explorerData.unit === "percent" ? "%" : "";
   const issues = explorerData.issues.map(d => ({
     date: utc(d.date),
@@ -88,36 +97,36 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
       lag, provisional, q025, q10, q25, q50, q75, q90, q975,
       reference_date: new Date(+utc(d.date) - lag * day)}))
   }));
-  const eventual = explorerData.eventual.map(([d, value]) => ({date: utc(d), value}));
-  const truthByDate = new Map(eventual.map(d => [+d.date, d.value]));
+  const targets = explorerData.targets.map(([d, value]) => ({date: utc(d), value}));
+  const truthByDate = new Map(targets.map(d => [+d.date, d.value]));
   // Start the axis on 1 June 2021, before the first wave, so both waves are shown in full.
   const x0 = new Date(Math.max(Date.UTC(2021, 5, 1),
-                               Math.min(+eventual[0].date, +issues[0].date - explorerData.target_lag * day)));
-  const x1 = new Date(Math.max(+issues[issues.length - 1].date, +eventual[eventual.length - 1].date));
-  // Scale to the later reported values; rare provisional spikes and the
-  // widest early intervals are clipped at the top of the chart.
-  const yMax = 1.3 * d3.max(eventual, d => d.value);
+                               Math.min(+targets[0].date, +issues[0].date - explorerData.target_lag * day)));
+  const x1 = new Date(Math.max(+issues[issues.length - 1].date, +targets[targets.length - 1].date));
+  // Scale to the targets; rare provisional spikes and the widest early intervals
+  // are clipped at the top of the chart.
+  const yMax = 1.3 * d3.max(targets, d => d.value);
   const margin = {left: 52, right: 18, top: 22, bottom: 40};
   const thumb = 18;   // slider thumb diameter in px, matched in styles.scss
 
   // Keep the selected report date and toggles when the page is resized.
   const previous = this && this.feState;
   const defaultIndex = Math.max(0, issues.findIndex(i => +i.date === Date.UTC(2021, 11, 28)));
-  const state = previous ?? {index: defaultIndex, showForecast: true, showEventual: true};
+  const state = previous ?? {index: defaultIndex, showForecast: true, showTarget: true};
 
   const root = html`<div class="forecast-explorer">
     <div class="fe-row">
       <span class="fe-date-label">Report date</span>
       <output class="fe-date" aria-live="polite"></output>
       <label class="fe-inline"><input type="checkbox" class="fe-forecast"> Show forecast</label>
-      <label class="fe-inline"><input type="checkbox" class="fe-eventual"> Show targets (value at lag ${explorerData.target_lag})</label>
+      <label class="fe-inline"><input type="checkbox" class="fe-target"> Show targets (value at lag ${explorerData.target_lag})</label>
     </div>
     <div class="fe-chart-wrap">
       <div class="fe-chart"></div>
       <div class="fe-legend" aria-hidden="true">
         <div class="fe-legend-col">
           <span><i class="sw line provisional"></i>Reported by the report date</span>
-          <span><i class="sw line eventual"></i>Value reported ${explorerData.target_lag} days after the reference date</span>
+          <span><i class="sw line target"></i>Value reported ${explorerData.target_lag} days after the reference date</span>
           <span><i class="sw line later"></i>…for reference dates after the report date</span>
         </div>
         <div class="fe-legend-col">
@@ -138,10 +147,10 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
   const slider = root.querySelector(".fe-slider");
   const output = root.querySelector(".fe-date");
   const forecastBox = root.querySelector(".fe-forecast");
-  const eventualBox = root.querySelector(".fe-eventual");
+  const targetBox = root.querySelector(".fe-target");
   slider.value = state.index;
   forecastBox.checked = state.showForecast;
-  eventualBox.checked = state.showEventual;
+  targetBox.checked = state.showTarget;
 
   const chartHeight = Math.min(440, Math.max(300, width * 0.5));
   const px = d => margin.left + (d - x0) / (x1 - x0) * (width - margin.left - margin.right);
@@ -152,8 +161,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
     return d3.leastIndex(issues, i => Math.abs(+i.date - t));
   };
 
-  // Align the slider: the thumb centre travels from thumb/2 to width - thumb/2,
-  // so extend the input by one thumb and shift it left by half a thumb.
+  // Inset the legend in the plot on wide screens; below the slider otherwise.
   const legend = root.querySelector(".fe-legend");
   if (width >= 600) {
     Object.assign(legend.style, {left: `${margin.left + 10}px`, top: `${margin.top + 4}px`});
@@ -161,6 +169,8 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
   } else {
     root.appendChild(legend);   // keep the slider directly under the chart
   }
+  // Align the slider: the thumb centre travels from thumb/2 to width - thumb/2,
+  // so extend the input by one thumb and shift it left by half a thumb.
   const left = px(issues[0].date), right = px(x1);
   Object.assign(slider.style, {marginLeft: `${left - thumb / 2}px`,
                                width: `${right - left + thumb}px`});
@@ -169,11 +179,11 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
     const issue = issues[state.index];
     const rows = issue.rows;
     output.value = fmt(issue.date);
-    const before = eventual.filter(d => d.date <= issue.date);
-    const after = eventual.filter(d => d.date >= issue.date);
+    const before = targets.filter(d => d.date <= issue.date);
+    const after = targets.filter(d => d.date >= issue.date);
     const plot = Plot.plot({
-      width, height: chartHeight, ...{marginLeft: margin.left, marginRight: margin.right,
-                                      marginTop: margin.top, marginBottom: margin.bottom},
+      width, height: chartHeight,
+      marginLeft: margin.left, marginRight: margin.right, marginTop: margin.top, marginBottom: margin.bottom,
       style: {fontFamily: "Open Sans, Helvetica Neue, Arial, sans-serif", fontSize: "12px",
               color: palette.fg, overflow: "visible"},
       x: {domain: [x0, x1], label: "Reference date", labelAnchor: "center", labelArrow: "none",
@@ -181,7 +191,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
       y: {domain: [0, yMax], label: unit === "%" ? "Percentage of visits (%)" : "Reported value", labelAnchor: "center",
           labelArrow: "none", grid: true},
       marks: [
-        ...(state.showEventual ? [
+        ...(state.showTarget ? [
           Plot.lineY(after, {clip: true, x: "date", y: "value", stroke: palette.later, strokeWidth: 1.6}),
           Plot.lineY(before, {clip: true, x: "date", y: "value", stroke: palette.fg, strokeWidth: 1.7})
         ] : []),
@@ -205,7 +215,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
               `Reported by report date: ${d.provisional.toFixed(3)}${unit}`,
               ...(state.showForecast ? [`Forecast median: ${d.q50.toFixed(3)}${unit}`,
                   `80% interval: ${d.q10.toFixed(3)}–${d.q90.toFixed(3)}${unit}`] : []),
-              ...(state.showEventual && truth !== undefined
+              ...(state.showTarget && truth !== undefined
                   ? [`Value reported at lag ${explorerData.target_lag}: ${truth.toFixed(3)}${unit}`] : [])
             ].join("\n");
           }
@@ -217,7 +227,7 @@ explorerData = FileAttachment("data/explorer/forecast_explorer.json").json()
 
   slider.addEventListener("input", () => { state.index = +slider.value; render(); });
   forecastBox.addEventListener("input", () => { state.showForecast = forecastBox.checked; render(); });
-  eventualBox.addEventListener("input", () => { state.showEventual = eventualBox.checked; render(); });
+  targetBox.addEventListener("input", () => { state.showTarget = targetBox.checked; render(); });
   // Click or drag on the chart to move the report date to the pointer.
   let dragging = false;
   const scrub = event => {
@@ -544,14 +554,11 @@ reports accumulate, the forecasts move toward the target and their intervals nar
 //| label: fig-forecast-by-lag
 //| fig-cap: "Forecasts of one reference date (vertical line) made on three report dates, at lags 0, 3, and 7, in the synthetic archive of @fig-home-forecast. Dashed blue: values reported by that report date; black: target values (reported 60 days after each reference date); red bars: the forecast of the selected reference date's target (median, with 50%, 80%, and 95% intervals). Drag the slider to choose another reference date. Genuine AutoDelphiRF forecasts; illustration only."
 {
-  const day = 864e5;
-  const utc = s => new Date(s + "T00:00:00Z");
-  const iso = d => d.toISOString().slice(0, 10);
-  const fmt = d3.utcFormat("%-d %b");   // synthetic data: never show a year
+  const {day, utc, iso, fmt} = dates;
   const unit = explorerData.unit === "percent" ? "%" : "";
   const lags = [0, 3, 7];
   const byIssue = new Map(explorerData.issues.map(d => [d.date, d.rows]));
-  const target = new Map(explorerData.eventual);
+  const target = new Map(explorerData.targets);
   const at = (ref, lag) => {
     const rows = byIssue.get(iso(new Date(+ref + lag * day)));
     if (!rows) return null;
@@ -666,17 +673,13 @@ issued, below.
 //| label: fig-reassessment-example
 //| fig-cap: "Reassessment on one report date in the synthetic archive of @fig-home-forecast. For each recent reference date, the bar is the 80% interval of the earlier forecast, issued the chosen number of days before the report date, and the dot is the median of the newest forecast, issued on the report date. When the newest median lies outside the earlier interval, the earlier forecast is flagged (red bar). The black dashed line is the target, the value reported L days after each reference date; it is known only later, so it grades the flags only in retrospect. Drag the slider to change the report date. Genuine AutoDelphiRF forecasts; illustration only."
 {
-  const day = 864e5;
-  const utc = s => new Date(s + "T00:00:00Z");
-  const iso = d => d.toISOString().slice(0, 10);
-  const fmt = d3.utcFormat("%-d %b");   // synthetic data: never show a year
+  const {day, utc, iso, fmt} = dates;
   const unit = explorerData.unit === "percent" ? "%" : "";
   const L = explorerData.target_lag;
   const H = 14;                          // reassessment horizon (days)
   const SPAN = 28;                       // reference dates shown
-  // Row fields: lag, provisional, q0.025, q0.1, q0.25, q0.5, q0.75, q0.9, q0.975.
   const byIssue = new Map(explorerData.issues.map(d => [d.date, d.rows]));
-  const truth = new Map(explorerData.eventual);
+  const truth = new Map(explorerData.targets);
   const forecasts = issue => new Map((byIssue.get(iso(issue)) ?? []).map(r =>
     [iso(new Date(+issue - r[0] * day)), {lo: r[3], med: r[5], hi: r[7]}]));
   const reports = explorerData.issues.map(d => utc(d.date)).filter(r => byIssue.has(iso(new Date(+r - H * day))));

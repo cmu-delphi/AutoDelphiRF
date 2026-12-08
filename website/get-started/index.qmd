@@ -5,21 +5,8 @@ description: "What AutoDelphiRF does, which data it accepts, and how to begin."
 
 AutoDelphiRF estimates how recently reported surveillance values will change as later reports
 arrive. It takes a **revision archive** of a single indicator and returns, for every provisional
-observation, nine predictive quantiles of the value it will have at a chosen **target lag**,
+observation, predictive quantiles (nine by default) of the value it will have at a chosen **target lag**,
 together with an evaluation of how such forecasts would have performed in real time.
-
-## Who it is for
-
-AutoDelphiRF is designed for analysts and researchers who maintain or use surveillance streams
-that are revised after publication, for example:
-
-- daily or weekly case, hospitalization, or emergency-department counts reported with delay;
-- percentages or fractions such as the share of outpatient visits with a given diagnosis, where
-  numerator and denominator are both revised;
-- indicators already smoothed by their publisher (for example 7-day averages).
-
-It is suited to settings where the revision history itself has been retained: the method learns
-from how past values evolved between their first report and their value at the target lag.
 
 ## Data requirements
 
@@ -58,6 +45,17 @@ Practical requirements:
 All three call the same Python pipeline, which in turn calls the installed DelphiRF R package
 for feature preparation and model fitting. The [R functions](../reference/r-delphirf.qmd) can
 also be used directly for custom analyses.
+
+## Development status
+
+| | |
+|---|---|
+| Version | `0.1.1.dev0` (pre-release; installed from the `dev` branch) |
+| Interfaces | Command line and configuration files are the supported interfaces. The Python API and the local web application are under active development and may change. |
+| Requirements | Python ≥ 3.10; R with the DelphiRF package (`refactor-clean` branch) |
+| License | [MIT](https://github.com/cmu-delphi/AutoDelphiRF/blob/dev/LICENSE) |
+| Issues | [GitHub issue tracker](https://github.com/cmu-delphi/AutoDelphiRF/issues) |
+: {.status-table}
 
 ## Next steps
 

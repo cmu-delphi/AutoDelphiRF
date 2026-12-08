@@ -131,6 +131,44 @@ figure.figure, .quarto-figure {
   line-height: 1.65;
   max-width: 60rem;
 }
+// Four strengths under the lede, as cards, introduced by a small label.
+.home-features-label {
+  display: block;
+  margin-top: 1.4rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: $delphi-skibo-red;
+}
+.home-features {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin: 0.5rem 0 0.5rem 0;
+}
+.home-feature {
+  padding: 0.9rem 1rem 0.95rem 1rem;
+  background: #f7f8fa;
+  border: 1px solid #e1e5eb;
+  border-top: 4px solid $delphi-skibo-red;
+  border-radius: 6px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: #33404d;
+  p { margin: 0; }
+  .hf-title {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-family: $headings-font-family;
+    font-size: 1.08rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: $delphi-berkeley-blue;
+  }
+}
+@media (max-width: 991.98px) { .home-features { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 575.98px) { .home-features { grid-template-columns: minmax(0, 1fr); } }
 .home-affiliation {
   font-size: 0.95rem;
   color: #4a5563;
@@ -207,6 +245,24 @@ figure.figure, .quarto-figure {
 .wf-step[aria-selected="true"]::after { content: "Showing below \2193"; color: $delphi-skibo-red; }
 .wf-step[aria-selected="true"] .wf-num,
 .wf-step[aria-selected="true"] .wf-name { color: $delphi-skibo-red; }
+// The stage cards stay pinned below the navbar while a stage is read (index.qmd sets
+// --wf-top to the navbar's bottom edge, 0 while it is hidden) and shrink to a compact bar.
+.wf-steps {
+  position: sticky;
+  top: var(--wf-top, 0px);
+  z-index: 1020;
+  background: #fff;
+  transition: top 0.2s;
+}
+.wf-steps.is-stuck {
+  padding: 0.45rem 0;
+  border-bottom: 2px solid $delphi-berkeley-blue;
+  box-shadow: 0 6px 8px -6px rgba(23, 36, 49, 0.25);
+  .wf-step { padding: 0.35rem 0.7rem; flex-direction: row; align-items: baseline; gap: 0.4rem; border-top-width: 3px; }
+  .wf-step:hover { transform: none; }
+  .wf-sub, .wf-step::after { display: none; }
+  .wf-name { font-size: 0.95rem; }
+}
 .wf-panel {
   border-left: 2px solid $delphi-berkeley-blue;
   padding: 0.2rem 0 0.1rem 1.25rem;
@@ -282,6 +338,11 @@ figure.figure, .quarto-figure {
   .wf-step[aria-selected="true"] { border-left-color: $delphi-skibo-red; }
   .wf-step::after { margin-top: 0.2rem; }
   .wf-panel { padding-left: 0.9rem; }
+  .wf-steps.is-stuck {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.3rem;
+    .wf-step { padding: 0.3rem 0.5rem; border-top-width: 1px; border-left-width: 4px; }
+    .wf-name { font-size: 0.85rem; }
+  }
 }
 .status-table td:first-child { white-space: nowrap; font-weight: 600; }
 

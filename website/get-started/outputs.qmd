@@ -38,7 +38,7 @@ autodelphirf_work/
 | `target_date` | $t + L$, when the target value becomes known. |
 | `method` | `delphirf` (RevRoute pooling with DelphiRF) or `baseline_null` (carry the provisional value forward). |
 | `provisional_value` | The value as reported on `report_date`. |
-| `prediction`, `q0.01` … `q0.99` | Point forecast (the median) and the nine predictive quantiles, on the reporting scale. |
+| `prediction`, `q0.01` … `q0.99` | Point forecast (the median) and the predictive quantiles, on the reporting scale (by default nine levels, from 0.01 to 0.99). |
 | `truth` | The value at the target lag; missing until it is observable. |
 | `absolute_error`, `wis_reporting` | Scores on the reporting scale (missing until `truth` is known). |
 | `genuine_event` | `true` when a value was actually reported at this lag, `false` when it was carried forward from an earlier report. |

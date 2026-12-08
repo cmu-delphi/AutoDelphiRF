@@ -15,6 +15,9 @@ project:
     - "*.qmd"
     - "!README.md"
     - "!scripts/"
+    # The Research and About pages are kept in the repository but not published for now.
+    - "!research/"
+    - "!about/index.qmd"
   resources:
     - assets/
     - data/explorer/forecast_explorer.json
@@ -56,12 +59,8 @@ website:
         href: reference/index.qmd
       - text: "Web Application"
         href: web-app/index.qmd
-      - text: "Research"
-        href: research/index.qmd
-      - text: "About"
+      - text: "Developers"
         menu:
-          - text: "About AutoDelphiRF"
-            href: about/index.qmd
           - text: "Developer guide"
             href: developers/index.qmd
           - text: "Documentation roadmap"
@@ -102,11 +101,10 @@ website:
         - reference/python-api.qmd
         - reference/r-delphirf.qmd
         - reference/development.qmd
-    - id: about
-      title: "About"
+    - id: developers
+      title: "Developers"
       style: docked
       contents:
-        - about/index.qmd
         - developers/index.qmd
         - developers/roadmap.qmd
         - about/changelog.qmd

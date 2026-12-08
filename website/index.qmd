@@ -11,7 +11,34 @@ body-classes: home
 ::: {.home-lede}
 AutoDelphiRF is an integrated framework for modeling, forecasting, and evaluating revisions in
 real-time surveillance data.
+
+Revision archives are rarely simple: reporting schedules vary, values can be revised downward as
+well as upward, and many indicators are fractions rather than counts. AutoDelphiRF turns these
+varied reporting histories into a consistent forecasting workflow.
 :::
+
+[Built for real surveillance data]{.home-features-label}
+
+::::: {.home-features}
+::: {.home-feature}
+[Automatic]{.hf-title}
+Diagnoses the archive and derives the modeling settings from it; you choose the target lag,
+guided by the diagnosis.
+:::
+::: {.home-feature}
+[Count data]{.hf-title}
+Supports negative updates: counts that are revised downward in later reports.
+:::
+::: {.home-feature}
+[Fraction data]{.hf-title}
+Forecasts shares as well as counts, such as ILINet or the fraction of doctor visits, insurance
+claims, or emergency-department visits for a given condition.
+:::
+::: {.home-feature}
+[Irregular revisions]{.hf-title}
+Learns from every intermediate report, such as weekly data updated on several days each week.
+:::
+:::::
 
 ::: {.home-affiliation}
 Developed by the [Delphi Research Group](https://delphi.cmu.edu/) at Carnegie Mellon University.
@@ -762,11 +789,45 @@ time, and recalibrate them from past coverage. The assessment files are describe
     });
     if (focus) tab.focus();
   }
+  // The stage cards stay at the top of the window while a stage's content is read, just
+  // below the navbar when it is shown (the navbar hides on scrolling down and returns on
+  // scrolling up). While they are pinned they shrink to a compact bar.
+  const bar = root.querySelector(".wf-steps");
+  const header = document.getElementById("quarto-header");
+  function headerBottom() {
+    return header ? Math.max(0, header.getBoundingClientRect().bottom) : 0;
+  }
+  function update() {
+    const top = headerBottom();
+    root.style.setProperty("--wf-top", `${top}px`);
+    // Pinned while the workflow section has scrolled past the pin line and more than the
+    // bar's height of it is still on screen (independent of the bar's own animated position).
+    const box = root.getBoundingClientRect();
+    bar.classList.toggle("is-stuck", box.top < top && box.bottom > top + bar.offsetHeight + 40);
+  }
+  let queued = false;
+  const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; update(); }); } };
+  window.addEventListener("scroll", schedule, {passive: true});
+  window.addEventListener("resize", schedule);
+  if (header) header.addEventListener("transitionend", schedule);
+  update();
+  // Choosing a stage while the bar is pinned starts its content just below the bar.
+  function showStart() {
+    if (!bar.classList.contains("is-stuck")) return;
+    const panel = document.getElementById(tabs.find(t => t.getAttribute("aria-selected") === "true").getAttribute("aria-controls"));
+    requestAnimationFrame(() => {
+      // Scrolling up brings the navbar back, so leave room for it as well as the bar.
+      const room = (header ? header.offsetHeight : 0) + bar.offsetHeight + 12;
+      const y = window.scrollY + panel.getBoundingClientRect().top - room;
+      window.scrollTo({top: Math.min(window.scrollY, y)});
+      schedule();
+    });
+  }
   tabs.forEach((tab, i) => {
-    tab.addEventListener("click", () => select(tab, false));
+    tab.addEventListener("click", () => { select(tab, false); showStart(); });
     tab.addEventListener("keydown", (e) => {
       const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
-      if (step) { e.preventDefault(); select(tabs[(i + step + tabs.length) % tabs.length], true); }
+      if (step) { e.preventDefault(); select(tabs[(i + step + tabs.length) % tabs.length], true); showStart(); }
     });
   });
 })();
@@ -778,42 +839,49 @@ a [local web application](web-app/index.qmd) that asks for each decision step by
 [Python API](reference/python-api.qmd). The underlying [DelphiRF R functions](reference/r-delphirf.qmd)
 remain available for direct use in R.
 
-## Quick start
+## Get started
 
-```bash
-# R modeling dependencies (once)
-Rscript -e 'install.packages(c("remotes", "jsonlite", "data.table", "arrow"), repos = "https://cloud.r-project.org"); remotes::install_github("cmu-delphi/DelphiRF@refactor-clean", dependencies = TRUE)'
+AutoDelphiRF runs on your own computer: it needs Python 3.10 or later and R with the DelphiRF
+package. [Get started](get-started/index.qmd) explains which data it accepts, how to
+[install it](get-started/installation.qmd), and how to
+[run your first revision forecast](get-started/first-forecast.qmd) on the example archive
+included in the repository.
 
-# AutoDelphiRF in a Python 3.10+ virtual environment
-python3.10 -m venv .venv && source .venv/bin/activate
-python -m pip install "autodelphirf[parquet] @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
+## Citation {#citation}
 
-# Inspect an archive, then run the complete retrospective analysis
-autodelphirf diagnose --archive path/to/archive.csv
-autodelphirf run --archive path/to/archive.csv --name mydata --target-lag 28
+AutoDelphiRF builds on the DelphiRF methodology [@tang2025realtime]. If you use AutoDelphiRF,
+please cite the DelphiRF article and the software, including the version (or commit) you used:
+
+```bibtex
+@article{tang2025realtime,
+  author  = {Tang, Jingjing and Rumack, Aaron and Wilder, Bryan and Rosenfeld, Roni},
+  title   = {Real-time forecasting of data revisions in epidemic surveillance streams},
+  journal = {PLOS Computational Biology},
+  year    = {2025},
+  volume  = {21},
+  number  = {11},
+  pages   = {e1013709},
+  doi     = {10.1371/journal.pcbi.1013709}
+}
+
+@software{autodelphirf,
+  author  = {Tang, Jingjing},
+  title   = {{AutoDelphiRF}: Automated probabilistic revision forecasting for public health surveillance},
+  url     = {https://github.com/cmu-delphi/AutoDelphiRF},
+  version = {0.1.1.dev0},
+  note    = {Delphi Research Group, Carnegie Mellon University}
+}
 ```
 
-See [Installation](get-started/installation.qmd) for requirements and alternatives, and
-[Your first revision forecast](get-started/first-forecast.qmd) for a walk-through with the
-example archive included in the repository.
+## Acknowledgments and funding {#acknowledgments}
 
-## Development status
+AutoDelphiRF is developed by the [Delphi Research Group](https://delphi.cmu.edu/) at Carnegie
+Mellon University.
 
-| | |
-|---|---|
-| Version | `0.1.1.dev0` (pre-release; installed from the `dev` branch) |
-| Interfaces | Command line and configuration files are the supported interfaces. The Python API and the local web application are under active development and may change. |
-| Requirements | Python ≥ 3.10; R with the DelphiRF package (`refactor-clean` branch) |
-| License | [MIT](https://github.com/cmu-delphi/AutoDelphiRF/blob/dev/LICENSE) |
-| Issues | [GitHub issue tracker](https://github.com/cmu-delphi/AutoDelphiRF/issues) |
-: {.status-table}
+This work was supported by the Centers for Disease Control and Prevention (CDC) of the U.S.
+Department of Health and Human Services (HHS) under award numbers U01IP001121 and NU38FT000005 and
+contract number 75D30123C15907, and by the McCune Foundation under award number 2020049601.
 
-## Citing
-
-AutoDelphiRF builds on the DelphiRF methodology. When you use AutoDelphiRF, please cite the
-DelphiRF article [@tang2025realtime] and the software. Full citation details are on the
-[Research](research/index.qmd#citation) page.
-
-> Tang, J., Rumack, A., Wilder, B., and Rosenfeld, R. (2025). Real-time forecasting of data
-> revisions in epidemic surveillance streams. *PLOS Computational Biology*, 21(11), e1013709.
-> <https://doi.org/10.1371/journal.pcbi.1013709>
+Any opinions, findings, and conclusions or recommendations expressed in this material are those of
+the authors and do not necessarily reflect the views of the United States of America Department of
+Health and Human Services, Centers for Disease Control and Prevention.

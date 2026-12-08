@@ -35,6 +35,41 @@ python -m pytest -m "not slow"   # skip end-to-end runs that need R and DelphiRF
 Tests marked `slow` (`tests/test_end_to_end.py`) run the complete pipeline and need R and a
 compatible DelphiRF installation.
 
+## TODO: county-scale exact options {#todo-county-scale}
+
+Several exact options reduce memory or run time for county-scale pooling. They give the same
+results as the reference path, but all of them are opt-in.
+
+| Setting | What you gain | What it costs |
+|---|---|---|
+| `compact_exact` backend | Much lower memory at county scale (chunked summaries, no all-pairs structures). | A second copy of the pooling code (about 4,600 lines) beside the reference. Any future method change must be made in both, and the tests check that they stay equal. |
+| Stage 1 without stored pairs | Memory grows with tasks, not pairs: 0.65 GB vs 3.75 GB at 231 counties, and the linkage step was faster at 74 and 231 counties. | Needs numba, a 1-D profile and $T_{NN} > 0$; otherwise it falls back to stored pairs. Its walk-run table is tasks × locations (about 2.6 GB at all counties). Its speed depends on how many tasks fall near each other on the (profile, stage) grid, measured only on CHNG county data. |
+| Stage-2 pruning | About 1.9× faster Stage 2 at county scale. | Needs numba with SciPy's compiled `betainc`. The bounds are extra work per candidate, so on small problems pruning may not pay off; measured only at county scale. |
+| `revroute_pool_workers` > 1 | Stages 1 and 2 run in parallel. | Each worker holds its own pool states, so memory grows with the number of workers. |
+| Chunked summaries | Only one chunk of counties is in memory at a time. | More passes over the files on disk, so more I/O time. |
+| numba (`AUTODELPHIRF_NUMBA`) | Compiled kernels, much faster. | An extra dependency that compiles on first use. |
+
+**Why they are not the default yet:**
+
+1. **Verification coverage.** Each exact path was verified bit-for-bit on CHNG county data (74
+   and 231 counties) and on randomized test geometries; `compact_exact` was also checked at state
+   level over 20 origins. Making them the default for every dataset (state, HSA, NHSN, NSSP) needs
+   the same identical-output check on each.
+2. **Maintenance.** While the reference path exists, there are two implementations to keep in
+   sync. The payoff matters only at county scale, where the reference path does not fit in memory.
+3. **Project rule.** Compromises and optimizations for county data stay opt-in, so the method
+   everyone else runs is unchanged.
+
+**Two ways forward:**
+
+- [ ] **Keep them opt-in, but bundle them.** Add one "county-scale" configuration setting that
+  turns on all the exact switches together (compact backend, Stage 1 without stored pairs,
+  pruning, chunking), so a county run does not depend on remembering five environment variables.
+  Nothing changes for any other dataset.
+- [ ] **Later, promote them to the default.** After the identical-output check passes on every
+  dataset in use, make the compact path the default and keep the reference only as the test
+  oracle. This removes the duplicate code from the production path while keeping the safety net.
+
 ## The website
 
 The website is a [Quarto](https://quarto.org) project in `website/`. It is separate from the
@@ -66,7 +101,7 @@ few minutes. `website/_site/` and `website/.quarto/` are build outputs and are n
 |---|---|
 | `_quarto.yml` | Site configuration: navigation, sidebars, footer, theme, pre- and post-render steps. |
 | `styles.scss` | Theme. Colours, fonts, and navbar/footer rules follow Delphi's documentation template [`cmu-delphi/delphidocs`](https://github.com/cmu-delphi/delphidocs). |
-| `index.qmd`, `get-started/`, `tutorials/`, `web-app/`, `reference/`, `research/`, `about/`, `developers/` | Pages. |
+| `index.qmd`, `get-started/`, `tutorials/`, `web-app/`, `reference/`, `about/`, `developers/` | Pages. `research/` and `about/index.qmd` are kept but not published (excluded under `render` in `_quarto.yml`). |
 | `references.bib` | Bibliography used with `[@key]` citations. |
 | `scripts/docfigs.py` | Shared plotting style and figure functions. |
 | `scripts/gen_cli_reference.py` | Pre-render: writes `reference/cli.qmd` from `build_parser()`. |

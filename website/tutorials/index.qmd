@@ -21,7 +21,7 @@ the commands that produced its results.
 
 The example archive (`examples/my_archive.csv`) is a compact outpatient-fraction archive with
 three locations. Results on these pages are illustrations of the workflow, not
-empirical research findings; see [Research](../research/index.qmd) for published evaluations.
+empirical research findings; see @tang2025realtime for published evaluations.
 
 Planned tutorials (multiple locations, count data, weekly data, missing reports, method
 comparisons, operational updates) are listed in the [documentation roadmap](../developers/roadmap.qmd).

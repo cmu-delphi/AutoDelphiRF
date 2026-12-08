@@ -13,7 +13,7 @@ python website/scripts/check_links.py website/_site # internal links and anchors
 ```
 
 - Pages: `index.qmd`, `get-started/`, `tutorials/`, `web-app/`, `reference/`,
-  `research/`, `about/`, `developers/`.
+  `about/changelog.qmd`, `developers/`. `research/` and `about/index.qmd` are kept but not published for now.
 - `reference/cli.qmd` and `reference/python-api.qmd` are generated at every render from the
   installed package (`scripts/gen_cli_reference.py`, `scripts/gen_python_reference.py`) and are
   not committed.

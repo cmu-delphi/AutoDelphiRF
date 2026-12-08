@@ -18,7 +18,7 @@ AutoDelphiRF is the integrated revision-forecasting framework documented on this
 DelphiRF is its statistical modeling framework: the method published by @tang2025realtime and its
 R implementation, which AutoDelphiRF installs and calls for feature construction and model fitting.
 The DelphiRF R package remains usable on its own for analyses in R; its functions are documented in
-the [DelphiRF R functions](../reference/r-delphirf.qmd), and its history in [Research](../research/index.qmd#history).
+the [DelphiRF R functions](../reference/r-delphirf.qmd).
 
 | Repository | Contents |
 |---|---|

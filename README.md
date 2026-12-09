@@ -293,6 +293,17 @@ These top-level fields control RevRoute training and forecasting:
   setting is always passed to DelphiRF explicitly, and an update keeps the first
   run's. It needs a DelphiRF with `revision_offset`. On NHSN it changed the
   weighted interval score by less than 0.1%.
+- `"naive_delphirf_pivc": true` (default `false`) fits the Naive DelphiRF
+  comparator with PIVC: DelphiRF's pivotal penalty on the extra predictors
+  (`log_delta_value_7dav_lag*`, `W*_issue`; `extras_penalty = "pivotal"`,
+  `extras_c = 1.1`, after Belloni and Chernozhukov 2011,
+  doi:10.1214/10-AOS827) and clipping of their forecast-time values to the
+  training 0.5%/99.5% quantiles (`extras_clip`). With one shared lasso penalty
+  these features are effectively unpenalized and single-location fits overfit
+  them; PIVC improved Naive DelphiRF by 4-11% in our checks (NHSN, NSSP, CHNG
+  held-out counties, state ILINet). RevRoute pools are not affected (PIVC did
+  not help pooled fits). It changes results, needs a DelphiRF with
+  `extras_penalty`, and an update keeps the first run's setting.
 - `"prepare_workers"` (default `1`) prepares that many locations in parallel
   (forked processes; not on Windows). It changes only the runtime: every
   location's triangle is the same as when the locations are prepared in turn.

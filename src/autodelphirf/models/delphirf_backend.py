@@ -121,6 +121,8 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     # Always explicit, so the R driver never falls back on its own default.
     revision_offset = bool(getattr(config, "delphirf_revision_offset", True))
     command += ["--revision-offset", "true" if revision_offset else "false"]
+    naive_pivc = bool(getattr(config, "naive_delphirf_pivc", False))
+    command += ["--naive-pivc", "true" if naive_pivc else "false"]
     if issued_forecasts is not None:
         command += ["--issued-forecasts", str(issued_forecasts)]
     if unresolved_only:

@@ -110,5 +110,6 @@ def test_the_r_driver_always_passes_the_setting_to_delphirf():
     # setting from --revision-offset, true or false.
     source = resource_path("train_delphirf.R").read_text()
     assert "offset_args <- list(revision_offset = revision_offset)" in source
-    assert source.count("offset_args)") == 2
+    assert "), offset_args, if (identical(method" in source        # revision_forecast()
+    assert "\n      offset_args)) else list()" in source             # revision_forecast_multi()
     assert '"revision_offset")' in source.split("required_revision_args <-", 1)[1].split("\n", 1)[0]

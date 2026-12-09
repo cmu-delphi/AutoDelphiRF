@@ -127,6 +127,22 @@ model_backend <- match.arg(get_flag("model-backend", "quantreg"), c("quantreg", 
 # depends on DelphiRF's own default.
 revision_offset <- get_bool_flag("revision-offset", TRUE)
 offset_args <- list(revision_offset = revision_offset)
+# --naive-pivc true: Naive DelphiRF fits use PIVC, DelphiRF's pivotal penalty on the
+# extra predictors (log_delta_value_7dav_lag*, W*_issue) with clipping of their
+# forecast-time values (Belloni and Chernozhukov 2011, doi:10.1214/10-AOS827; the
+# settings validated for single-location fits). RevRoute pools and the other
+# comparators keep the fixed penalty: pooling already controls the extras, and PIVC
+# did not help there. Passed explicitly whenever DelphiRF has the options.
+naive_pivc <- get_bool_flag("naive-pivc", FALSE)
+has_extras <- "extras_penalty" %in% revision_args
+if (naive_pivc && !has_extras) {
+  stop("--naive-pivc true needs a DelphiRF whose revision_forecast() has extras_penalty.")
+}
+naive_extras_args <- if (naive_pivc) {
+  list(extras_penalty = "pivotal", extras_c = 1.1, extras_clip = c(0.005, 0.995))
+} else if (has_extras) {
+  list(extras_penalty = "fixed", extras_clip = NULL)
+}
 lp_solver <- get_flag("lp-solver", "glpk")
 experiment_taus <- sort(as.numeric(strsplit(get_flag("taus", "0.5"), "[,;[:space:]]+")[[1]]))
 if (!length(experiment_taus) || any(!is.finite(experiment_taus)) ||
@@ -599,7 +615,8 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
       # A train-only fit saves the model without forecasting.
       make_predictions = !train_only,
       model_backend = model_backend
-    ), offset_args)), error = function(e) {
+    ), offset_args, if (identical(method, "Naive DelphiRF")) naive_extras_args)),
+    error = function(e) {
       record_failure(method, fold, group, pool_id, if (train_only) 0L else nrow(test),
                      conditionMessage(e), train_only)
     }
@@ -1205,5 +1222,7 @@ jsonlite::write_json(list(
   weekday_groups = weekday_groups,
   calendar_indicators_constant_in_triangle = I(constant_calendar_in_triangle),
   effective_base_params = effective_base_params,
-  taus = experiment_taus
+  taus = experiment_taus,
+  revision_offset = revision_offset,
+  naive_pivc = naive_pivc
 ), paste0(output_path, ".provenance.json"), auto_unbox = TRUE, pretty = TRUE)

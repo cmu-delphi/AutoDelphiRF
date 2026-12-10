@@ -81,13 +81,22 @@ class DatasetConfig:
     revroute_pool_resolution: float = 0.0
     # DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset
     # (DelphiRF's revision_offset). It changes results.
-    delphirf_revision_offset: bool = False
+    delphirf_revision_offset: bool = True
+    # Naive DelphiRF uses PIVC: DelphiRF's pivotal penalty on the extra predictors
+    # (extras_penalty = "pivotal", extras_c = 1.1) and clipping of their forecast-time
+    # values to the training 0.5%/99.5% quantiles. RevRoute pools are not affected.
+    # It changes results.
+    naive_delphirf_pivc: bool = False
     # Run a backtest one origin at a time (pools, DelphiRF fits, predictions), writing each
     # origin's predictions as it finishes. Runtime only: the results are the same.
     backtest_by_origin: bool = False
     # County mode (core.county_mode): "auto" turns it on for daily data with more than 500 locations;
     # "on"/"off" force it. Runtime and memory only: the results are the same.
     county_mode: str = "auto"
+    # With county mode on, run the backtest chunk by chunk (workflow.county_backtest): each origin from a
+    # slice of the prepared files, the assessment location chunk by location chunk, so the whole triangle
+    # is never in memory. Same results; resumable. False loads the whole triangle as for few locations.
+    chunked_backtest: bool = True
 
 
 def load_dataset_config(path: Path) -> DatasetConfig:
@@ -136,9 +145,15 @@ def load_dataset_config(path: Path) -> DatasetConfig:
         raise ValueError("backtest_by_origin must be true or false")
     from .county_mode import check_county_mode
     county_mode = check_county_mode(raw.get("county_mode", "auto"))
-    revision_offset = raw.get("delphirf_revision_offset", False)
-    if not isinstance(revision_offset, bool):
-        raise ValueError("delphirf_revision_offset must be true or false")
+    chunked_backtest = raw.get("chunked_backtest", True)
+    if not isinstance(chunked_backtest, bool):
+        raise ValueError("chunked_backtest must be true or false")
+    revision_offset = raw.get("delphirf_revision_offset", True)
+    naive_pivc = raw.get("naive_delphirf_pivc", False)
+    for name, value in (("delphirf_revision_offset", revision_offset),
+                        ("naive_delphirf_pivc", naive_pivc)):
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} must be true or false")
     return DatasetConfig(
         name=raw["name"], prepared_dir=resolve(raw["prepared_dir"]),
         output_dir=resolve(raw["output_dir"]), schedule_file=raw.get("schedule_file", "test_dates.csv"),
@@ -156,7 +171,9 @@ def load_dataset_config(path: Path) -> DatasetConfig:
         revision_profile=(dict(raw["revision_profile"]) if raw.get("revision_profile") else None),
         uncertainty_layer=bool(raw.get("uncertainty_layer", True)),
         revroute_pool_rule=pool_rule, backtest_by_origin=backtest_by_origin,
-        delphirf_revision_offset=revision_offset, county_mode=county_mode, **compute)
+        delphirf_revision_offset=revision_offset, naive_delphirf_pivc=naive_pivc,
+        county_mode=county_mode,
+        chunked_backtest=chunked_backtest, **compute)
 
 
 def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
@@ -204,8 +221,10 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "revroute_fit_cores": config.revroute_fit_cores,
         "revroute_pool_resolution": config.revroute_pool_resolution,
         "backtest_by_origin": config.backtest_by_origin,
-        "delphirf_revision_offset": getattr(config, "delphirf_revision_offset", False),
+        "delphirf_revision_offset": getattr(config, "delphirf_revision_offset", True),
+        "naive_delphirf_pivc": getattr(config, "naive_delphirf_pivc", False),
         "county_mode": getattr(config, "county_mode", "auto"),
+        "chunked_backtest": getattr(config, "chunked_backtest", True),
     }
     path.write_text(json.dumps(payload, indent=2) + "\n")
     return path

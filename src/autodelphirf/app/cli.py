@@ -79,7 +79,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
                "genuine_training", "genuine_testing", "revroute_min_pool_rows",
                "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores",
                "revroute_pool_resolution", "backtest_by_origin", "delphirf_revision_offset",
-               "prepare_workers"}
+               "naive_delphirf_pivc", "prepare_workers"}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -179,10 +179,11 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
         if not isinstance(raw["backtest_by_origin"], bool):
             raise ValueError("raw dataset config backtest_by_origin must be true or false")
         arguments.backtest_by_origin = raw["backtest_by_origin"]
-    if "delphirf_revision_offset" in raw:
-        if not isinstance(raw["delphirf_revision_offset"], bool):
-            raise ValueError("raw dataset config delphirf_revision_offset must be true or false")
-        arguments.delphirf_revision_offset = raw["delphirf_revision_offset"]
+    for name in ("delphirf_revision_offset", "naive_delphirf_pivc"):
+        if name in raw:
+            if not isinstance(raw[name], bool):
+                raise ValueError(f"raw dataset config {name} must be true or false")
+            setattr(arguments, name, raw[name])
     # Compute settings: processes only, never results, so they are not frozen.
     for name in ("revroute_pool_workers", "revroute_fit_cores", "prepare_workers"):
         if name in raw:
@@ -326,7 +327,8 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
         revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
         backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
-        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", False),
+        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", True),
+        naive_delphirf_pivc=getattr(arguments, "naive_delphirf_pivc", False),
         prepare_workers=getattr(arguments, "prepare_workers", 1))
 
 
@@ -430,8 +432,10 @@ def command_run(arguments: argparse.Namespace) -> int:
         print(f"\nInput diagnosis written to {config.output_dir / 'diagnostics'}")
         return 0
     if arguments.no_post_assessment:
-        print(f"\nDone. Evaluated predictions: {config.output_dir / 'predictions.csv.gz'} "
-              "(post-assessment skipped)")
+        evaluated = config.output_dir / "predictions.csv.gz"
+        if not evaluated.is_file():     # the chunked backtest (county mode) writes them by location chunk
+            evaluated = config.output_dir / "predictions_by_location"
+        print(f"\nDone. Evaluated predictions: {evaluated} (post-assessment skipped)")
         return 0
     print(f"\nDone. Results: {config.output_dir}")
     return 0
@@ -510,6 +514,13 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
         raise ValueError(f"delphirf_revision_offset is frozen at {str(frozen_offset).lower()} by the "
                          f"first run; the update config says {str(given_offset).lower()}")
     arguments.delphirf_revision_offset = frozen_offset
+    # PIVC changes the Naive DelphiRF fits; a preparation without it used the fixed penalty.
+    frozen_pivc = bool(selection.get("naive_delphirf_pivc", False))
+    given_pivc = bool(getattr(arguments, "naive_delphirf_pivc", frozen_pivc))
+    if given_pivc != frozen_pivc:
+        raise ValueError(f"naive_delphirf_pivc is frozen at {str(frozen_pivc).lower()} by the "
+                         f"first run; the update config says {str(given_pivc).lower()}")
+    arguments.naive_delphirf_pivc = frozen_pivc
     return arguments
 
 

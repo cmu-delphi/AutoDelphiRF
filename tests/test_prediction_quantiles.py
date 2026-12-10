@@ -39,7 +39,11 @@ def test_a_row_missing_quantiles_sorts_the_ones_it_has():
 
 
 def test_the_adapter_sorts_with_the_shared_helper():
+    # train_delphirf.R and assemble_delphirf_parts.R (batched fits) assemble with the same helper.
     script = resource_path("train_delphirf.R").read_text()
     assert 'source(file.path(dirname(normalizePath(script_path)), "prediction_quantiles.R")' in script
-    assert "sort_case_quantiles(result[, ..cols])" in script
+    assert "assemble_prediction_parts(parts, quantile_pools, all_taus)" in script
+    assert "assemble_prediction_parts(" in resource_path("assemble_delphirf_parts.R").read_text()
+    helpers = resource_path("prediction_quantiles.R").read_text()
+    assert "sort_case_quantiles(result[, ..cols])" in helpers
     assert "complete.cases(m)" not in script  # no second, complete-rows-only sort left behind

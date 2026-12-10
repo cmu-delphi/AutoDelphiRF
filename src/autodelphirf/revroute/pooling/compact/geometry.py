@@ -124,41 +124,120 @@ def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="lo
     cache = episode_cache if episode_cache is not None else EpisodeSummaryCache()
     target_values = (cases.groupby(["geo_value", "reference_date"], observed=True,
                                    sort=False)[target_column].first())
+    # Episodes: each (location, reference date) group's rows in frame order, groups in first-appearance
+    # order -- the groups and arrays of ``source.groupby(..., sort=False)``, sliced from one stable sort.
+    episode_group = source.groupby(["geo_value", "reference_date"], observed=True, sort=False)
+    code = episode_group.ngroup().to_numpy()
+    keep = np.flatnonzero(code >= 0)
+    by_episode = keep[np.argsort(code[keep], kind="stable")]
+    bounds = np.r_[0, np.flatnonzero(np.diff(code[by_episode])) + 1, len(by_episode)]
+    geo_all = source["geo_value"].to_numpy(); ref_all = source["reference_date"].to_numpy()
+    lag_all = source["lag"].to_numpy(float); value_all = source[value_column].to_numpy(float)
     requests = []
-    for key, frame in source.groupby(["geo_value", "reference_date"], observed=True, sort=False):
+    for b in range(len(bounds) - 1):
+        rows = by_episode[bounds[b]:bounds[b + 1]]
+        key = (geo_all[rows[0]], pd.Timestamp(ref_all[rows[0]]))
         episode_key = (str(key[0]), pd.Timestamp(key[1]), target_lag, value_column)
         target_value = target_values.get(key, np.nan)
-        requests.append((episode_key, frame.lag.to_numpy(float),
-                         frame[value_column].to_numpy(float), float(target_value), target_lag))
+        requests.append((episode_key, lag_all[rows], value_all[rows], float(target_value), target_lag))
     cache.populate(requests, n_jobs=geometry_n_jobs)
-    tasks, rowsets, raw_profiles, trajectories, stages = [], [], [], [], []
     stage_gap = np.abs(cases[target_column].to_numpy() - cases[baseline_column].to_numpy())
-    for (geo, lag), frame in cases.groupby(["geo_value", "lag"], observed=True, sort=True):
-        profiles, curves = [], []
-        valid_rows = []
-        reference_dates = frame.reference_date.to_numpy()
-        row_index = frame.index.to_numpy()
-        geo_text, lag_int = str(geo), int(lag)
-        for position in range(len(row_index)):
-            summary = cache.get((geo_text, pd.Timestamp(reference_dates[position]),
-                                 target_lag, value_column))
-            if summary is None or lag_int not in summary.profiles:
-                continue
-            profiles.append(summary.profiles[lag_int])
-            curves.append(summary.trajectories[lag_int])
-            valid_rows.append(row_index[position])
-        if not valid_rows:
-            continue
-        tasks.append((str(geo), int(lag)))
-        rowsets.append(np.asarray(valid_rows, int))
-        raw_profiles.append(np.median(np.vstack(profiles), axis=0))
-        trajectories.append(np.median(np.vstack(curves), axis=0))
-        stages.append(float(np.median(stage_gap[np.asarray(valid_rows, int)])))
+    tasks, rowsets, raw_profiles, trajectories, stages = _task_medians(
+        cases, cache, target_lag, value_column, stage_gap, [r[0] for r in requests])
     if not tasks:
         return None
     return {"tasks": tasks, "rows": rowsets, "raw_profiles": raw_profiles, "trajectories": trajectories,
             "stages": stages, "case_revisions": (cases[target_column] - cases[value_column]).to_numpy(float),
             "case_days": pd.to_datetime(cases.reference_date).to_numpy().astype("datetime64[D]").astype(np.int32)}
+
+
+def _episode_arrays(cache, keys, target_lag):
+    """Each episode's summary as arrays indexed by start lag: (summary, increments, profiles, present).
+    A summary's curve at lag l is ``increments[l:L]`` (the spline increments from l on: every lag's curve
+    is a suffix of the first one's) and its profile ``profiles[l]``; ``present[l]`` marks the lags it has.
+    Kept on ``cache`` for the episodes of the latest call, rebuilt only for a summary that is new."""
+    previous = getattr(cache, "_compact_arrays", {})
+    current = {}
+    for key in keys:
+        summary = cache.get(key)
+        if summary is None:
+            continue
+        hit = previous.get(key)
+        if hit is not None and hit[0] is summary:
+            current[key] = hit
+            continue
+        lags = sorted(summary.profiles)
+        width = len(summary.profiles[lags[0]]) if lags else 0
+        increments = np.full(target_lag, np.nan)
+        profiles = np.full((target_lag, width), np.nan)
+        present = np.zeros(target_lag, bool)
+        if lags:
+            start = lags[0]
+            curve = summary.trajectories[start]
+            if len(curve) != target_lag - start:
+                raise ValueError("an episode curve does not end at the target lag")
+            increments[start:] = curve
+            for lag in lags:
+                profiles[lag] = summary.profiles[lag]; present[lag] = True
+        current[key] = (summary, increments, profiles, present)
+    cache._compact_arrays = current
+    return current
+
+
+def _task_medians(cases, cache, target_lag, value_column, stage_gap, episode_keys):
+    """Per task (location, lag; in groupby order), its rows whose episode summary has its lag (in frame
+    order), and the medians of their profiles, curves and stage gaps: the values of one ``np.median(
+    np.vstack(...), axis=0)`` per task. Tasks of one lag with the same number of rows are stacked and
+    reduced along that axis (the same order statistics, the same mean of the middle two)."""
+    arrays = _episode_arrays(cache, episode_keys, target_lag)
+    keys = [k for k in episode_keys if k in arrays]
+    grouped = cases.groupby(["geo_value", "lag"], observed=True, sort=True)
+    gid = grouped.ngroup().to_numpy()
+    rows_in = np.flatnonzero(gid >= 0)
+    order = rows_in[np.argsort(gid[rows_in], kind="stable")]
+    if not len(order) or not keys:
+        return [], [], [], [], []
+    starts = np.r_[0, np.flatnonzero(np.diff(gid[order])) + 1]
+    geo_col = cases["geo_value"].to_numpy(); lag_col = cases["lag"].to_numpy()
+    group_keys = [(str(geo_col[r]), int(lag_col[r])) for r in order[starts]]
+    increments = np.stack([arrays[k][1] for k in keys])
+    profile_table = np.stack([arrays[k][2] for k in keys])
+    present = np.stack([arrays[k][3] for k in keys])
+    index = pd.MultiIndex.from_arrays([pd.Index([k[0] for k in keys], dtype=object),
+                                       pd.DatetimeIndex([k[1] for k in keys])])
+    episode = index.get_indexer(pd.MultiIndex.from_arrays([
+        pd.Index(cases["geo_value"].astype(str).to_numpy(), dtype=object),
+        pd.DatetimeIndex(cases["reference_date"])]))
+    lag_int = np.asarray(lag_col, np.int64)
+    ok = episode >= 0
+    ok[ok] = present[episode[ok], lag_int[ok]]
+    kept = order[ok[order]]                       # valid rows, by task, frame order within a task
+    counts = np.bincount(gid[kept], minlength=len(starts))
+    tasks_present = np.flatnonzero(counts > 0)
+    if not len(tasks_present):
+        return [], [], [], [], []
+    first_row = np.r_[0, np.cumsum(counts)[:-1]]
+    kept_episode = episode[kept]
+    kept_profiles = profile_table[kept_episode, lag_int[kept]]
+    n = len(tasks_present)
+    med_profile = np.empty((n, profile_table.shape[2])); med_stage = np.empty(n)
+    trajectories = [None] * n
+    task_lag = np.array([group_keys[g][1] for g in tasks_present], np.int64)
+    k_of = counts[tasks_present]
+    for lag in np.unique(task_lag):
+        for k in np.unique(k_of[task_lag == lag]):
+            at = np.flatnonzero((task_lag == lag) & (k_of == k))
+            idx = first_row[tasks_present[at]][:, None] + np.arange(k)[None, :]
+            med_profile[at] = np.median(kept_profiles[idx], axis=1)
+            med_stage[at] = np.median(stage_gap[kept[idx]], axis=1)
+            curves = np.median(increments[kept_episode[idx], lag:], axis=1)
+            for j, i in enumerate(at):
+                trajectories[i] = curves[j]
+    tasks = [group_keys[g] for g in tasks_present]
+    rowsets = [kept[first_row[g]:first_row[g] + counts[g]].astype(int) for g in tasks_present]
+    raw_profiles = [med_profile[i] for i in range(n)]
+    stages = [float(v) for v in med_stage]
+    return tasks, rowsets, raw_profiles, trajectories, stages
 
 
 def assemble_task_geometry(parts) -> TaskGeometry | None:

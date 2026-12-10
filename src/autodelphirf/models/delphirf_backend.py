@@ -14,7 +14,9 @@ import warnings
 import pandas as pd
 
 from ..pre_diagnosis.preparation import PreparationError, rscript_executable
+from ..core.county_mode import setting as county_setting
 from ..core.resources import resource_path
+from . import batched_fit
 
 
 def _preparation_metadata(prepared_dir: Path) -> dict:
@@ -116,8 +118,11 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     if pools is not None:
         command += ["--revroute-pools", str(pools),
                     "--fit-cores", str(int(getattr(config, "revroute_fit_cores", 1)))]
-    if getattr(config, "delphirf_revision_offset", False):
-        command += ["--revision-offset", "true"]
+    # Always explicit, so the R driver never falls back on its own default.
+    revision_offset = bool(getattr(config, "delphirf_revision_offset", True))
+    command += ["--revision-offset", "true" if revision_offset else "false"]
+    naive_pivc = bool(getattr(config, "naive_delphirf_pivc", False))
+    command += ["--naive-pivc", "true" if naive_pivc else "false"]
     if issued_forecasts is not None:
         command += ["--issued-forecasts", str(issued_forecasts)]
     if unresolved_only:
@@ -138,16 +143,26 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     log_path = log_dir / f"delphirf_{stamp}_{uuid4().hex[:8]}.log"
+    batch_rows = county_setting("fit_batch_rows")
+    batched = batch_rows is not None and batched_fit.eligible(
+        command, schedule, method_labels, pools, config.prepared_dir, model_mode=model_mode,
+        unresolved_only=unresolved_only, issued_forecasts=issued_forecasts)
     began = perf_counter()
+    returncode, batch_stats = 0, None
     try:
-        with log_path.open("w", encoding="utf-8") as log:
-            result = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT)
+        if batched:   # county mode: one origin's fits in batches, each loading only its tasks' rows
+            batch_stats = batched_fit.fit_in_batches(
+                command, config, schedule, pools, Path(output), origin_dir, batch_rows=int(batch_rows),
+                workers=int(county_setting("fit_batch_workers", 1)), log_dir=log_dir)
+        else:
+            with log_path.open("w", encoding="utf-8") as log:
+                returncode = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT).returncode
     finally:
         if not save_models:
             shutil.rmtree(model_dir, ignore_errors=True)
-    if result.returncode:
+    if returncode:
         raise PreparationError(
-            f"DelphiRF model training failed (Rscript exit {result.returncode}); "
+            f"DelphiRF model training failed (Rscript exit {returncode}); "
             f"R output: {log_path}")
     seconds = perf_counter() - began
     provenance_path = Path(str(output) + ".provenance.json")
@@ -155,7 +170,9 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     provenance["model_save_dir"] = str(model_dir) if save_models else None
     provenance["models_saved"] = save_models
     provenance["model_mode"] = model_mode
-    provenance["training_log_file"] = str(log_path)
+    provenance["training_log_file"] = None if batched else str(log_path)
+    if batch_stats is not None:
+        provenance["batched_fit"] = {**provenance.get("batched_fit", {}), **batch_stats}
     warn_incomplete(provenance, output)
     return Path(output), seconds, provenance
 

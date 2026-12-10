@@ -109,7 +109,7 @@ if (length(unknown_methods)) {
        ". This script only produces: ", paste(allowed_methods, collapse = ", "))
 }
 revision_args <- names(formals(DelphiRF::revision_forecast))
-required_revision_args <- c("model_backend", "working_scale")
+required_revision_args <- c("model_backend", "working_scale", "revision_offset")
 missing_revision_args <- setdiff(required_revision_args, revision_args)
 for (helper in c("create_weight_anchors", "incomplete_test_rows")) {
   if (!exists(helper, envir = asNamespace("DelphiRF"))) {
@@ -122,13 +122,27 @@ if (length(missing_revision_args)) {
 }
 model_backend <- match.arg(get_flag("model-backend", "quantreg"), c("quantreg", "quantgen"))
 # --revision-offset true: DelphiRF fits the remaining revision Z* - Z_l with the
-# provisional value Z_l as a fixed offset (DelphiRF's revision_offset). Only
-# passed when on, so an older DelphiRF still runs the default fit.
-revision_offset <- get_bool_flag("revision-offset", FALSE)
-if (revision_offset && !("revision_offset" %in% revision_args)) {
-  stop("--revision-offset needs a DelphiRF whose revision_forecast() has revision_offset.")
+# provisional value Z_l as a fixed offset (DelphiRF's revision_offset); false
+# fits the target directly. Always passed to DelphiRF, so the result never
+# depends on DelphiRF's own default.
+revision_offset <- get_bool_flag("revision-offset", TRUE)
+offset_args <- list(revision_offset = revision_offset)
+# --naive-pivc true: Naive DelphiRF fits use PIVC, DelphiRF's pivotal penalty on the
+# extra predictors (log_delta_value_7dav_lag*, W*_issue) with clipping of their
+# forecast-time values (Belloni and Chernozhukov 2011, doi:10.1214/10-AOS827; the
+# settings validated for single-location fits). RevRoute pools and the other
+# comparators keep the fixed penalty: pooling already controls the extras, and PIVC
+# did not help there. Passed explicitly whenever DelphiRF has the options.
+naive_pivc <- get_bool_flag("naive-pivc", FALSE)
+has_extras <- "extras_penalty" %in% revision_args
+if (naive_pivc && !has_extras) {
+  stop("--naive-pivc true needs a DelphiRF whose revision_forecast() has extras_penalty.")
 }
-offset_args <- if (revision_offset) list(revision_offset = TRUE) else list()
+naive_extras_args <- if (naive_pivc) {
+  list(extras_penalty = "pivotal", extras_c = 1.1, extras_clip = c(0.005, 0.995))
+} else if (has_extras) {
+  list(extras_penalty = "fixed", extras_clip = NULL)
+}
 lp_solver <- get_flag("lp-solver", "glpk")
 experiment_taus <- sort(as.numeric(strsplit(get_flag("taus", "0.5"), "[,;[:space:]]+")[[1]]))
 if (!length(experiment_taus) || any(!is.finite(experiment_taus)) ||
@@ -144,6 +158,22 @@ only_fold <- suppressWarnings(as.integer(get_flag("fold", NA_character_)))
 latest_fold <- suppressWarnings(as.integer(get_flag("latest-fold", NA_character_)))
 # Folder for the per-origin prediction files (default OUTPUT.by_origin).
 origin_dir_flag <- get_flag("origin-dir", NA_character_)
+# Batched fitting (county mode; models/batched_fit.py fits one origin's pools in batches, each R process
+# loading only its tasks' rows). Without these flags one process fits everything, as always.
+#   --batch-specs: the (tau, pool) fits of this batch; other fits are skipped.
+#   --fallback-ok: fits whose tasks' lags were loaded, so they may widen to every row at those lags.
+#   --batch-complete: this batch loaded every task, so a fit may widen to all rows.
+#   --constant-calendar: calendar indicators constant over the whole triangle (computed by the planner).
+#   --raw-parts: save the raw fit outputs here instead of writing predictions (assembled across batches).
+pair_keys <- function(frame) paste(vapply(frame$tau, format, "", scientific = FALSE, trim = TRUE), frame$pool)
+batch_specs_path <- get_flag("batch-specs", "")
+batch_mode <- nzchar(batch_specs_path)
+batch_pairs <- if (batch_mode) pair_keys(fread(batch_specs_path)) else character(0)
+fallback_ok_path <- get_flag("fallback-ok", "")
+fallback_ok_pairs <- if (nzchar(fallback_ok_path)) pair_keys(fread(fallback_ok_path)) else character(0)
+batch_complete <- get_bool_flag("batch-complete", FALSE)
+constant_calendar_path <- get_flag("constant-calendar", "")
+raw_parts_path <- get_flag("raw-parts", "")
 # A location is a label, never a number: "01" and "1" are different locations.
 read_with_text_geo <- function(path, column = "geo_value") {
   # fread needs R.utils for gzipped files; base R reads them without it.
@@ -311,9 +341,14 @@ calendar_candidates <- function() {
   } else character(0)
   unique(c(base, grouped))[is_calendar_indicator(unique(c(base, grouped)))]
 }
-genuine_rows <- all_data[genuine_event == TRUE]
-constant_calendar_in_triangle <- constant_columns(genuine_rows, calendar_candidates())
-rm(genuine_rows)
+if (nzchar(constant_calendar_path)) {
+  # A batch holds part of the triangle: the planner screened the whole triangle's genuine rows.
+  constant_calendar_in_triangle <- intersect(calendar_candidates(), readLines(constant_calendar_path))
+} else {
+  genuine_rows <- all_data[genuine_event == TRUE]
+  constant_calendar_in_triangle <- constant_columns(genuine_rows, calendar_candidates())
+  rm(genuine_rows)
+}
 if (length(constant_calendar_in_triangle)) {
   message("Calendar indicators constant in the prepared triangle, excluded: ",
           paste(constant_calendar_in_triangle, collapse = ", "))
@@ -580,7 +615,8 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
       # A train-only fit saves the model without forecasting.
       make_predictions = !train_only,
       model_backend = model_backend
-    ), offset_args)), error = function(e) {
+    ), offset_args, if (identical(method, "Naive DelphiRF")) naive_extras_args)),
+    error = function(e) {
       record_failure(method, fold, group, pool_id, if (train_only) 0L else nrow(test),
                      conditionMessage(e), train_only)
     }
@@ -700,37 +736,15 @@ close_fold <- function() {
   open_fold <<- NULL
 }
 
-# Rows of one or more origins as written: with per-quantile pools, one row per case whose
-# quantiles come from each quantile's pool, sorted per case. Rows are grouped within an origin
-# (the keys include fold), so the origins' files together hold the same rows as the full file.
-assemble_predictions <- function(parts) {
-  result <- rbindlist(parts, fill = TRUE)
-  if (quantile_pools) {
-    # One row per case: each quantile comes from that quantile's pool. Then
-    # sort the quantiles per case (DelphiRF's within-fit sorting is off).
-    keys <- c("method", "fold", "cutoff", "geo_value", "reference_date", "report_date", "lag",
-              "target_date")
-    first_value <- function(x) { x <- x[!is.na(x)]; if (length(x)) x[[1L]] else NA_real_ }
-    result <- result[, lapply(.SD, first_value), by = keys]
-    qn <- paste0("q", vapply(all_taus, format, "", trim = TRUE, scientific = FALSE))
-    for (cols in list(qn, paste0(qn, "_working"))) {
-      cols <- intersect(cols, names(result))
-      if (!length(cols)) next
-      m <- sort_case_quantiles(result[, ..cols])
-      result[, (cols) := as.data.table(m)]
-    }
-    result[, prediction := q0.5]
-    if ("q0.5_working" %in% names(result)) result[, prediction_working := q0.5_working]
-  }
-  result
-}
+# See assemble_prediction_parts (prediction_quantiles.R).
+assemble_predictions <- function(parts) assemble_prediction_parts(parts, quantile_pools, all_taus)
 
 # Each origin's predictions are written as soon as its fits finish, to
 # OUTPUT.by_origin/origin_NNN.csv.gz, so a long backtest can be checked (and its finished
 # origins kept) while it runs. The combined OUTPUT is written at the end as before.
 origin_dir <- if (is.na(origin_dir_flag)) paste0(output_path, ".by_origin") else origin_dir_flag
 write_origin_predictions <- function(fold, first) {
-  if (length(out) < first) return(invisible())
+  if (batch_mode || length(out) < first) return(invisible())   # a batch's parts are assembled later
   label <- if ("fold_id" %in% names(schedule)) schedule$fold_id[[fold]] else fold
   dir.create(origin_dir, showWarnings = FALSE, recursive = TRUE)
   part <- file.path(origin_dir, sprintf("origin_%03d.csv.gz", as.integer(label)))
@@ -863,6 +877,7 @@ for (fold in fold_ids) {
             served = list(), served_key = character(0))
         }
         specs[[key]]$taus <- c(specs[[key]]$taus, pool_tau)
+        specs[[key]]$pairs <- c(specs[[key]]$pairs, paste(format(pool_tau, scientific = FALSE, trim = TRUE), pid))
         specs[[key]]$served[[length(specs[[key]]$served) + 1L]] <- fold_pools[pool == pid, .(geo_value, lag)]
         specs[[key]]$served_key <- c(specs[[key]]$served_key, keys$assigned_key[i])
       }
@@ -893,6 +908,7 @@ for (fold in fold_ids) {
                                as.integer(if (is.na(latest_fold)) max(fold_ids) else latest_fold))
     n_skipped_train_only <- 0L
     for (sp in specs) {
+      if (batch_mode && !any(sp$pairs %in% batch_pairs)) next
       fit_taus <- sort(unique(c(sp$taus, 0.5)))
       members <- unique(sp$learned)
       setorderv(members, c("geo_value", "lag"))
@@ -917,9 +933,15 @@ for (fold in fold_ids) {
       # those lags has a test row at this origin; then, if still sparse, to all rows.
       fallback_lags <- unique(sp$assigned$lag)
       if (length(train_rows) < 10L) {
+        if (batch_mode && !batch_complete && !any(sp$pairs %in% fallback_ok_pairs))
+          stop("batch: fit ", sp$label, " widens to its lags, whose tasks this batch did not load")
         train_rows <- pos_in_key[which(original_lag %in% fallback_lags)]
       }
-      if (length(train_rows) < 10L) train_rows <- pos_in_key[seq_along(original_lag)]
+      if (length(train_rows) < 10L) {
+        if (batch_mode && !batch_complete)
+          stop("batch: fit ", sp$label, " widens to every training row, which this batch did not load")
+        train_rows <- pos_in_key[seq_along(original_lag)]
+      }
       pool_train <- w_key[train_rows, ..mp_cols]
       # revision_forecast takes a test frame even when predictions are
       # disabled; a training row (all columns) supplies it and is never forecast.
@@ -1137,34 +1159,19 @@ fold_timing_table <- if (length(fold_timings)) rbindlist(fold_timings) else
 fold_timing_path <- paste0(output_path, ".fold_seconds.csv")
 fwrite(fold_timing_table, fold_timing_path)
 
+if (batch_mode) saveRDS(out, raw_parts_path)   # assembled across batches by models/batched_fit.py
 # A run over the schedule with no predictions at all is a configuration error. One origin (--fold, as a
 # by-origin backtest runs it) can legitimately have nothing to forecast: an empty table is written.
-if (!length(out) && !unresolved_only && is.na(only_fold)) {
+if (!batch_mode && !length(out) && !unresolved_only && is.na(only_fold)) {
   stop("No comparator predictions were produced -- check the schedule and prepared data.")
 }
-if (!length(out)) {
-  result <- data.table(
-    method = character(), fold = integer(), cutoff = as.Date(character()),
-    geo_value = character(), reference_date = as.Date(character()),
-    report_date = as.Date(character()), lag = integer(),
-    target_date = as.Date(character()), prediction = numeric())
-  for (tau in experiment_taus) {
-    result[[paste0("q", format(tau, trim = TRUE, scientific = FALSE))]] <- numeric()
-  }
-} else {
-  result <- assemble_predictions(out)
+if (!batch_mode) {   # a batch writes no predictions of its own (see --raw-parts)
+  result <- if (length(out)) assemble_predictions(out) else empty_prediction_table(experiment_taus)
+  # Atomic: in one-origin-at-a-time mode the main output is the same path as the origin file
+  # write_origin_predictions has already written; a reader must never see a partial file.
+  write_predictions_atomically(result, output_path)
+  message("Wrote ", nrow(result), " comparator rows to ", output_path)
 }
-# Written to a temporary file and renamed, so a reader never sees a partial file. In one-origin-at-
-# a-time mode the main output is the same path as the origin file write_origin_predictions has already
-# written; a non-atomic rewrite here let a concurrent reader score a truncated file.
-output_tmp <- paste0(output_path, ".tmp")
-if (grepl("\\.gz$", output_path)) {
-  fwrite(result, output_tmp, compress = "gzip")
-} else {
-  fwrite(result, output_tmp)
-}
-if (!file.rename(output_tmp, output_path)) stop("could not move ", output_tmp, " to ", output_path)
-message("Wrote ", nrow(result), " comparator rows to ", output_path)
 failure_table <- if (length(fit_failures)) rbindlist(fit_failures, fill = TRUE) else
   data.table(method = character(), fold = integer(), group = character(),
              pool_id = character(), expected_test_rows = integer(), error = character(),
@@ -1215,5 +1222,7 @@ jsonlite::write_json(list(
   weekday_groups = weekday_groups,
   calendar_indicators_constant_in_triangle = I(constant_calendar_in_triangle),
   effective_base_params = effective_base_params,
-  taus = experiment_taus
+  taus = experiment_taus,
+  revision_offset = revision_offset,
+  naive_pivc = naive_pivc
 ), paste0(output_path, ".provenance.json"), auto_unbox = TRUE, pretty = TRUE)

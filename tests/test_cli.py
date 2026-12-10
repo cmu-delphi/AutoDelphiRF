@@ -342,7 +342,8 @@ def test_raw_config_sets_genuine_testing_for_the_run(tmp_path, archive_csv, monk
                                           # and to exact pooling,
                                           "revroute_pool_resolution": 0.0,
                                           # fitting the target without the revision offset.
-                                          "delphirf_revision_offset": False}
+                                          "delphirf_revision_offset": True,
+                                          "naive_delphirf_pivc": False}
 
 
 def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv, capsys):

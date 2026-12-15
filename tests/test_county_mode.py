@@ -9,7 +9,7 @@ from autodelphirf.app import cli
 from autodelphirf.core import county_mode
 from autodelphirf.core.config import load_dataset_config
 from autodelphirf.revroute.pooling.compact import settings
-from autodelphirf.workflow.run import run_pipeline
+from autodelphirf.workflow.pipeline import run_pipeline
 
 from test_skipped_and_duplicates import archive_frame
 

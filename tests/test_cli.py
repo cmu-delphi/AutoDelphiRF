@@ -68,15 +68,15 @@ def test_an_unknown_layer_is_rejected_with_the_available_ones(capsys):
     assert exit_info.value.code == 2
     error = capsys.readouterr().err
     assert "not_a_layer" in error
-    assert "red" in error          # the list of real ones
+    assert "naive_delphirf" in error          # the list of real ones
 
 
 def test_known_layers_parse_into_a_tuple():
-    assert cli._layers("baseline_null,red") == ("baseline_null", "red")
+    assert cli._layers("baseline_null,naive_delphirf") == ("baseline_null", "naive_delphirf")
 
 
 def test_whitespace_around_layer_names_is_tolerated():
-    assert cli._layers(" baseline_null , red ") == ("baseline_null", "red")
+    assert cli._layers(" baseline_null , naive_delphirf ") == ("baseline_null", "naive_delphirf")
 
 
 def test_an_empty_layer_list_is_rejected():
@@ -139,7 +139,7 @@ def test_run_with_a_config_does_not_demand_preparation_options(tmp_path, capsys)
     """--config is a complete description; --name would be noise."""
     config = tmp_path / "d.json"
     config.write_text(json.dumps({"name": "d", "prepared_dir": "input", "output_dir": "out",
-                                  "prediction_layers": ["red"]}))
+                                  "model_methods": ["naive_delphirf"]}))
     # Fails on the absent prepared_dir, NOT on a missing --name.
     assert cli.main(["run", "--config", str(config), "--diagnosis-only"]) == 2
     assert "--name" not in capsys.readouterr().err
@@ -209,7 +209,7 @@ def test_removed_calibration_only_alias_is_rejected(capsys):
 def test_a_config_pointing_at_no_prepared_dataset_explains_what_was_expected(tmp_path, capsys):
     config = tmp_path / "d.json"
     config.write_text(json.dumps({"name": "d", "prepared_dir": "input", "output_dir": "out",
-                                  "prediction_layers": ["red"]}))
+                                  "model_methods": ["naive_delphirf"]}))
     (tmp_path / "input").mkdir()
     assert cli.main(["run", "--config", str(config), "--diagnosis-only"]) == 2
     assert "was not prepared by AutoDelphiRF" in capsys.readouterr().err
@@ -222,7 +222,7 @@ def test_an_external_triangle_is_refused_before_anything_is_written(tmp_path, ca
                   "report_date": ["2024-01-02"], "lag": [1]}).to_csv(prepared / "aa.csv", index=False)
     config = tmp_path / "d.json"
     config.write_text(json.dumps({"name": "d", "prepared_dir": "input", "output_dir": "out",
-                                  "prediction_layers": ["baseline_null"]}))
+                                  "model_methods": ["baseline_null"]}))
     assert cli.main(["run", "--config", str(config)]) == 2
     error = capsys.readouterr().err
     assert "Prepared triangles built elsewhere are not supported" in error
@@ -295,7 +295,7 @@ def test_raw_config_drives_diagnosis_with_relative_paths_and_column_mapping(
         "columns": {"geo_value": "place", "reference_date": "event_date",
                     "report_date": "issue_date", "values": ["count"]},
         "value_type": "count",
-        "model_methods": ["baseline_null", "red"],
+        "model_methods": ["baseline_null", "naive_delphirf"],
     }))
     assert cli.main(["diagnose", "--raw-config", str(config)]) == 0
     assert "locations           2" in capsys.readouterr().out
@@ -336,14 +336,12 @@ def test_raw_config_sets_genuine_testing_for_the_run(tmp_path, archive_csv, monk
     recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
     assert recorded["case_selection"] == {"genuine_training": True,
                                           "genuine_testing": genuine_testing,
-                                          "revroute_min_pool_rows": 200,
-                                          # New preparations default to the adaptive rule.
-                                          "revroute_pool_rule": "quantile_adaptive",
-                                          # and to exact pooling,
+                                          # New preparations default to exact pooling,
                                           "revroute_pool_resolution": 0.0,
                                           # fitting the target without the revision offset.
                                           "delphirf_revision_offset": True,
-                                          "naive_delphirf_pivc": False}
+                                          "naive_delphirf_extras_penalty": "fixed",
+                                          "revroute_delphirf_extras_penalty": "fixed"}
 
 
 def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv, capsys):
@@ -355,7 +353,12 @@ def test_raw_config_rejects_a_non_boolean_genuine_testing(tmp_path, archive_csv,
     assert "genuine_testing must be true or false" in capsys.readouterr().err
 
 
-def test_raw_config_sets_revroute_min_pool_rows_for_the_run(tmp_path, archive_csv, monkeypatch):
+@pytest.mark.parametrize("legacy", [{"revroute_pool_rule": "quantile_adaptive"},
+                                    {"revroute_min_pool_rows": 100},
+                                    {"revroute_pool_rule": "quantile_adaptive",
+                                     "revroute_min_pool_rows": 200}])
+def test_raw_config_still_accepts_the_quantile_rule_fields(tmp_path, archive_csv, monkeypatch,
+                                                           legacy):
     def fake_bridge(spec, on_output=None):
         spec.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -363,31 +366,24 @@ def test_raw_config_sets_revroute_min_pool_rows_for_the_run(tmp_path, archive_cs
     config = tmp_path / "raw.json"
     config.write_text(json.dumps({
         "name": "sel", "archive": str(archive_csv), "work_dir": "work",
-        "preprocessing": {"target_lag": 21}, "revroute_min_pool_rows": 100}))
+        "preprocessing": {"target_lag": 21}, **legacy}))
     assert cli.main(["prepare", "--raw-config", str(config)]) == 0
     dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
-    assert dataset["revroute_min_pool_rows"] == 100
+    assert "revroute_pool_rule" not in dataset and "revroute_min_pool_rows" not in dataset
     recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
-    assert recorded["case_selection"]["revroute_min_pool_rows"] == 100
+    assert not {"revroute_pool_rule", "revroute_min_pool_rows"} & set(recorded["case_selection"])
 
 
-def test_raw_config_can_choose_the_min_rows_pool_rule(tmp_path, archive_csv, monkeypatch):
-    def fake_bridge(spec, on_output=None):
-        spec.output_dir.mkdir(parents=True, exist_ok=True)
-
-    monkeypatch.setattr("autodelphirf.pre_diagnosis.preparation.run_r_bridge", fake_bridge)
+def test_raw_config_rejects_the_removed_min_rows_pool_rule(tmp_path, archive_csv, capsys):
     config = tmp_path / "raw.json"
     config.write_text(json.dumps({
         "name": "sel", "archive": str(archive_csv), "work_dir": "work",
         "preprocessing": {"target_lag": 21}, "revroute_pool_rule": "min_rows"}))
-    assert cli.main(["prepare", "--raw-config", str(config)]) == 0
-    dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
-    assert dataset["revroute_pool_rule"] == "min_rows"
-    recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
-    assert recorded["case_selection"]["revroute_pool_rule"] == "min_rows"
+    assert cli.main(["prepare", "--raw-config", str(config)]) == 2
+    assert "min_rows pooling" in capsys.readouterr().err
 
 
-def test_raw_config_sets_the_quantile_adaptive_pool_rule(tmp_path, archive_csv, monkeypatch):
+def test_raw_config_sets_the_pooling_compute_settings(tmp_path, archive_csv, monkeypatch):
     def fake_bridge(spec, on_output=None):
         spec.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -395,14 +391,11 @@ def test_raw_config_sets_the_quantile_adaptive_pool_rule(tmp_path, archive_csv, 
     config = tmp_path / "raw.json"
     config.write_text(json.dumps({
         "name": "sel", "archive": str(archive_csv), "work_dir": "work",
-        "preprocessing": {"target_lag": 21}, "revroute_pool_rule": "quantile_adaptive",
+        "preprocessing": {"target_lag": 21},
         "revroute_pool_workers": 9, "revroute_fit_cores": 2}))
     assert cli.main(["prepare", "--raw-config", str(config)]) == 0
     dataset = json.loads((tmp_path / "work" / "sel.json").read_text())
-    assert (dataset["revroute_pool_rule"], dataset["revroute_pool_workers"],
-            dataset["revroute_fit_cores"]) == ("quantile_adaptive", 9, 2)
-    recorded = json.loads((tmp_path / "work" / "sel" / "preparation.json").read_text())
-    assert recorded["case_selection"]["revroute_pool_rule"] == "quantile_adaptive"
+    assert (dataset["revroute_pool_workers"], dataset["revroute_fit_cores"]) == (9, 2)
 
 
 @pytest.mark.parametrize("field, value", [("revroute_pool_rule", "largest"),
@@ -414,16 +407,6 @@ def test_raw_config_rejects_invalid_pooling_settings(tmp_path, archive_csv, caps
                                   "preprocessing": {"target_lag": 21}, field: value}))
     assert cli.main(["prepare", "--raw-config", str(config)]) == 2
     assert field in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("value", [-1, 1.5, True, "100"])
-def test_raw_config_rejects_an_invalid_revroute_min_pool_rows(tmp_path, archive_csv, capsys, value):
-    config = tmp_path / "raw.json"
-    config.write_text(json.dumps({"name": "sel", "archive": str(archive_csv),
-                                  "preprocessing": {"target_lag": 21},
-                                  "revroute_min_pool_rows": value}))
-    assert cli.main(["prepare", "--raw-config", str(config)]) == 2
-    assert "revroute_min_pool_rows must be a nonnegative integer" in capsys.readouterr().err
 
 
 def test_malformed_lag_terms_are_reported(tmp_path, archive_csv, capsys):
@@ -498,7 +481,7 @@ def test_prepare_reaches_the_r_bridge_with_the_diagnosed_settings(tmp_path, arch
     out = tmp_path / "work"
     assert cli.main(["prepare", "--archive", str(archive_csv), "--name", "mine",
                      "--out", str(out), "--target-lag", "21",
-                     "--layers", "baseline_null,red"]) == 0
+                     "--layers", "baseline_null,naive_delphirf"]) == 0
 
     spec = captured["spec"]
     assert captured["on_output"] is None
@@ -508,7 +491,7 @@ def test_prepare_reaches_the_r_bridge_with_the_diagnosed_settings(tmp_path, arch
 
     # The dataset config is written and points back at the triangle.
     config_path = out / "mine.json"
-    assert json.loads(config_path.read_text())["prediction_layers"] == ["baseline_null", "red"]
+    assert json.loads(config_path.read_text())["model_methods"] == ["baseline_null", "naive_delphirf"]
     # Provenance is recorded next to the triangle.
     provenance = json.loads((spec.output_dir / "preparation.json").read_text())
     assert provenance["raw_archive"].endswith("archive.csv")
@@ -532,7 +515,7 @@ def test_raw_config_drives_preparation_and_records_requested_methods(
                     "geo_value": "geo_value", "values": ["value"]},
         "preprocessing": {"target_lag": 21, "lag_terms": [1, 7], "training_days": 140,
                           "triangle_format": "csv"},
-        "model_methods": ["baseline_null", "red"],
+        "model_methods": ["baseline_null", "naive_delphirf"],
     }))
     assert cli.main(["prepare", "--raw-config", str(config)]) == 0
     spec = captured["spec"]
@@ -541,20 +524,20 @@ def test_raw_config_drives_preparation_and_records_requested_methods(
     assert spec.lag_terms == (1, 7)
     assert spec.training_days == 140
     generated = json.loads((tmp_path / "work" / "mine.json").read_text())
-    assert generated["model_methods"] == ["baseline_null", "red"]
+    assert generated["model_methods"] == ["baseline_null", "naive_delphirf"]
 
 
 def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatch):
     prepared_config = tmp_path / "work" / "mine.json"
     called = {}
 
-    def fake_prepare(spec, prediction_layers, config_path):
+    def fake_prepare(spec, model_methods, config_path):
         called["spec"] = spec
-        called["methods"] = prediction_layers
+        called["methods"] = model_methods
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps({
             "name": "mine", "prepared_dir": "mine", "output_dir": "results",
-            "model_methods": list(prediction_layers)}))
+            "model_methods": list(model_methods)}))
         return config_path
 
     def fake_run(config, diagnosis_only=False, post_assessment=True, calibration=False, pit=False,
@@ -565,15 +548,15 @@ def test_raw_config_can_drive_the_complete_run(tmp_path, archive_csv, monkeypatc
         return {}
 
     monkeypatch.setattr(cli, "prepare_dataset", fake_prepare)
-    monkeypatch.setattr("autodelphirf.workflow.run.run_pipeline", fake_run)
+    monkeypatch.setattr("autodelphirf.workflow.pipeline.run_pipeline", fake_run)
     config = tmp_path / "raw.json"
     config.write_text(json.dumps({
         "name": "mine", "archive": archive_csv.name, "work_dir": "work",
         "preprocessing": {"target_lag": 21},
-        "model_methods": ["baseline_null", "red"],
+        "model_methods": ["baseline_null", "naive_delphirf"],
     }))
     assert cli.main(["run", "--raw-config", str(config)]) == 0
-    assert called["methods"] == ("baseline_null", "red")
+    assert called["methods"] == ("baseline_null", "naive_delphirf")
     assert called["run_config"].name == "mine"
     assert called["post_assessment"] is True
     assert called["save_models"] is True        # models are saved unless --no-save-models
@@ -602,42 +585,28 @@ def _frozen_run(tmp_path, case_selection):
         "training_days": 365, "smoothed": False, "testing_days": 7}}))
 
 
-@pytest.mark.parametrize("case_selection, frozen", [
-    ({"revroute_min_pool_rows": 100}, 100),
-    # A first run prepared before the minimum existed ran without one.
-    ({}, 0)])
-def test_update_inherits_the_first_runs_revroute_min_pool_rows(tmp_path, case_selection, frozen):
+@pytest.mark.parametrize("case_selection", [
+    {"revroute_pool_rule": "quantile_adaptive"},
+    {"revroute_pool_rule": "quantile_adaptive", "revroute_min_pool_rows": 200},
+    # Written by this version, which records no rule.
+    {}])
+def test_update_continues_a_first_run_that_pooled_by_quantile(tmp_path, case_selection):
     import argparse
     _frozen_run(tmp_path, case_selection)
     arguments = cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
-    assert arguments.revroute_min_pool_rows == frozen
+    assert not hasattr(arguments, "revroute_pool_rule")
+    assert not hasattr(arguments, "revroute_min_pool_rows")
 
 
-def test_update_refuses_a_different_revroute_min_pool_rows(tmp_path):
-    import argparse
-    _frozen_run(tmp_path, {"revroute_min_pool_rows": 0})
-    with pytest.raises(ValueError, match="revroute_min_pool_rows is frozen at 0"):
-        cli._apply_frozen_update_settings(argparse.Namespace(
-            out=str(tmp_path), name="sel", revroute_min_pool_rows=200))
-
-
-@pytest.mark.parametrize("case_selection, frozen", [
-    ({"revroute_pool_rule": "quantile_adaptive"}, "quantile_adaptive"),
+@pytest.mark.parametrize("case_selection", [
+    {"revroute_pool_rule": "min_rows"},
     # A first run prepared before the rule existed used the minimum pool size.
-    ({}, "min_rows")])
-def test_update_inherits_the_first_runs_pool_rule(tmp_path, case_selection, frozen):
+    {"revroute_min_pool_rows": 100}])
+def test_update_refuses_a_first_run_that_pooled_with_min_rows(tmp_path, case_selection):
     import argparse
     _frozen_run(tmp_path, case_selection)
-    arguments = cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
-    assert arguments.revroute_pool_rule == frozen
-
-
-def test_update_refuses_a_different_pool_rule(tmp_path):
-    import argparse
-    _frozen_run(tmp_path, {"revroute_pool_rule": "min_rows"})
-    with pytest.raises(ValueError, match="revroute_pool_rule is frozen at min_rows"):
-        cli._apply_frozen_update_settings(argparse.Namespace(
-            out=str(tmp_path), name="sel", revroute_pool_rule="quantile_adaptive"))
+    with pytest.raises(ValueError, match="min_rows pooling .* has been removed"):
+        cli._apply_frozen_update_settings(argparse.Namespace(out=str(tmp_path), name="sel"))
 
 
 @pytest.mark.parametrize("case_selection, frozen", [

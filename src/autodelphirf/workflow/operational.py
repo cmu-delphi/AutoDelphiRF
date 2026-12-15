@@ -14,7 +14,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-from ..comparators.red import ROUTED_TAUS
+from ..core.quantiles import QUANTILE_TAUS
 from ..core.defaults import to_reporting_scale
 from ..core.io import read_csv
 from ..post_assessment.scoring import wis
@@ -360,8 +360,8 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
         ledger.loc[positions, "absolute_error_working"] = np.abs(
             truth_working - prediction_working)
         ledger.loc[positions, "true_remaining_revision"] = truth_raw - provisional
-        raw_q = [f"q{tau:g}" for tau in ROUTED_TAUS]
-        work_q = [f"q{tau:g}_working" for tau in ROUTED_TAUS]
+        raw_q = [f"q{tau:g}" for tau in QUANTILE_TAUS]
+        work_q = [f"q{tau:g}_working" for tau in QUANTILE_TAUS]
         complete = (ledger.loc[positions, raw_q].notna().all(axis=1).to_numpy()
                     if all(column in ledger for column in raw_q)
                     else np.zeros(len(positions), bool))

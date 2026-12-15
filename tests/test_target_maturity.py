@@ -17,7 +17,7 @@ from autodelphirf.post_assessment.reliability import eligible_history
 from autodelphirf.pre_diagnosis.preparation import build_spec, run_r_bridge
 from autodelphirf.workflow.operational import (append_forecast_ledger, read_forecast_ledger,
                                                refresh_forecast_ledger_truth)
-from autodelphirf.workflow.run import build_cases
+from autodelphirf.workflow.case_construction import build_cases
 
 from conftest import archive_frame
 from test_end_to_end import requires_delphirf

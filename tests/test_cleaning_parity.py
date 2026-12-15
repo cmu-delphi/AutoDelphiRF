@@ -165,7 +165,7 @@ def test_each_side_keeps_its_own_scope_and_says_so(archive, tmp_path):
 
 def test_a_run_refuses_mismatched_cleaning_contracts(tmp_path, monkeypatch):
     from test_target_lag_diagnosis import prepared_only_dataset
-    from autodelphirf.workflow.run import run_pipeline
+    from autodelphirf.workflow.pipeline import run_pipeline
     monkeypatch.chdir(tmp_path)
     config = prepared_only_dataset(tmp_path, target_lag=7)
     preparation = config.prepared_dir / "preparation.json"
@@ -277,7 +277,7 @@ def test_preparation_records_both_audits(archive, tmp_path):
                       as_of_date=str(AS_OF.date()), smoothed=True, triangle_format="csv",
                       **{k: v for k, v in COLUMNS.items()})
     from autodelphirf.pre_diagnosis.preparation import prepare_dataset
-    prepare_dataset(spec, prediction_layers=("baseline_null",), config_path=tmp_path / "both.json")
+    prepare_dataset(spec, model_methods=("baseline_null",), config_path=tmp_path / "both.json")
     audits = json.loads((tmp_path / "both" / "preparation.json").read_text())["raw_cleaning_audits"]
     assert audits["pre_diagnosis"]["scope"] == "pre_diagnosis"
     assert audits["feature_preparation"]["scope"] == "feature_preparation"

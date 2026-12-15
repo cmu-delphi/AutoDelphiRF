@@ -14,20 +14,19 @@ def primary_comparison_pairs(methods: dict[str, str]) -> tuple[list[tuple[str, s
     """Build default point and distribution comparison pairs.
 
     ``methods`` maps a role to the method name actually present in the
-    data, e.g. ``{"red": "red", "null": "baseline_null",
-    "naive": "naive_delphirf", "similarity": "similarity_weighted_delphirf",
-    "hybrid_calendar": "residual_calendar", "hybrid_full": "residual_full"}``.
+    data, e.g. ``{"candidate": "delphirf", "null": "baseline_null",
+    "naive": "naive_delphirf", "global": "global_delphirf"}``.
     Missing roles are skipped. Point comparisons use the carry-forward method
-    as the reference when it is available. Distribution comparisons use RED as
-    the reference when selected, otherwise the main DelphiRF method.
+    as the reference when it is available. Distribution comparisons use the
+    main DelphiRF method as the reference.
     """
-    ordered_roles = ("candidate", "red", "naive", "global", "similarity")
+    ordered_roles = ("candidate", "naive", "global")
     available = [methods[role] for role in ordered_roles if role in methods]
-    point_reference = methods.get("null") or methods.get("red")
+    point_reference = methods.get("null")
     point_pairs = ([(name, point_reference) for name in available if name != point_reference]
                    if point_reference else [])
 
-    distribution_reference = methods.get("red") or methods.get("candidate")
+    distribution_reference = methods.get("candidate")
     distribution_pairs = (
         [(name, distribution_reference) for name in available if name != distribution_reference]
         if distribution_reference else [])

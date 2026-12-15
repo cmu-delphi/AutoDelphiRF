@@ -34,11 +34,10 @@ def test_missing_resource_names_the_install_not_the_user():
 
 def test_load_resource_parses_json():
     defaults = resources.load_resource("pipeline_defaults.json")
-    assert {"red_routing", "calibration_reliability", "evaluation"} <= set(defaults)
-    # Blocks nothing reads are gone, and RED's bandwidth is labelled as RED's.
-    assert not {"routing", "residual", "rr_delphirf", "graph_fused_delphirf"} & set(defaults)
-    assert "training_days" not in defaults["red_routing"]
-    assert "not Delphi-RF's decay parameter" in defaults["red_routing"]["note"]
+    assert {"calibration_reliability", "evaluation"} <= set(defaults)
+    # Blocks nothing reads are gone, including the removed RED comparator's routing settings.
+    assert not {"routing", "red_routing", "residual", "rr_delphirf",
+                "graph_fused_delphirf"} & set(defaults)
 
 
 def test_defaults_module_reads_its_constants_from_package_data():
@@ -47,5 +46,5 @@ def test_defaults_module_reads_its_constants_from_package_data():
 
     assert defaults.CONFIG_PATH == resources.resource_path("pipeline_defaults.json")
     assert defaults.VERSION
-    assert defaults.ROUTING_DEFAULTS
+    assert not hasattr(defaults, "ROUTING_DEFAULTS")
 # End of packaged-resource tests.

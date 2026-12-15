@@ -10,13 +10,14 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from autodelphirf.models.fit_spec import training_r_source
 from autodelphirf.app import cli
 from autodelphirf.models.delphirf_backend import train_delphirf
 from autodelphirf.pre_diagnosis import preparation
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
 from autodelphirf.pre_diagnosis.preparation import (PreparationError, build_spec,
                                                     parse_weekday_groups)
-from autodelphirf.workflow.run import run_pipeline
+from autodelphirf.workflow.pipeline import run_pipeline
 
 from conftest import archive_frame
 from test_target_lag_diagnosis import prepared_only_dataset
@@ -214,7 +215,7 @@ def rscript():
 def test_reference_and_report_weekday_features_follow_the_groups(tmp_path):
     """A label that is also a weekday name cannot corrupt another group."""
     from autodelphirf.core.resources import resource_path
-    source = resource_path("train_delphirf.R").read_text().splitlines()
+    source = training_r_source().splitlines()
     start = next(i for i, line in enumerate(source) if line.startswith("add_weekday_groups <- function"))
     end = next(i for i in range(start + 1, len(source)) if source[i] == "}")
     function = "\n".join(source[start:end + 1])

@@ -6,6 +6,7 @@ import subprocess
 import numpy as np
 import pytest
 
+from autodelphirf.models.fit_spec import TRAINING_R_FILES, training_r_source
 from autodelphirf.core.resources import resource_path
 
 pytestmark = pytest.mark.skipif(shutil.which("Rscript") is None, reason="needs Rscript")
@@ -40,10 +41,14 @@ def test_a_row_missing_quantiles_sorts_the_ones_it_has():
 
 def test_the_adapter_sorts_with_the_shared_helper():
     # train_delphirf.R and assemble_delphirf_parts.R (batched fits) assemble with the same helper.
-    script = resource_path("train_delphirf.R").read_text()
-    assert 'source(file.path(dirname(normalizePath(script_path)), "prediction_quantiles.R")' in script
+    script = training_r_source()
+    assert '"prediction_quantiles.R"' in resource_path("train_delphirf.R").read_text()
+    assert "source(file.path(resource_dir, helper), local = TRUE)" in script
     assert "assemble_prediction_parts(parts, quantile_pools, all_taus)" in script
     assert "assemble_prediction_parts(" in resource_path("assemble_delphirf_parts.R").read_text()
     helpers = resource_path("prediction_quantiles.R").read_text()
     assert "sort_case_quantiles(result[, ..cols])" in helpers
-    assert "complete.cases(m)" not in script  # no second, complete-rows-only sort left behind
+    # No second, complete-rows-only sort left behind in the driver outside the shared helper.
+    driver = "\n".join(resource_path(name).read_text() for name in TRAINING_R_FILES
+                       if name != "prediction_quantiles.R")
+    assert "complete.cases(m)" not in driver

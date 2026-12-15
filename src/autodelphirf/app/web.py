@@ -8,7 +8,7 @@ never converts the diagnostic range into a target automatically.
 
 The server runs the real pipeline in this process: it calls
 ``prepare.diagnose_archive``, then ``prepare.prepare_dataset`` (which shells
-out to DelphiRF), then ``workflow.run_pipeline``. Nothing is uploaded
+out to DelphiRF), then ``workflow.pipeline.run_pipeline``. Nothing is uploaded
 anywhere; the archive is copied into a working directory on this machine.
 
 Security. This server writes files and runs subprocesses on behalf of
@@ -81,41 +81,30 @@ COLUMN_HINTS = {
 #: Layers offered in the UI, with the one-line description shown beside each.
 LAYER_DESCRIPTIONS = {
     "baseline_null": "No adjustment. Carries the currently available value forward as the nowcast.",
-    "red": ("Finds historical observations with similar revision patterns. Primarily intended "
-            "for sparse reporting histories, such as weekly data."),
     "delphirf": ("The primary AutoDelphiRF method. It automatically decides which reporting "
                   "lags and locations can share information."),
-    "naive_delphirf": ("Fits locations separately; small reporting lags are modeled separately "
-                        "and larger reporting lags are grouped."),
-    "similarity_weighted_delphirf": "DelphiRF with its prospective similarity weights.",
+    "naive_delphirf": "Fits each location and each reporting lag separately.",
     "global_delphirf": "Uses one model that combines all locations and reporting lags.",
 }
 
 LAYER_LABELS = {
     "baseline_null": "Latest reported value",
-    "red": "Revision-pattern matching",
     "delphirf": "RevRoute-DelphiRF",
     "naive_delphirf": "Naive DelphiRF",
-    "similarity_weighted_delphirf": "Similarity-weighted DelphiRF",
     "global_delphirf": "Global DelphiRF",
 }
 
-# Still registered and runnable through the CLI/configuration API, but omitted
-# from the development web selector until its presentation is ready.
-WEB_HIDDEN_LAYERS = frozenset({"similarity_weighted_delphirf"})
 
 
-
-#: The replay prints one of these per retraining origin it finishes. Parsed
+#: The run prints one of these per retraining origin it finishes. Parsed
 #: rather than plumbed through a callback because ``run_pipeline`` reports on
 #: stdout, which this server is already capturing line by line.
 FOLD_PROGRESS = re.compile(
     r"Evaluated retraining date (\d+) of (\d+)")
 
-#: Layers that fit forests and cost substantially more than RED alone. Shown
-#: as a warning beside the checkbox rather than hidden.
-EXPENSIVE_LAYERS = frozenset({"delphirf", "naive_delphirf",
-                              "similarity_weighted_delphirf", "global_delphirf"})
+#: Layers that fit DelphiRF models and cost substantially more than the latest
+#: value. Shown as a warning beside the checkbox rather than hidden.
+EXPENSIVE_LAYERS = frozenset({"delphirf", "naive_delphirf", "global_delphirf"})
 
 DELPHIRF_LAYERS = EXPENSIVE_LAYERS
 
@@ -437,7 +426,7 @@ class Job:
     finished: float = 0.0
     origins_done: int = 0
     origins_total: int = 0
-    #: Origins the schedule asked for. The replay evaluates only those with
+    #: Origins the schedule asked for. The run evaluates only those with
     #: eligible cases, which near the end of an archive is fewer: the target
     #: needs L days of follow-up that the newest origins do not have yet.
     origins_scheduled: int = 0
@@ -445,7 +434,7 @@ class Job:
     stop_requested: bool = False
 
     def append(self, line: str) -> None:
-        # Bounded: a long replay prints per-origin progress and the page only
+        # Bounded: a long run prints per-origin progress and the page only
         # ever renders the tail.
         self.log.append(line)
         del self.log[:-500]
@@ -616,7 +605,7 @@ class Session:
     def _run(self, request: dict) -> None:
         job = self.job
         try:
-            layers = tuple(request.get("layers") or DEFAULT_LAYERS)
+            layers = tuple(request.get("model_methods") or DEFAULT_LAYERS)
             unknown = [name for name in layers if name not in PREDICTION_LAYERS]
             if unknown:
                 raise PreparationError(f"unknown prediction layer(s): {unknown}")
@@ -627,7 +616,6 @@ class Session:
                 geo_col=request.get("geo_col") or None,
                 value_type=request.get("value_type", "count"),
                 target_lag=optional_int(request.get("target_lag"), "target_lag"),
-                confirm_target_lag=bool(request.get("confirm_target_lag")),
                 training_days=optional_int(request.get("training_days"), "training_days"),
                 testing_days=optional_int(request.get("retrain_days"), "retrain_days"),
                 first_origin_date=(request.get("first_origin_date") or None),
@@ -641,12 +629,12 @@ class Session:
             job.append(f"Retraining every {spec.testing_days} days from {spec.start_date} "
                        f"to {spec.end_date}")
             job.append("Building the prepared triangle with DelphiRF...")
-            config_path = prepare_dataset(spec, prediction_layers=layers,
+            config_path = prepare_dataset(spec, model_methods=layers,
                                           config_path=self.work_dir / f"{spec.name}.json",
                                           on_output=job.append, should_stop=self._check_stop)
 
             # The schedule the R bridge actually wrote, which is the honest
-            # denominator for the progress bar until the replay prints its own
+            # denominator for the progress bar until the run prints its own
             # (it counts only the origins with eligible cases).
             schedule = pd.read_csv(spec.output_dir / "test_dates.csv")
             job.origins_total = job.origins_scheduled = len(schedule)
@@ -658,7 +646,7 @@ class Session:
             # run_pipeline reports progress on stdout; route it into the log so
             # the page can show which fold is running.
             from ..core.config import load_dataset_config
-            from ..workflow.run import run_pipeline
+            from ..workflow.pipeline import run_pipeline
             config = load_dataset_config(config_path)
             with _capture_stdout(job.append):
                 run_pipeline(config, should_stop=self._check_stop)
@@ -807,7 +795,7 @@ class Handler(BaseHTTPRequestHandler):
                             "default": name in DEFAULT_LAYERS,
                             "expensive": name in EXPENSIVE_LAYERS}
                            for name in LAYER_DESCRIPTIONS
-                           if name in PREDICTION_LAYERS and name not in WEB_HIDDEN_LAYERS]}))
+                           if name in PREDICTION_LAYERS]}))
         else:
             self._json({"error": "not found"}, 404)
 

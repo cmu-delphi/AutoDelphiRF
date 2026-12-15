@@ -43,12 +43,12 @@ def test_the_provisional_value_is_on_the_targets_smoothing_level():
 def test_revroute_trajectories_use_the_targets_smoothing_level(tmp_path, monkeypatch):
     seen = {}
 
-    class Geometry:
-        tasks = [("aa", 1)]
+    class Seen(Exception):
+        pass
 
     def fake_pooling(training, target_lag, **kwargs):
         seen.update(kwargs)
-        return Geometry(), [0], .1, None, None
+        raise Seen  # the arguments are all this test needs
 
     monkeypatch.setattr(pooling_plan, "rolling_completed_training",
                         lambda prepared, cutoff, days: prepared)
@@ -56,8 +56,8 @@ def test_revroute_trajectories_use_the_targets_smoothing_level(tmp_path, monkeyp
     schedule = pd.DataFrame({"test_date": pd.to_datetime(["2022-03-01"]),
                              "training_days": [180], "target_lag": [14],
                              "target_column": ["log_value_target"]})
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, tmp_path / "pools.csv", min_pool_rows=0,
-                                  pool_rule="min_rows")
+    with pytest.raises(Seen):
+        pooling_plan.learn_task_pools(pd.DataFrame(), schedule, tmp_path / "pools.csv")
     assert seen["target_column"] == "log_value_target"
     assert seen["value_column"] == "log_value_raw"
 
@@ -82,25 +82,32 @@ def test_01_and_1_are_different_locations_in_diagnosis(tmp_path):
 
 
 def test_preserved_pools_keep_leading_zeros(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autodelphirf.revroute.pooling.bv_pinball import QUANTILE_LEVELS
+    from autodelphirf.revroute.pooling.clustering import SparseTaskGeometry
+
     output = tmp_path / "revroute_pools.csv"
-    pd.DataFrame({"fold": [1], "cutoff": ["2026-01-02"], "geo_value": ["01"],
-                  "lag": [1], "pool": [17], "threshold": [.2]}).to_csv(output, index=False)
+    quantile_file = tmp_path / "revroute_pools_by_quantile.csv"
+    n = len(QUANTILE_LEVELS)
+    pd.DataFrame({"fold": [1] * n, "cutoff": ["2026-01-02"] * n, "geo_value": ["01"] * n,
+                  "lag": [1] * n, "pool": [17] * n, "threshold": [.2] * n,
+                  "tau": QUANTILE_LEVELS}).to_csv(quantile_file, index=False)
     pd.DataFrame({"fold": [1], "cutoff": ["2026-01-02"], "represented_tasks": [1]}).to_csv(
         tmp_path / "revroute_pool_summary.csv", index=False)
-
-    class Geometry:
-        tasks = [("06", 2)]
-
+    tasks = [("06", 2), ("06", 3)]
+    geometry = SparseTaskGeometry(tasks, np.arange(2.0).reshape(2, 1), [np.zeros(3)] * 2, np.zeros(2))
+    prototypes = SimpleNamespace(rows=[np.arange(5), np.arange(5)])
     monkeypatch.setattr(pooling_plan, "rolling_completed_training",
                         lambda prepared, cutoff, days: prepared)
     monkeypatch.setattr(pooling_plan, "sparse_task_pooling",
-                        lambda *args, **kwargs: (Geometry(), [3], .4, None, None))
+                        lambda *args, **kwargs: (geometry, np.array([0, 1]), .4, None, prototypes))
+    monkeypatch.setattr(pooling_plan, "revision_targets",
+                        lambda *args, **kwargs: [np.linspace(0, .1, 5), np.linspace(.2, .3, 5)])
     schedule = pd.DataFrame({"test_date": pd.to_datetime(["2026-01-02", "2026-01-09"]),
                              "training_days": [30, 30], "target_lag": [28, 28],
                              "target_column": ["target", "target"]})
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=0,
-                                  preserve_existing=True, pool_rule="min_rows")
-    assert read_csv(output).geo_value.tolist() == ["01", "06"]
+    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, preserve_existing=True)
+    assert sorted(set(read_csv(quantile_file).geo_value)) == ["01", "06"]
 
 
 @requires_delphirf
@@ -157,23 +164,6 @@ def test_a_specified_target_lag_skips_the_target_lag_diagnosis():
     assert report.target_lag_suggested_range["skipped"] is True
     assert report.target_lag_completion_curve == {}
     assert report.resolved_target_lag == 21
-
-
-def test_red_learns_remaining_revision_on_the_targets_smoothing_level():
-    from autodelphirf.comparators.red_routing import build_curve_routing
-    rows = []
-    for reference in pd.date_range("2022-01-01", periods=12):
-        for lag in range(0, 7):
-            rows.append({"geo_value": "aa", "reference_date": reference, "lag": lag,
-                         "genuine_event": True,
-                         "log_value_raw": np.log1p(50. + 5 * lag),
-                         "log_value_7dav": np.log1p(1000.),
-                         "log_value_target": np.log1p(90.),
-                         "log_value_target_7dav": np.log1p(2000.)})
-    route = build_curve_routing(pd.DataFrame(rows), target_lag=7,
-                                target_column="log_value_target", initial_lag=0)
-    expected = np.log1p(90.) - np.log1p(50. + 5 * route.donors.lag.to_numpy())
-    assert np.allclose(route.donors.real_remaining_revision.to_numpy(), expected)
 
 
 def test_a_smoothed_target_keeps_the_seven_day_averaging(make_archive, tmp_path):

@@ -3,16 +3,19 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from autodelphirf.post_assessment.run import (assess_results,
                                               save_assessment_outputs, sha256)
 from autodelphirf.post_assessment.web_metrics import (_early_lag_location_summary,
-                                                      _location_quantile_summary)
+                                                      _location_quantile_summary,
+                                                      combine_web_metric_parts, web_metric_parts)
 from autodelphirf.core.config import load_dataset_config, write_resolved_config
-from autodelphirf.workflow.run import (_genuine_event_rows, forecast_time_assessment,
-                                       run_reliability_and_calibration)
+from autodelphirf.workflow.assessment_pipeline import (forecast_time_assessment,
+                                                       run_reliability_and_calibration)
+from autodelphirf.workflow.case_construction import genuine_event_rows as _genuine_event_rows
 
 
 def test_web_score_bands_weight_locations_equally_after_within_location_averaging():
@@ -59,6 +62,42 @@ def test_early_lag_location_summary_reports_mean_and_sample_sd_through_day_14():
     assert set(summary.metric) == {"ae", "wis", "ae_pct", "wis_pct"}
 
 
+
+def _interleaved_scores(seed, locations=6, rows=4000):
+    """Scored rows of several locations, interleaved, every case scored by both methods."""
+    rng = np.random.default_rng(seed)
+    cases = pd.DataFrame({"geo_value": rng.choice([f"{g:05d}" for g in range(locations)], rows),
+                          "fold": rng.integers(1, 4, rows),
+                          "reference_date": pd.Timestamp("2021-01-01")
+                          + pd.to_timedelta(np.arange(rows) // 30, unit="D"),
+                          "lag": np.arange(rows) % 30})
+    cases["report_date"] = cases.reference_date + pd.to_timedelta(cases.lag, unit="D")
+    cases["cutoff"] = pd.Timestamp("2021-01-01") + pd.to_timedelta(cases.fold * 7, unit="D")
+    frames = []
+    for method in ("baseline_null", "delphirf"):
+        frame = cases.assign(method=method, model_available=True)
+        for column in ("absolute_error", "wis_reporting", "relative_error_pct", "relative_wis_pct"):
+            frame[column] = rng.exponential(1.0, rows) * 10.0 ** rng.uniform(-3, 3, rows)
+        frame.loc[rng.random(rows) < 0.1, "wis_reporting"] = np.nan
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True)
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("chunk", [1, 2, 4])
+def test_web_tables_from_location_chunks_equal_the_whole_data_tables(seed, chunk):
+    """The chunked backtest assembles the web tables from location chunks: bit for bit the tables of the
+    whole data (pandas' grouped mean alone is not; it depends on the other groups in the frame)."""
+    scored = _interleaved_scores(seed)
+    whole = combine_web_metric_parts([web_metric_parts(scored)])
+    geos = sorted(scored.geo_value.unique())
+    chunked = combine_web_metric_parts([web_metric_parts(scored[scored.geo_value.isin(geos[i:i + chunk])])
+                                        for i in range(0, len(geos), chunk)])
+    for name, table in whole.items():
+        assert len(table)
+        assert chunked[name].to_csv(index=False) == table.to_csv(index=False), name
+
+
 def config_payload(tmp_path, results):
     prepared = tmp_path / "prepared"
     prepared.mkdir()
@@ -68,10 +107,10 @@ def config_payload(tmp_path, results):
         "output_dir": str(results),
         "working_scale": "log_value",
         "model_methods": ["baseline_null", "delphirf"],
-        "prediction_layers": ["baseline_null", "delphirf"],
+        "model_methods": ["baseline_null", "delphirf"],
         "comparator_methods": {"delphirf": "RevRoute DelphiRF"},
         "comparator_quantile_template": "q{tau:g}",
-        "uncertainty_layer": True,
+        "calibration_assessment": True,
     }
 
 
@@ -255,20 +294,20 @@ def test_reliability_and_calibration_modes_return_only_their_outputs(monkeypatch
     variants = row.assign(calibration_strategy="quantile_map_location_lag")
     quantile_reliability = pd.DataFrame({"strategy": ["base"]})
     pit = pd.DataFrame({"strategy": ["base"]})
-    monkeypatch.setattr("autodelphirf.workflow.run.prospective_calibration",
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.prospective_calibration",
                         lambda *args, **kwargs: calibrated.copy())
-    monkeypatch.setattr("autodelphirf.workflow.run.prospective_quantile_mapping",
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.prospective_quantile_mapping",
                         lambda *args, **kwargs: variants.copy())
-    monkeypatch.setattr("autodelphirf.workflow.run.pit_diagnostics",
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.pit_diagnostics",
                         lambda *args, **kwargs: (quantile_reliability, pit))
-    monkeypatch.setattr("autodelphirf.workflow.run.LEVELS", (50,))
-    monkeypatch.setattr("autodelphirf.workflow.run.add_interval_columns",
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.LEVELS", (50,))
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.add_interval_columns",
                         lambda frame, *args, **kwargs: frame.assign(
                             coverage_50=True, width_50=1., lower_miss_50=False,
                             upper_miss_50=False, wis_reporting=1., cal_wis_reporting=1.))
     config = SimpleNamespace(
         comparator_quantile_template=None, comparator_methods=[],
-        prediction_layers=["delphirf"], uncertainty_layer=True,
+        model_methods=["delphirf"], calibration_assessment=True,
         working_scale="identity")
 
     outputs = run_reliability_and_calibration(row, config, mode=mode)
@@ -374,13 +413,13 @@ def test_forecast_time_assessment_filters_carried_rows_from_every_history_path(m
             result["calibration_strategy"] = f"quantile_map_{kwargs['strategy']}"
         return result
 
-    monkeypatch.setattr("autodelphirf.workflow.run.prospective_calibration", capture)
-    monkeypatch.setattr("autodelphirf.workflow.run.prospective_quantile_mapping", capture)
-    monkeypatch.setattr("autodelphirf.workflow.run.pit_diagnostics",
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.prospective_calibration", capture)
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.prospective_quantile_mapping", capture)
+    monkeypatch.setattr("autodelphirf.workflow.assessment_pipeline.pit_diagnostics",
                         lambda *args, **kwargs: (pd.DataFrame(), pd.DataFrame()))
     config = SimpleNamespace(
         comparator_quantile_template=None, comparator_methods=[],
-        prediction_layers=["delphirf"], uncertainty_layer=True,
+        model_methods=["delphirf"], calibration_assessment=True,
         working_scale="identity")
 
     outputs = forecast_time_assessment(history, newly_issued, config)

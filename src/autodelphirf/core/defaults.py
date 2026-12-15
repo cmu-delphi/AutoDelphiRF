@@ -13,8 +13,6 @@ CONFIG_PATH = resource_path("pipeline_defaults.json")
 DEFAULTS = load_resource("pipeline_defaults.json")
 
 VERSION = DEFAULTS["version"]
-# The optional RED comparator's routing settings.
-ROUTING_DEFAULTS = DEFAULTS["red_routing"]
 # Shared defaults for calibration, reliability, and evaluation.
 CALIBRATION_DEFAULTS = DEFAULTS.get("calibration_reliability", {})
 EVALUATION_DEFAULTS = DEFAULTS.get("evaluation", {})
@@ -62,17 +60,39 @@ def to_reporting_scale(values, working_scale: str):
     raise ValueError(f"unsupported working_scale: {working_scale}")
 
 
-#: RevRoute second-stage pooling rules. "quantile_adaptive" (the default) builds
-#: one partition per quantile level and merges pools only while the expected
-#: pinball loss of the quantile estimate falls (BV-Pinball-Q,
-#: :mod:`autodelphirf.revroute.pooling.bv_pinball`); "min_rows" merges pools below
-#: ``revroute_min_pool_rows`` training rows.
-REVROUTE_POOL_RULES = ("quantile_adaptive", "min_rows")
-#: Rule for new preparations.
-DEFAULT_REVROUTE_POOL_RULE = "quantile_adaptive"
-#: Rule of a dataset or preparation that records none: it predates the option
-#: and ran with the minimum pool size.
-LEGACY_REVROUTE_POOL_RULE = "min_rows"
+#: RevRoute's second stage: one partition per quantile level, merging pools only while the
+#: expected pinball loss of the quantile estimate falls (BV-Pinball-Q,
+#: :mod:`autodelphirf.revroute.pooling.bv_pinball`). Earlier versions recorded it as
+#: ``revroute_pool_rule: "quantile_adaptive"``; their other rule, ``"min_rows"`` (merging pools
+#: below ``revroute_min_pool_rows`` training rows), has been removed.
+REVROUTE_POOL_RULE = "quantile_adaptive"
+MIN_ROWS_REMOVED = (
+    'min_rows pooling (revroute_pool_rule "min_rows" and revroute_min_pool_rows) has been removed; '
+    "RevRoute always pools by quantile (quantile_adaptive). Prepare the dataset again with the "
+    "current version, or use an earlier AutoDelphiRF release to continue it.")
+
+
+def check_recorded_pool_rule(record: dict, what: str) -> None:
+    """Raise unless ``record`` (a dataset config or a preparation's case selection) used the
+    quantile rule.
+
+    A record that names ``revroute_pool_rule`` must name ``"quantile_adaptive"``. One that has
+    ``revroute_min_pool_rows`` but no rule predates the rule option and ran min_rows pooling. A
+    record with neither was written by this version, which records no rule.
+    """
+    rule = record.get("revroute_pool_rule")
+    if rule is None and "revroute_min_pool_rows" in record:
+        rule = "min_rows"
+    if rule is not None and rule != REVROUTE_POOL_RULE:
+        raise ValueError(f"{what} records revroute_pool_rule {rule!r}: {MIN_ROWS_REMOVED}")
+
+
+def check_raw_pool_rule(raw: dict) -> None:
+    """A raw dataset config may still name ``revroute_pool_rule: "quantile_adaptive"`` (and an
+    ignored ``revroute_min_pool_rows``, which that rule never read); any other rule is an error."""
+    rule = raw.get("revroute_pool_rule")
+    if rule is not None and rule != REVROUTE_POOL_RULE:
+        raise ValueError(f"raw dataset config revroute_pool_rule {rule!r}: {MIN_ROWS_REMOVED}")
 #: Rounding step of the quantile_adaptive rule's revision targets, as a fraction of their
 #: 10th-90th percentile spread (:func:`autodelphirf.revroute.pooling.bv_pinball.round_targets`).
 #: 0 (the default) keeps pooling exact; a positive value (e.g. 0.001) speeds up signals whose

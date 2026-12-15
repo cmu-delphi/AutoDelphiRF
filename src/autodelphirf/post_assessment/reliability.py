@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.defaults import CALIBRATION_DEFAULTS, to_reporting_scale
-from ..comparators.red import ROUTED_TAUS
+from ..core.quantiles import QUANTILE_TAUS
 from .scoring import wis
 
 DEFAULT_MINIMUM_HISTORY = CALIBRATION_DEFAULTS.get("minimum_history", 10)
@@ -210,9 +210,9 @@ def empirical_cdf_rank(reference: np.ndarray, values: np.ndarray) -> np.ndarray:
 # Prospective interval calibration from completed revisions
 # ---------------------------------------------------------------------------
 
-def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.ndarray = ROUTED_TAUS,
+def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.ndarray = QUANTILE_TAUS,
              minimum: int | None = None, adjacent_lag_radius: int | None = None) -> tuple[np.ndarray, str, int]:
-    """Asymmetric endpoint calibration at every routed quantile.
+    """Asymmetric endpoint calibration at every forecast quantile.
 
     For tau < 0.5:  A^- = q_tau - truth;  subtract max(Q_{1-tau}(A^-), 0).
     For tau > 0.5:  A^+ = truth - q_tau;  add      max(Q_tau(A^+), 0).
@@ -239,13 +239,13 @@ def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.
     return output, source, len(selected)
 
 
-def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[str], taus: np.ndarray = ROUTED_TAUS,
+def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[str], taus: np.ndarray = QUANTILE_TAUS,
                             minimum: int | None = None, adjacent_lag_radius: int | None = None,
                             working_scale: str | None = None) -> pd.DataFrame:
     """Calibrate each forecast from history whose targets exist by its own report date.
 
     ``long`` is a standardized long prediction table (see
-    ``autodelphirf.workflow.run.standardize_predictions``) with columns
+    ``autodelphirf.workflow.prediction_standardization.standardize_predictions``) with columns
     ``method``, ``fold``, ``cutoff``, ``target_date``, raw-scale ``truth`` and
     ``q{tau:g}``, and their working-scale companions. Endpoint corrections are
     *always* estimated on the working scale and only then inverse-transformed.
@@ -360,7 +360,7 @@ def _remap_quantiles(base: np.ndarray, source_levels: np.ndarray,
     anchors = np.r_[0., taus, 1.]
     base = np.asarray(base, float)
     # Constant extrapolation is deliberate: the fitted model supplies no
-    # information beyond its outer routed quantiles. Interpolation is
+    # information beyond its outer forecast quantiles. Interpolation is
     # vectorized across rows; only the nine target levels form the small axis.
     values = np.column_stack([base[:, 0], base, base[:, -1]])
     right = np.searchsorted(anchors, source_levels, side="right").clip(1, len(anchors) - 1)
@@ -417,7 +417,7 @@ def _pool_strata(test: pd.DataFrame, history: pd.DataFrame, assignments: pd.Data
 def prospective_quantile_mapping(
         long: pd.DataFrame, methods: tuple[str, ...] | list[str], *,
         strategy: str, pool_assignments: pd.DataFrame | None = None,
-        taus: np.ndarray = ROUTED_TAUS, minimum: int | None = None,
+        taus: np.ndarray = QUANTILE_TAUS, minimum: int | None = None,
         adjacent_lag_radius: int | None = None,
         working_scale: str | None = None) -> pd.DataFrame:
     """Prospective monotone quantile mapping by location/lag or RevRoute pool.
@@ -512,10 +512,10 @@ def prospective_quantile_mapping(
 
 
 def pit_diagnostics(calibrations: dict[str, pd.DataFrame],
-                    taus: np.ndarray = ROUTED_TAUS) -> tuple[pd.DataFrame, pd.DataFrame]:
+                    taus: np.ndarray = QUANTILE_TAUS) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Quantile reliability and interval-censored PIT diagnostics.
 
-    Nine routed quantiles do not identify a continuous CDF.  Each PIT is
+    Nine forecast quantiles do not identify a continuous CDF.  Each PIT is
     therefore reported as the probability bin containing the observation plus
     its midpoint, rather than pretending an exact PIT value is available.
     """
@@ -562,7 +562,7 @@ def pit_diagnostics(calibrations: dict[str, pd.DataFrame],
         records = available[[c for c in identity if c in available]].copy()
         records["strategy"] = strategy
         records["pit_lower"] = lower_levels[below]
-        # A tie from routed quantiles k through m leaves every probability in
+        # A tie from forecast quantiles k through m leaves every probability in
         # the adjacent bins [tau_(k-1), tau_(m+1)] compatible with the
         # observation.  Using tau_m as the upper endpoint would widen only the
         # lower side and bias tied PIT midpoints downward.
@@ -586,7 +586,7 @@ COVERAGE_BOUNDARY_TOLERANCE = 1e-9
 
 
 def add_interval_columns(data: pd.DataFrame, levels: dict[int, tuple[int, int]], prefix: str = "",
-                         taus: np.ndarray = ROUTED_TAUS) -> pd.DataFrame:
+                         taus: np.ndarray = QUANTILE_TAUS) -> pd.DataFrame:
     """Coverage/width/miss-rate columns at nominal central levels.
 
     ``levels`` maps a nominal percent (e.g. 50, 80, 95) to the (lower,
@@ -600,7 +600,7 @@ def add_interval_columns(data: pd.DataFrame, levels: dict[int, tuple[int, int]],
         lower, upper = data[f"{prefix}q{lo:g}"], data[f"{prefix}q{hi:g}"]
         # Boundary equality must be decided at the scale of the data, not at
         # the last bit. A large share of forecasts are degenerate point masses
-        # (an already-final value has no remaining revision, so every routed
+        # (an already-final value has no remaining revision, so every forecast
         # quantile coincides) and for those the truth sits exactly ON the
         # endpoint. Base endpoints are stored raw, whereas calibrated ones are
         # back-transformed, so expm1(log1p(x)) differs from x by about one ulp

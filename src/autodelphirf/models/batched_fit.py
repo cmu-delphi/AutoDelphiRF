@@ -38,6 +38,7 @@ import pandas as pd
 
 from ..core.io import triangle_files
 from ..core.resources import resource_path
+from .fit_spec import BatchInputs, FitSpec
 
 #: R's rule: a fit with fewer member training rows widens to its lags.
 MIN_FIT_ROWS = 10
@@ -47,10 +48,6 @@ PREP_WORKERS = 4
 BATCH_INPUT_GZIP_LEVEL = 1
 REVROUTE = "RevRoute DelphiRF"
 _CALENDAR = re.compile(r"_(ref|issue)$")
-
-
-def _flag(command, name, default=None):
-    return command[command.index(name) + 1] if name in command else default
 
 
 def read_lines(path: Path) -> list[str]:
@@ -63,7 +60,7 @@ def read_lines(path: Path) -> list[str]:
     return lines
 
 
-def eligible(command, schedule: pd.DataFrame, method_labels: dict, pools, prepared_dir, *,
+def eligible(schedule: pd.DataFrame, method_labels: dict, pools, prepared_dir, *,
              model_mode: str, unresolved_only: bool, issued_forecasts) -> bool:
     """Batched fitting applies: one training origin of RevRoute DelphiRF alone with per-quantile pools,
     prepared as CSV files."""
@@ -185,11 +182,11 @@ def _fits(pools: pd.DataFrame, test_tasks: set):
     return list(fits.values())
 
 
-def plan(command, config, fold: int, pools_path: Path, batch_rows: int, workers: int = 1):
+def plan(spec: FitSpec, config, fold: int, pools_path: Path, batch_rows: int, workers: int = 1):
     """Batches of fits, each with the tasks it loads; the constant calendar indicators; expected tests."""
-    files = triangle_files(Path(command[2]))
-    origin = _Origin(Path(command[4]), fold)
-    weekday_groups = json.loads(_flag(command, "--weekdays-json", "{}") or "{}")
+    files = triangle_files(Path(spec.prepared_dir))
+    origin = _Origin(Path(spec.schedule_path), fold)
+    weekday_groups = json.loads(spec.model.weekday_groups_json or "{}")
     rows, train, test, tasks_at_lag, constant = _scan(
         files, origin, getattr(config, "genuine_training", True), getattr(config, "genuine_testing", True),
         weekday_groups, workers)
@@ -267,16 +264,19 @@ def _pairs_frame(fits):
     return pd.DataFrame([p for f in fits for p in f["pairs"]], columns=["tau", "pool"])
 
 
-def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path, origin_dir, *,
+def fit_in_batches(spec: FitSpec, config, schedule: pd.DataFrame, pools, output: Path, origin_dir, *,
                    batch_rows: int, workers: int = 1, log_dir: Path):
-    """Run ``command`` (the one-process train_delphirf.R call for one origin) in batches; write its outputs
-    (predictions, side files, provenance) where the one-process call would. Returns the batch statistics."""
+    """Run ``spec`` (the one-process train_delphirf.R call for one origin) in batches; write its outputs
+    (predictions, side files, provenance) where the one-process call would. Returns the batch statistics.
+
+    Each batch's call is ``spec.for_batch(...)``: the same fitting specification -- every model parameter
+    unchanged -- with the batch's own prepared rows, output and batch inputs."""
     output = Path(output)
     fold = int(pd.Series(schedule["fold_id"]).iloc[0])
     work = output.parent / f"{output.name}.batches"
     work.mkdir(parents=True, exist_ok=True)
     began = perf_counter()
-    p = plan(command, config, fold, Path(pools), int(batch_rows), PREP_WORKERS)
+    p = plan(spec, config, fold, Path(pools), int(batch_rows), PREP_WORKERS)
     batches = p["batches"]
     (work / "constant_calendar.txt").write_text("".join(f"{c}\n" for c in p["constant"]))
     _write_inputs(p["files"], batches, work, PREP_WORKERS)
@@ -286,12 +286,11 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
         (bdir / "prepared").mkdir(parents=True, exist_ok=True)
         _pairs_frame(b["fits"]).to_csv(bdir / "specs.csv", index=False)
         _pairs_frame([f for f in b["fits"] if f["fallback"]]).to_csv(bdir / "fallback_ok.csv", index=False)
-        cmd = list(command)
-        cmd[2] = str(bdir / "prepared"); cmd[5] = str(bdir / "predictions.csv.gz")
-        cmd += ["--batch-specs", str(bdir / "specs.csv"), "--fallback-ok", str(bdir / "fallback_ok.csv"),
-                "--constant-calendar", str(work / "constant_calendar.txt"), "--raw-parts", str(bdir / "raw_parts.rds"),
-                "--batch-complete", "true" if b["complete"] else "false"]
-        jobs.append((i, cmd, log_dir / f"{output.name}.batch_{i:03d}.log"))
+        batch = spec.for_batch(bdir / "prepared", bdir / "predictions.csv.gz", BatchInputs(
+            specs=bdir / "specs.csv", fallback_ok=bdir / "fallback_ok.csv",
+            constant_calendar=work / "constant_calendar.txt", raw_parts=bdir / "raw_parts.rds",
+            complete=b["complete"]))
+        jobs.append((i, batch.command(), log_dir / f"{output.name}.batch_{i:03d}.log"))
     log_dir.mkdir(parents=True, exist_ok=True)
     running, pending = [], list(jobs)
     while pending or running:
@@ -306,8 +305,8 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
                 other.kill(); h.close()
             raise RuntimeError(f"DelphiRF batch {i} failed (Rscript exit {rc}); R output: {log}")
     parts = [str(work / f"batch_{i:03d}" / "raw_parts.rds") for i in range(len(batches))]
-    taus = _flag(command, "--taus", "0.5")
-    rscript = command[0]
+    taus = spec.model.taus_text
+    rscript = spec.rscript
     with open(log_dir / f"{output.name}.assemble.log", "w") as log:
         subprocess.run([rscript, str(resource_path("assemble_delphirf_parts.R")), str(output), "true", taus] + parts,
                        check=True, stdout=log, stderr=subprocess.STDOUT)

@@ -11,7 +11,6 @@ PREDICTION_LAYERS: dict[str, Callable] = {}
 # between 31k emitted rows (nhsn28) and 5.3M (chng). A layer absent from this
 # map still works: it falls back to its row adapter above.
 LAYER_COLUMNS: dict[str, tuple[str, str | None]] = {
-    "red": ("red_prediction", "red_tau{tau:g}"),
     "baseline_null": ("Null", None),
     "null": ("Null", None),
 }
@@ -23,10 +22,6 @@ def register_prediction_layer(name: str):
         PREDICTION_LAYERS[name] = function
         return function
     return decorator
-
-@register_prediction_layer("red")
-def red_layer(row, taus):
-    return row["red_prediction"], np.array([row[f"red_tau{t:g}"] for t in taus], float)
 
 @register_prediction_layer("baseline_null")
 def null_layer(row, taus):
@@ -40,8 +35,7 @@ def point_layer(column: str):
     return extract
 
 
-for _method in ("delphirf", "naive_delphirf", "similarity_weighted_delphirf",
-                "global_delphirf"):
+for _method in ("delphirf", "naive_delphirf", "global_delphirf"):
     register_prediction_layer(_method)(point_layer(_method))
 
 
@@ -50,7 +44,7 @@ for _method in ("delphirf", "naive_delphirf", "similarity_weighted_delphirf",
 #: ``baseline_null`` is not a rival to it but the do-nothing reference every
 #: result is read against: take the current value as final. Together they are
 #: the smallest run that answers "does RevRoute beat doing nothing on my data".
-#: RED and the other real DelphiRF pooling choices are opt-in.
+#: The Naive and Global DelphiRF comparators are opt-in.
 #:
 #: It lives here, beside the layer registry, so the command line and the page
 #: cannot drift apart on what "the default" is.

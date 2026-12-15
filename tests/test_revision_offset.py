@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from autodelphirf.models.fit_spec import training_r_source
 from autodelphirf.app import cli
 from autodelphirf.core.config import load_dataset_config, write_resolved_config
 from autodelphirf.core.resources import resource_path
@@ -106,10 +107,13 @@ def test_update_refuses_a_different_offset(tmp_path):
 
 
 def test_the_r_driver_always_passes_the_setting_to_delphirf():
-    # DelphiRF's own default must never decide: both fitting calls get the
-    # setting from --revision-offset, true or false.
-    source = resource_path("train_delphirf.R").read_text()
-    assert "offset_args <- list(revision_offset = revision_offset)" in source
-    assert "), offset_args, if (identical(method" in source        # revision_forecast()
-    assert "\n      offset_args)) else list()" in source             # revision_forecast_multi()
+    # DelphiRF's own default must never decide: every fit gets the setting from
+    # --revision-offset, true or false, through the one fitting policy.
+    source = training_r_source()
+    policy = source.split("fit_policy_args <- function(", 1)[1].split("\n}\n", 1)[0]
+    assert "list(revision_offset = revision_offset)" in policy
+    # The offset and the extras penalty are independent arguments.
+    assert "extras_args(method_extras_penalty(method)," in policy
+    assert "), fit_policy_args(method, fold))" in source                 # revision_forecast()
+    assert "fit_policy_args(method, fold, multi = TRUE))) else list()" in source   # multi()
     assert '"revision_offset")' in source.split("required_revision_args <-", 1)[1].split("\n", 1)[0]

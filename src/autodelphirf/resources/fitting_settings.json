@@ -1,0 +1,15 @@
+{
+  "description": "DelphiRF fitting settings shared by the Python pipeline (core.settings, models.fit_spec) and the R driver (delphirf_settings.R). One definition of each default and allowed value.",
+  "revision_offset": {"flag": "revision-offset", "default": true},
+  "naive_extras_penalty": {"flag": "naive-extras-penalty", "default": "fixed", "choices": ["fixed", "pivotal"]},
+  "revroute_extras_penalty": {"flag": "revroute-extras-penalty", "default": "fixed", "choices": ["fixed", "pivotal"]},
+  "extras_penalties": {
+    "fixed": {"extras_penalty": "fixed"},
+    "pivotal": {"extras_penalty": "pivotal", "extras_c": 1.1, "extras_clip": [0.005, 0.995]}
+  },
+  "model_backend": {"flag": "model-backend", "default": "quantreg", "choices": ["quantreg", "quantgen"]},
+  "lp_solver": {"flag": "lp-solver", "default": "glpk"},
+  "lambda": 0.1,
+  "gamma": 0.1,
+  "taus": [0.01, 0.025, 0.1, 0.25, 0.5, 0.75, 0.9, 0.975, 0.99]
+}

@@ -1,8 +1,7 @@
 """Adaptive pooling for location and reporting-lag combinations."""
 from __future__ import annotations
 
-from .. import clustering as _ref
-from .settings import stage1_linkage   # definitions identical to the reference module are taken from it
+from .settings import stage1_linkage
 from dataclasses import dataclass
 import heapq
 import itertools
@@ -16,19 +15,14 @@ from scipy.spatial.distance import cdist, squareform
 
 from .geometry import _positive_median, build_task_geometry
 
-# Fixed structural tolerance: a direction closes after this many CONSECUTIVE
-# unsupported observed release steps. "The value two is a fixed structural
-# tolerance, not a tuned lag window."
-CLOSE_AFTER_UNSUPPORTED = _ref.CLOSE_AFTER_UNSUPPORTED
-
-
-adjacent_observed_lags = _ref.adjacent_observed_lags
-
-
-SparseTaskGeometry = _ref.SparseTaskGeometry
-
-
-structural_candidates = _ref.structural_candidates
+# Shared with the reference backend (``revroute.pooling.shared``).
+from ..shared.clustering import (admissible_bits, complete_linkage_pools, adjacent_observed_lags, BITSET_LINKAGE_MAX_BYTES,
+                               bitset_stage1_available, calibrate_sparse_scales,
+                               CLOSE_AFTER_UNSUPPORTED, cross_location_valley_search,
+                               _dense_complete_linkage, DENSE_LINKAGE_MAX_TASKS,
+                               _equal_value_complete_linkage, _labels_from_roots, _lag_rows,
+                               _LocationStages, nearest_neighbor_threshold, _queried_pairs,
+                               same_location_search, SparseTaskGeometry, structural_candidates)  # noqa: F401
 
 
 class LagNeighbours:
@@ -73,97 +67,16 @@ class LagNeighbours:
         return np.concatenate([same[same != u], self.adjacent[u]])
 
 
-calibrate_sparse_scales = _ref.calibrate_sparse_scales
-
-
-nearest_neighbor_threshold = _ref.nearest_neighbor_threshold
-
-
-same_location_search = _ref.same_location_search
-
-
-cross_location_valley_search = _ref.cross_location_valley_search
-
-
 def coherence_preserving_pools(geometry: SparseTaskGeometry, threshold: float,
                                method: str = "auto", pairs: np.ndarray | None = None,
                                values: np.ndarray | None = None) -> np.ndarray:
-    """Thresholded COMPLETE-linkage agglomeration on the queried geometry.
-
-    The spec prescribes GREEDY agglomeration: "Repeatedly merge the pair (A,B)
-    having the smallest finite D_CL^Q(A,B) whenever D_CL^Q(A,B) <= T_NN. Stop
-    when no admissible merge remains. Ties are broken deterministically by the
-    lexicographic order of the sorted task identifiers." That is implemented
-    directly here.
-
-    It is NOT interchangeable with building a complete-linkage tree and
-    cutting it at T_NN. Merge heights are monotone, so the cut does select a
-    prefix of the same merge sequence -- but complete linkage is not
-    tie-order independent, and on this geometry ties are common (identical
-    prototypes give many distances of exactly zero). Merging a different tied
-    pair reshapes every later pool diameter, so another tie order (e.g.
-    scipy's) reaches a different partition, which also depends on the
-    sentinel used for unqueried pairs. Both honour max D_task <= T_NN, so the
-    diameter guarantee does NOT certify equivalence.
-
-    The tie rule is therefore load-bearing. ``np.argmin`` over the flattened
-    matrix takes the lowest (a,b) index pair, and ``geometry.tasks`` is sorted
-    by task identifier, so index order is the spec's lexicographic order.
-
-    Speed comes from working on the admissible pairs only, without changing the merge rule.
-    ``+inf`` marks unqueried or unsupported pairs, and the Lance-Williams update for
-    complete linkage, D_CL(A u B, C) = max(D_CL(A,C), D_CL(B,C)), propagates it: after
-    merging A and B, C stays admissible only if it was admissible to both. So each pool
-    keeps a map of its admissible neighbours (all values are at most ``T_NN``), a merge
-    only visits the neighbours of the two pools, and a heap keyed by
-    ``(D_CL, smaller pool id, larger pool id)`` yields the next merge. A pool's id is the
-    smaller id of the two pools it came from (its first task's index, as tasks are sorted
-    by identifier), so the heap order is the spec's tie rule: the lowest (a, b) index pair
-    among the smallest distances, which ``np.argmin`` over the full pool-pair matrix
-    selected. Entries made stale by a merge are skipped when popped. Time and memory grow
-    with the number of admissible pairs instead of the square of the number of tasks
-    (a 23,495-task origin needed a 4.4 GB matrix).
-
-    ``method``: ``"sparse"`` as above; ``"dense"`` runs the same merges on the full pool-pair
-    matrix with row minima (faster while the matrix is small); ``"auto"`` (default) uses dense
-    up to ``DENSE_LINKAGE_MAX_TASKS`` tasks and sparse above. Both give identical pools.
-
-    ``pairs`` (rows i, j) and ``values``: the queried pairs and their distances, as
-    ``search_admissible_pairs`` returns them; by default they are read from the geometry's
-    cache of queried pairs. Pairs above ``T_NN`` or not finite are ignored either way.
-    """
-    if method == "auto":
-        method = "dense" if len(geometry.tasks) <= DENSE_LINKAGE_MAX_TASKS else "sparse"
-        if pairs is None:
-            pairs, values = _queried_pairs(geometry)
-        admissible = np.isfinite(values) & (values <= threshold) & (pairs[:, 0] != pairs[:, 1])
-        if len(geometry.tasks) > 1 and admissible.any() and \
-                np.all(values[admissible] == values[admissible][0]):
-            return _equal_value_complete_linkage(geometry, pairs[admissible])
-    if method == "dense":
-        return _dense_complete_linkage(geometry, threshold, pairs, values)
-    if method != "sparse":
-        raise ValueError(f"method must be 'auto', 'dense' or 'sparse', got {method!r}")
-    return _sparse_complete_linkage(geometry, threshold, pairs, values)
-
-
-_queried_pairs = _ref._queried_pairs
-
-
-#: Up to this many tasks the stage-1 complete linkage uses the dense pool-pair matrix (200 MB at
-#: 5,000 tasks); above it, the sparse heap. Both give identical pools: dense was faster at 3,552
-#: tasks (3.7 s vs 4.4 s), sparse at 7,104 (21 s vs 26 s) and 23,495 (515 s vs 1,546 s).
-DENSE_LINKAGE_MAX_TASKS = _ref.DENSE_LINKAGE_MAX_TASKS
-
-
-#: Largest adjacency bit matrix (bytes) for the compiled equal-value linkage; larger problems use arrays.
-BITSET_LINKAGE_MAX_BYTES = _ref.BITSET_LINKAGE_MAX_BYTES
-
-
-_equal_value_complete_linkage = _ref._equal_value_complete_linkage
-
-
-_dense_complete_linkage = _ref._dense_complete_linkage
+    """Thresholded complete-linkage pools (``shared.clustering.complete_linkage_pools``) with this
+    backend's sparse engine; the engines and the dense limit are read from this module at call time."""
+    return complete_linkage_pools(geometry, threshold, method, pairs, values,
+                                  sparse_linkage=_sparse_complete_linkage,
+                                  dense_linkage=_dense_complete_linkage,
+                                  equal_value_linkage=_equal_value_complete_linkage,
+                                  max_dense_tasks=DENSE_LINKAGE_MAX_TASKS)
 
 
 def _compiled_complete_linkage_roots(n: int, pairs: np.ndarray, values: np.ndarray, merges: bool = False):
@@ -253,17 +166,6 @@ def _sparse_complete_linkage(geometry: SparseTaskGeometry, threshold: float,
         for member in members[key]:
             labels[member] = new_label
     return labels
-
-
-enforce_minimum_pool_rows = _ref.enforce_minimum_pool_rows
-
-
-_LocationStages = _ref._LocationStages
-
-
-_lag_rows = _ref._lag_rows
-
-
 
 
 def _pair_arrays(geometry: SparseTaskGeometry):
@@ -646,36 +548,9 @@ def _map_lags(geometry, scale_tuple, stages, threshold, workers, as_bits, runs=F
         _SEARCH_JOB = None
 
 
-bitset_stage1_available = _ref.bitset_stage1_available
-
-
 def search_admissible_bits(geometry: SparseTaskGeometry, workers: int = 1, setup=None):
-    """``search_admissible_pairs`` for ``T_NN = 0``, returning the admissible pairs as a symmetric
-    adjacency bit matrix (diagonal clear) instead of pair arrays. With ``T_NN = 0`` every admissible
-    distance is exactly 0, so the pairs are all complete linkage reads (its equal-value case); the
-    same pairs as the arrays, without building, transferring or deduplicating ~10^7-10^8 of them.
-    Returns ((scales, nearest, members, threshold, bits) or None when not applicable, setup); setup is
-    the calibration, for ``search_admissible_pairs(setup=...)``."""
-    from . import _merge_kernels
-    setup = setup or _calibrate_and_threshold(geometry)
-    scales, nearest, members, threshold, (ei, ej, ed) = setup
-    n = len(geometry.tasks)
-    if not len(nearest) or threshold != 0 or not bitset_stage1_available(n):
-        return None, setup
-    scale_tuple = (scales["proc"], scales["curve"], scales["stage"])
-    stages = _LocationStages(geometry)
-    words = (n + 63) >> 6
-    keep = np.isfinite(ed) & (ed <= threshold)
-    bits = _merge_kernels.rows_to_bits(n, words, np.asarray(ei[keep], np.int64), np.asarray(ej[keep], np.int64))
-    lags, blocks = _map_lags(geometry, scale_tuple, stages, threshold, workers, as_bits=True)
-    for lag, block in zip(lags, blocks):
-        if block is not None:
-            bits[geometry.by_lag[lag]] |= block
-    _merge_kernels.symmetrize_bits(bits)
-    return (scales, nearest, members, threshold, bits), setup
-
-
-_labels_from_roots = _ref._labels_from_roots
+    """``shared.clustering.admissible_bits`` with this backend's calibration and lag searches."""
+    return admissible_bits(geometry, workers, setup, calibrate=_calibrate_and_threshold, map_lags=_map_lags)
 
 
 def search_admissible_pairs(geometry: SparseTaskGeometry, workers: int = 1, setup=None):

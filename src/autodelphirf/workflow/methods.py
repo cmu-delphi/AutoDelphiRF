@@ -8,7 +8,6 @@ import warnings
 
 import pandas as pd
 
-from ..core.defaults import LEGACY_REVROUTE_POOL_RULE
 from ..models.delphirf_backend import train_delphirf, warn_incomplete
 from ..models.registry import DELPHIRF_METHODS
 from ..models.revroute_delphirf import (PRIMARY_METHODS, PRIMARY_METHOD_ID,
@@ -33,9 +32,7 @@ def train_requested_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFr
     if any(method in PRIMARY_METHODS for method in methods):
         pool_options = ({"preserve_existing": True} if model_mode != "train" else {})
         pools = prepare_revroute_delphirf(
-            prepared, schedule, output, min_pool_rows=config.revroute_min_pool_rows,
-            # A config object without the field predates it: keep its rule.
-            pool_rule=getattr(config, "revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE),
+            prepared, schedule, output,
             pool_workers=getattr(config, "revroute_pool_workers", 1),
             pool_resolution=getattr(config, "revroute_pool_resolution", 0.0), **pool_options)
     persistence = {"save_models": save_models}
@@ -57,10 +54,7 @@ def train_requested_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFr
 
 
 def _pool_options(config) -> dict:
-    return {"min_pool_rows": config.revroute_min_pool_rows,
-            # A config object without the field predates it: keep its rule.
-            "pool_rule": getattr(config, "revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE),
-            "pool_workers": getattr(config, "revroute_pool_workers", 1),
+    return {"pool_workers": getattr(config, "revroute_pool_workers", 1),
             "pool_resolution": getattr(config, "revroute_pool_resolution", 0.0)}
 
 

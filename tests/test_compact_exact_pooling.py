@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from autodelphirf.revroute.pooling import _merge_kernels as ref_kernels
+from autodelphirf.revroute.pooling.shared import _merge_kernels as shared_kernels
 from autodelphirf.revroute.pooling import bv_pinball as ref_bv
 from autodelphirf.revroute.pooling import clustering as ref_cl
 from autodelphirf.revroute.pooling import geometry as ref_geo
@@ -184,6 +184,7 @@ def test_compiled_linkage_equals_the_reference(seed):
     assert np.array_equal(got, want)
 
 
+@numba_only
 def test_duplicate_pairs_fall_back_to_the_dict_linkage():
     assert cl._compiled_complete_linkage_roots(3, np.array([[0, 1], [1, 0], [1, 2]], np.int64),
                                                np.array([0.1, 0.3, 0.2])) is None
@@ -277,7 +278,7 @@ def test_learn_task_pools_files_equal_the_reference(tmp_path, monkeypatch, backe
         # one origin at a time (backtest_by_origin): fresh first, then preserving the earlier origins
         for k in range(len(schedule)):
             ref_plan.learn_task_pools(prepared, schedule.iloc[:k + 1], out / "revroute_pools.csv",
-                                      min_pool_rows=0, preserve_existing=k > 0, pool_rule="quantile_adaptive",
+                                      preserve_existing=k > 0,
                                       pool_workers=2, pool_resolution=0.001)
         results[backend] = {f: (out / f).read_bytes() for f in files}
         assert not (out / "revroute_pools.csv").exists()
@@ -291,11 +292,11 @@ def test_the_reference_backend_is_the_default(monkeypatch):
     import autodelphirf.revroute.pooling.compact.plan as compact_plan
     monkeypatch.setattr(compact_plan, "learn_task_pools", lambda *a, **k: calls.append(1))
     with pytest.raises(Exception):
-        ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv", min_pool_rows=0)
+        ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv")
     assert calls == []
     monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", "something_else")
     with pytest.raises(ValueError, match="AUTODELPHIRF_POOL_BACKEND"):
-        ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv", min_pool_rows=0)
+        ref_plan.learn_task_pools(pd.DataFrame(), _schedule(["2021-02-10"]), "unused.csv")
 
 
 # ------------------------------------------------- stage-2 pruning (experimental, off by default)

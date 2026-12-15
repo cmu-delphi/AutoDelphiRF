@@ -239,9 +239,21 @@ def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.
     return output, source, len(selected)
 
 
+def _to_reporting(values, rows: pd.DataFrame):
+    """Return calibrated working-scale quantiles to the reporting scale.
+
+    Each row has its own scale (``log1p_scale``) and upper bound
+    (``upper_bound``; see ``core.defaults.to_reporting_scale``).
+    """
+    if "log1p_scale" not in rows:
+        raise ValueError("working-scale calibration requires each row's log1p_scale")
+    bound = (pd.to_numeric(rows["upper_bound"], errors="coerce").to_numpy(float)
+             if "upper_bound" in rows else None)
+    return to_reporting_scale(values, rows["log1p_scale"].to_numpy(float), upper_bound=bound)
+
+
 def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[str], taus: np.ndarray = ROUTED_TAUS,
-                            minimum: int | None = None, adjacent_lag_radius: int | None = None,
-                            working_scale: str | None = None) -> pd.DataFrame:
+                            minimum: int | None = None, adjacent_lag_radius: int | None = None) -> pd.DataFrame:
     """Calibrate each forecast from history whose targets exist by its own report date.
 
     ``long`` is a standardized long prediction table (see
@@ -277,13 +289,6 @@ def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[
         subset = subset[subset.has_distribution]
     for method, data in subset.groupby("method", observed=True):
         has_working = ("truth_working" in data and all(c in data for c in work_columns))
-        transform = working_scale
-        if transform is None and "working_scale" in data:
-            values = data.working_scale.dropna().unique()
-            transform = values[0] if len(values) == 1 else None
-        if has_working and transform is None:
-            raise ValueError("working-scale calibration requires one resolved working_scale")
-        transform = transform or "identity"
         # One working-scale view of the whole method, built once rather than
         # copied per row.
         scale_columns = work_columns if has_working else raw_columns
@@ -309,7 +314,7 @@ def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[
             offset_matrix = np.vstack([offsets[k] for k in keys])
             base = test[scale_columns].to_numpy(float)
             calibrated_working = enforce_non_crossing(base + offset_matrix, median_index)
-            calibrated = (to_reporting_scale(calibrated_working, transform) if has_working
+            calibrated = (_to_reporting(calibrated_working, test) if has_working
                           else calibrated_working)
             entry = test.copy()
             entry["calibration_source"] = [sources[k] for k in keys]
@@ -318,8 +323,6 @@ def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[
                 entry[f"cal_q{tau:g}"] = calibrated[:, index]
                 entry[f"cal_q{tau:g}_working"] = calibrated_working[:, index]
             entry["cal_wis_reporting"] = wis(calibrated, entry.truth.to_numpy(float))
-            entry["cal_wis_working"] = wis(
-                calibrated_working, entry[truth_column].to_numpy(float))
             frames.append(entry)
     return (pd.concat(frames, ignore_index=True) if frames
             else long.iloc[:0].copy())
@@ -418,8 +421,7 @@ def prospective_quantile_mapping(
         long: pd.DataFrame, methods: tuple[str, ...] | list[str], *,
         strategy: str, pool_assignments: pd.DataFrame | None = None,
         taus: np.ndarray = ROUTED_TAUS, minimum: int | None = None,
-        adjacent_lag_radius: int | None = None,
-        working_scale: str | None = None) -> pd.DataFrame:
+        adjacent_lag_radius: int | None = None) -> pd.DataFrame:
     """Prospective monotone quantile mapping by location/lag or RevRoute pool.
 
     Only forecasts whose targets were observable at issuance enter a mapping.
@@ -445,13 +447,6 @@ def prospective_quantile_mapping(
     frames = []
     for method, data in subset.groupby("method", observed=True):
         has_working = "truth_working" in data and all(c in data for c in work_columns)
-        transform = working_scale
-        if transform is None and "working_scale" in data:
-            values = data.working_scale.dropna().unique()
-            transform = values[0] if len(values) == 1 else None
-        if has_working and transform is None:
-            raise ValueError("working-scale calibration requires one resolved working_scale")
-        transform = transform or "identity"
         columns = work_columns if has_working else raw_columns
         truth_column = "truth_working" if has_working else "truth"
         history_columns = list(dict.fromkeys(
@@ -495,7 +490,7 @@ def prospective_quantile_mapping(
             for key, index in positions.items():
                 calibrated_working[index] = _remap_quantiles(base[index], mapped[key], taus)
             calibrated_working = enforce_non_crossing(calibrated_working, median_index)
-            calibrated = (to_reporting_scale(calibrated_working, transform) if has_working
+            calibrated = (_to_reporting(calibrated_working, test) if has_working
                           else calibrated_working)
             entry = test.copy()
             entry["calibration_strategy"] = f"quantile_map_{strategy}"
@@ -505,8 +500,6 @@ def prospective_quantile_mapping(
                 entry[f"cal_q{tau:g}"] = calibrated[:, index]
                 entry[f"cal_q{tau:g}_working"] = calibrated_working[:, index]
             entry["cal_wis_reporting"] = wis(calibrated, entry.truth.to_numpy(float))
-            entry["cal_wis_working"] = wis(
-                calibrated_working, entry[truth_column].to_numpy(float))
             frames.append(entry)
     return pd.concat(frames, ignore_index=True) if frames else long.iloc[:0].copy()
 

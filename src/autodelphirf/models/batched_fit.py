@@ -98,9 +98,13 @@ class _Origin:
 
 def _scan_file(path: Path, origin: _Origin, genuine_training: bool, genuine_testing: bool, weekday_groups: dict):
     """One prepared file: per task (all rows, training rows, test rows), in first-seen order; per calendar
-    indicator, at most two distinct non-missing values over its genuine rows."""
-    d = pd.read_csv(path, dtype={"geo_value": str}, low_memory=False)
-    if "geo_value" not in d:
+    indicator, at most two distinct non-missing values over its genuine rows; and the releases the
+    adaptive scale is measured from (see ``scale_releases``)."""
+    d = pd.read_csv(path, dtype={"geo_value": str, "value_raw": str}, low_memory=False)
+    # The location of a file without a geo_value column, as train_delphirf.R names it.
+    file_geo = path.name.rsplit(".", 1)[0]
+    has_geo = "geo_value" in d
+    if not has_geo:
         d["geo_value"] = path.name.split(".")[0]
     report = pd.to_datetime(d["report_date"]); target = pd.to_datetime(d["target_date"])
     finite = np.isfinite(pd.to_numeric(d["value_7dav"], errors="coerce").to_numpy(float))
@@ -130,7 +134,11 @@ def _scan_file(path: Path, origin: _Origin, genuine_training: bool, genuine_test
                     .where(block.notna().all(axis=1))
     # Two distinct values decide that an indicator varies; the first two of each file are enough.
     values = {c: pd.to_numeric(v, errors="coerce").dropna().unique().tolist()[:2] for c, v in columns.items()}
-    return tasks, values
+    released = genuine & (report <= origin.cutoff).to_numpy()
+    scale_rows = pd.DataFrame({
+        "geo_value": d.loc[released, "geo_value"].astype(str).to_numpy() if has_geo else file_geo,
+        "value_raw": d.loc[released, "value_raw"].to_numpy() if "value_raw" in d else np.nan})
+    return tasks, values, scale_rows
 
 
 def _scan(files, origin: _Origin, genuine_training: bool, genuine_testing: bool, weekday_groups: dict,
@@ -140,8 +148,10 @@ def _scan(files, origin: _Origin, genuine_training: bool, genuine_testing: bool,
     rows, train, test = defaultdict(int), defaultdict(int), defaultdict(int)
     tasks_at_lag = defaultdict(set)
     seen = {}               # calendar column -> set of distinct non-missing values (at most 2 kept)
+    scale_frames = []
     args = (origin, genuine_training, genuine_testing, weekday_groups)
-    for tasks, values in _map_files(_scan_file, files, args, workers):
+    for tasks, values, scale_rows in _map_files(_scan_file, files, args, workers):
+        scale_frames.append(scale_rows)
         for k, n, a, b in tasks:
             rows[k] += n; train[k] += a; test[k] += b
             tasks_at_lag[k[1]].add(k)
@@ -150,7 +160,7 @@ def _scan(files, origin: _Origin, genuine_training: bool, genuine_testing: bool,
             if len(s) < 2:
                 s.update(v)
     constant = sorted(c for c, s in seen.items() if len(s) < 2)
-    return rows, train, test, tasks_at_lag, constant
+    return rows, train, test, tasks_at_lag, constant, pd.concat(scale_frames, ignore_index=True)
 
 
 def _map_files(function, files, args, workers: int):
@@ -190,7 +200,7 @@ def plan(command, config, fold: int, pools_path: Path, batch_rows: int, workers:
     files = triangle_files(Path(command[2]))
     origin = _Origin(Path(command[4]), fold)
     weekday_groups = json.loads(_flag(command, "--weekdays-json", "{}") or "{}")
-    rows, train, test, tasks_at_lag, constant = _scan(
+    rows, train, test, tasks_at_lag, constant, scale_releases = _scan(
         files, origin, getattr(config, "genuine_training", True), getattr(config, "genuine_testing", True),
         weekday_groups, workers)
     pools = pd.read_csv(pools_path, dtype={"geo_value": str})
@@ -225,7 +235,8 @@ def plan(command, config, fold: int, pools_path: Path, batch_rows: int, workers:
     for b in batches:
         b["load"] = set(rows) if b["complete"] else set().union(*(f["load"] for f in b["fits"]))
         b["rows"] = sum(rows.get(t, 0) for t in b["load"])
-    return {"files": files, "batches": batches, "constant": constant, "test": test, "origin": origin}
+    return {"files": files, "batches": batches, "constant": constant, "test": test, "origin": origin,
+            "scale_releases": scale_releases}
 
 
 def _write_file(path: Path, wanted: list, root: Path) -> None:
@@ -279,6 +290,15 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
     p = plan(command, config, fold, Path(pools), int(batch_rows), PREP_WORKERS)
     batches = p["batches"]
     (work / "constant_calendar.txt").write_text("".join(f"{c}\n" for c in p["constant"]))
+    # The adaptive scale of each location is measured from all its releases reported by the cutoff, but a
+    # batch loads only some of its lags; every batch measures it from these releases instead, written as
+    # the prepared files' own text (and compression) so R reads the same values.
+    # A command that already names them (the chunked backtest's slice) keeps its own.
+    scale_path = _flag(command, "--scale-releases")
+    if scale_path is None:
+        scale_path = work / ("scale_releases.csv.gz" if p["files"][0].name.endswith(".gz")
+                             else "scale_releases.csv")
+        p["scale_releases"].to_csv(scale_path, index=False)
     _write_inputs(p["files"], batches, work, PREP_WORKERS)
     jobs = []
     for i, b in enumerate(batches):
@@ -288,6 +308,8 @@ def fit_in_batches(command, config, schedule: pd.DataFrame, pools, output: Path,
         _pairs_frame([f for f in b["fits"] if f["fallback"]]).to_csv(bdir / "fallback_ok.csv", index=False)
         cmd = list(command)
         cmd[2] = str(bdir / "prepared"); cmd[5] = str(bdir / "predictions.csv.gz")
+        if "--scale-releases" not in cmd:
+            cmd += ["--scale-releases", str(scale_path)]
         cmd += ["--batch-specs", str(bdir / "specs.csv"), "--fallback-ok", str(bdir / "fallback_ok.csv"),
                 "--constant-calendar", str(work / "constant_calendar.txt"), "--raw-parts", str(bdir / "raw_parts.rds"),
                 "--batch-complete", "true" if b["complete"] else "false"]

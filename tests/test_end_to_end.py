@@ -41,7 +41,7 @@ def delphirf_available() -> bool:
     script = ('suppressMessages(library(DelphiRF)); '
               f'cat(all({required} %in% '
               'names(formals(DelphiRF::data_preprocessing))) && '
-              'all(c("model_backend", "working_scale") %in% '
+              'all(c("model_backend", "log1p_scale") %in% '
               'names(formals(DelphiRF::revision_forecast))) && '
               'exists("create_weight_anchors", envir = asNamespace("DelphiRF")) && '
               '!"onehot_weekdays" %in% '
@@ -110,7 +110,9 @@ def test_one_command_turns_a_raw_archive_into_assessment_tables(tmp_path):
     delphirf = predictions[
         predictions.method.eq("delphirf") & predictions.prediction_working.notna()]
     assert len(delphirf) > 0
-    assert np.allclose(delphirf.prediction, np.expm1(delphirf.prediction_working))
+    # Each row returns from log1p(x / a) on its own scale a: a * expm1(z), clamped at 0.
+    assert np.allclose(delphirf.prediction,
+                       np.maximum(delphirf.log1p_scale * np.expm1(delphirf.prediction_working), 0))
 
     # A fresh process can restart at the saved prediction boundary without R/model fitting.
     reassessment = work / "independent-assessment"

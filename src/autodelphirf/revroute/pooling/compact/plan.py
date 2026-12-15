@@ -248,8 +248,12 @@ def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Pat
             # Location chunks, each reduced to its task summaries before the next is read: the
             # summaries are computed within a location, so they are those of the whole triangle.
             training = None
+            # A chunk may hold only part of each location's history (the chunked backtest's slice);
+            # its scales are then measured from the releases it was given (core.log_scale).
+            releases = prepared.releases_at(cutoff)
             prototypes = assemble_task_geometry([
-                task_summaries(rolling_completed_training(chunk, cutoff, int(item.training_days)),
+                task_summaries(rolling_completed_training(chunk, cutoff, int(item.training_days),
+                                                          releases),
                                int(item.target_lag), episode_cache=EpisodeSummaryCache(), **summary_options)
                 for chunk in prepared.chunks()])
             built = sparse_task_pooling(None, int(item.target_lag), workers=pool_workers,

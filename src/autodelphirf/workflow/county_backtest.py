@@ -42,6 +42,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.county_mode import active as county_mode_active
+from ..core.log_scale import released_by
 from ..core.io import describe_skipped_locations, read_csv, read_skipped_locations, triangle_files
 from ..core.history import enforce_target_maturity, target_as_of_date, validate_target_dates
 from ..core.config import write_resolved_config
@@ -132,6 +133,24 @@ def write_slice(files: list[Path], destination: Path, start: pd.Timestamp, end: 
             else:
                 (destination / path.name).write_text(text, newline="")
     return kept
+
+
+def scale_releases(files: list[Path], cutoff: pd.Timestamp) -> pd.DataFrame:
+    """Every location's genuine releases reported by ``cutoff`` (``geo_value``, ``value_raw``), the
+    releases its adaptive scale at that origin is measured from (``core.log_scale.released_by``). A
+    slice drops the releases before its training window, so they are read here from the whole prepared
+    files, ``value_raw`` as written, so every reader parses the same text."""
+    frames = []
+    for path in files:
+        header = list(pd.read_csv(path, nrows=0).columns)
+        columns = [c for c in ("geo_value", "report_date", "genuine_event", "value_raw") if c in header]
+        frame = pd.read_csv(path, usecols=columns, dtype={"geo_value": str, "value_raw": str})
+        if "geo_value" not in frame:
+            frame["geo_value"] = path.name.split(".")[0]
+        if "genuine_event" not in frame:
+            frame["genuine_event"] = False
+        frames.append(released_by(frame, cutoff))
+    return pd.concat(frames, ignore_index=True)
 
 
 def _split_predictions(part: Path, chunk_of_geo: dict, destination: Path) -> None:
@@ -346,7 +365,7 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
         print("\n".join(describe_skipped_locations(skipped)), flush=True)
     ensure_analysis_contract(config.prepared_dir, output)
     header = read_csv(files[0], nrows=0)
-    config = replace(config, working_scale=R.check_working_scale(header, config))
+    R.check_scaled(header, config)
     _reset_if_stale(output, work, _run_key(config, files, config.prepared_dir / config.schedule_file))
     schedule = schedule.sort_values("test_date", kind="stable").reset_index(drop=True)
     total = len(schedule)
@@ -425,10 +444,18 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 kept = sum(pool.map(write_slice, groups, [slice_dir] * len(groups),
                                     [start] * len(groups), [end] * len(groups)))
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                releases = pd.concat(list(pool.map(scale_releases, groups, [cutoff] * len(groups))),
+                                     ignore_index=True)
+            # In the triangles' own format, so R reads it with the same parser.
+            releases_path = slice_dir.with_name(
+                f"origin_{k + 1:03d}.scale_releases.csv" + (".gz" if files[0].name.endswith(".gz") else ""))
+            releases.to_csv(releases_path, index=False)
             sliced = perf_counter() - began
             from ..revroute.pooling.compact.chunks import PreparedChunks
             prepared = PreparedChunks(slice_dir, files_per_chunk=pool_chunk_locations,
-                                      transform=_Transform(as_of))
+                                      transform=_Transform(as_of),
+                                      scale_releases=(cutoff, releases_path))
             config_k = replace(config, prepared_dir=slice_dir)
             current_pools = origin_dir / f"origin_{k + 1:03d}.pools.csv"
             state_dir = output / "stage2_states"
@@ -447,12 +474,13 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
                 _, fit_seconds, provenance = train_delphirf(
                     config_k, None, schedule.iloc[[k]].assign(fold_id=k + 1), labels, part,
                     pools=current_pools, model_dir=model_dir, latest_fold=total, origin_dir=origin_dir,
-                    save_models=save_models)
+                    save_models=save_models, scale_releases=releases_path)
             if state_dir.is_dir() and not any(state_dir.iterdir()):
                 state_dir.rmdir()
             _split_predictions(part, chunk_of_geo, work / "predictions" / f"origin_{k + 1:03d}")
             current_pools.unlink(missing_ok=True)
             shutil.rmtree(slice_dir)
+            releases_path.unlink(missing_ok=True)
             seconds = {"slice": sliced, "pools": pooled, "delphirf": fit_seconds,
                        "total": perf_counter() - began}
             (origin_dir / f"origin_{k + 1:03d}.done.json").write_text(json.dumps(
@@ -502,7 +530,7 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
     write_resolved_config(config, output / "resolved_config.json")
     manifest = {"dataset": config.name, "chunked_backtest": True, "origins_finished": [k + 1 for k in finished],
                 "origins": len(finished), "methods": list(config.prediction_layers),
-                "evaluation_scale": "reporting", "working_scale": config.working_scale,
+                "evaluation_scale": "reporting",
                 "delphirf_provenance": provenance, "models_saved": save_models,
                 "county_mode": county_record, "delphirf_seconds": delphirf_seconds,
                 "origin_seconds": {record["origin"]: record["seconds"] for record in records},

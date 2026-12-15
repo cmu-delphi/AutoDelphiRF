@@ -305,6 +305,9 @@ def attach_revision_progress(cases: pd.DataFrame, prepared: pd.DataFrame) -> pd.
     later report; the row-level routing audit reports their availability.
     """
     keys = ["geo_value", "reference_date", "report_date", "lag"]
+    if "log1p_scale" in cases and FEATURE in cases:
+        # Already on the case's scale at its cutoff (build_cases).
+        return cases
     state = prepared[keys + [FEATURE]].drop_duplicates(keys, keep="last")
     out = cases.drop(columns=[FEATURE], errors="ignore").merge(state, on=keys, how="left", validate="one_to_one")
     return out

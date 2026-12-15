@@ -25,6 +25,8 @@ CONTRACT_FIELDS = (
     "value_type", "smoothed", "temporal_resol", "ref_lag", "lag_terms",
     "weekday_groups", "training_days", "testing_days",
     "target_column", "triangle_format", "min_location_rows",
+    # The scale a of log1p(x / a): None (adaptive) or a fixed number.
+    "log1p_scale",
 )
 
 FORECAST_KEY = (
@@ -37,7 +39,7 @@ CASE_KEY = ("cutoff", "geo_value", "reference_date", "report_date", "lag")
 # Ledger fields derived from the lag-L target. They are recomputed from the
 # current archive whenever it is read, unlike the issued forecast itself.
 TRUTH_FIELDS = ("truth", "truth_working", "absolute_error", "absolute_error_working",
-                "true_remaining_revision", "wis_reporting", "wis_working")
+                "true_remaining_revision", "wis_reporting")
 
 
 def _read_preparation(prepared_dir: Path) -> dict:
@@ -85,12 +87,13 @@ def ensure_analysis_contract(prepared_dir: Path, output_dir: Path) -> dict:
     path = Path(output_dir) / "analysis_contract.json"
     if path.is_file():
         previous = json.loads(path.read_text())
-        if previous.get("settings") != settings:
-            # Compare over both field sets, so a setting that exists in only one
-            # contract (e.g. one frozen by an older release) is named too.
-            frozen = previous.get("settings", {})
-            changed = sorted(field for field in set(frozen) | set(settings)
-                             if frozen.get(field) != settings.get(field))
+        # Compare over both field sets, so a setting that exists in only one
+        # contract (e.g. one frozen by an older release) is named too; a field
+        # an older contract lacks counts as None.
+        frozen = previous.get("settings", {})
+        changed = sorted(field for field in set(frozen) | set(settings)
+                         if frozen.get(field) != settings.get(field))
+        if changed:
             raise ValueError(
                 "updated preparation does not match the first-run analysis contract; "
                 f"changed setting(s): {changed}")
@@ -297,7 +300,7 @@ def exclude_issued_cases(cases: pd.DataFrame, ledger: pd.DataFrame) -> pd.DataFr
 
 
 def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
-                                  working_scale: str, output_dir: Path, *,
+                                  output_dir: Path, *,
                                   as_of_date) -> dict:
     """Recompute every ledger target from the current prepared triangle.
 
@@ -307,6 +310,10 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
     (re)written, so a provisional value stored by an earlier version is
     corrected; a row whose target date is still in the future carries no truth
     and no score. Issued forecasts never change.
+
+    Each ledger row keeps the scale it was issued on
+    (``log1p_scale``), and its working-scale truth is the reporting-scale target
+    on that scale, log1p(x / a).
     """
     path = Path(output_dir) / "forecast_ledger.csv.gz"
     ledger = read_forecast_ledger(output_dir)
@@ -314,9 +321,20 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
         return {"path": str(path), "resolved_rows": 0, "corrected_rows": 0,
                 "withheld_rows": 0, "total_rows": 0}
     as_of_date = pd.Timestamp(as_of_date)
+    # Working-scale WIS is no longer scored; a ledger written by an earlier version drops it.
+    ledger = ledger.drop(columns="wis_working", errors="ignore")
     dates = prepared[["geo_value", "reference_date", "target_date"]].drop_duplicates(
         ["geo_value", "reference_date"]).rename(columns={"target_date": "prepared_target_date"})
-    targets = prepared[["geo_value", "reference_date", "target_date", target_column]].copy()
+    if "log1p_scale" not in ledger:
+        raise ValueError("the forecast ledger has no log1p_scale column: it was written for a "
+                         "triangle from an older DelphiRF, which is no longer supported")
+    # The target is read on the reporting scale (value_target for
+    # log_value_target) and re-expressed on each forecast's own scale below.
+    if not target_column.startswith("log_"):
+        raise ValueError(f"target column {target_column!r} is not a log_ working-scale column")
+    target_source = target_column[len("log_"):]
+    targets = prepared[["geo_value", "reference_date", "target_date", target_source]].rename(
+        columns={target_source: target_column})
     targets[target_column] = pd.to_numeric(targets[target_column], errors="coerce")
     targets = targets.dropna(subset=[target_column]).drop_duplicates(
         ["geo_value", "reference_date"], keep="last")
@@ -347,8 +365,12 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
     ledger.loc[immature, list(TRUTH_FIELDS)] = np.nan
     positions = np.flatnonzero(available)
     if len(positions):
-        truth_working = joined.loc[positions, target_column].to_numpy(float)
-        truth_raw = to_reporting_scale(truth_working, working_scale)
+        shift = pd.to_numeric(ledger.loc[positions, "log1p_scale"], errors="coerce").to_numpy(float)
+        target = joined.loc[positions, target_column].to_numpy(float)
+        truth_working = np.log1p(target / shift)
+        bound = (pd.to_numeric(ledger.loc[positions, "upper_bound"], errors="coerce")
+                 .to_numpy(float) if "upper_bound" in ledger else None)
+        truth_raw = to_reporting_scale(truth_working, shift, upper_bound=bound)
         ledger.loc[positions, "truth_working"] = truth_working
         ledger.loc[positions, "truth"] = truth_raw
         prediction = pd.to_numeric(ledger.loc[positions, "prediction"], errors="coerce").to_numpy()
@@ -361,7 +383,6 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
             truth_working - prediction_working)
         ledger.loc[positions, "true_remaining_revision"] = truth_raw - provisional
         raw_q = [f"q{tau:g}" for tau in ROUTED_TAUS]
-        work_q = [f"q{tau:g}_working" for tau in ROUTED_TAUS]
         complete = (ledger.loc[positions, raw_q].notna().all(axis=1).to_numpy()
                     if all(column in ledger for column in raw_q)
                     else np.zeros(len(positions), bool))
@@ -370,10 +391,6 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
             ledger.loc[scored, "wis_reporting"] = wis(
                 ledger.loc[scored, raw_q].to_numpy(float),
                 ledger.loc[scored, "truth"].to_numpy(float))
-            if all(column in ledger for column in work_q):
-                ledger.loc[scored, "wis_working"] = wis(
-                    ledger.loc[scored, work_q].to_numpy(float),
-                    ledger.loc[scored, "truth_working"].to_numpy(float))
     current_truth = ledger["truth"].to_numpy(float)
     was_missing = np.isnan(previous_truth)
     resolved = int((was_missing & ~np.isnan(current_truth)).sum())

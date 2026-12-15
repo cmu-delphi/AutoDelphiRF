@@ -18,7 +18,11 @@ class PreparedChunks:
     values are read as text, as ``load_prepared_triangles`` reads them.
     """
 
-    def __init__(self, prepared_dir: Path, files_per_chunk: int = 100, transform=None):
+    def __init__(self, prepared_dir: Path, files_per_chunk: int = 100, transform=None,
+                 scale_releases: tuple | None = None):
+        # (cutoff, path): every location's releases its adaptive scale at that cutoff is measured from
+        # (core.log_scale.released_by), for a triangle that holds only part of each location's history.
+        self.scale_releases = scale_releases
         self.files = triangle_files(prepared_dir)
         if not self.files:
             raise FileNotFoundError(f"no prepared triangles found in {prepared_dir}")
@@ -30,6 +34,15 @@ class PreparedChunks:
     @property
     def columns(self) -> list[str]:
         return list(read_csv(self.files[0], nrows=0).columns)
+
+    def releases_at(self, cutoff):
+        """The releases the scales at ``cutoff`` are measured from, or None to use each chunk's own."""
+        if self.scale_releases is None:
+            return None
+        recorded, path = self.scale_releases
+        if pd.Timestamp(recorded) != pd.Timestamp(cutoff):
+            raise ValueError(f"scale releases are for {recorded}, not the cutoff {cutoff}")
+        return read_csv(path)
 
     def chunks(self):
         for start in range(0, len(self.files), self.files_per_chunk):

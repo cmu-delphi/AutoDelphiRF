@@ -58,6 +58,25 @@ def test_a_contract_frozen_with_target_lag_tolerances_names_them(tmp_path):
         ensure_analysis_contract(prepared, results)
 
 
+def test_the_scale_a_is_frozen_by_the_first_run(tmp_path):
+    # Changing a would put an update's forecasts on another working scale than
+    # the deployment's, so it is part of the analysis contract.
+    raw = tmp_path / "raw.csv"
+    raw.write_text("geo_value,reference_date,report_date,value\n")
+    results = tmp_path / "results"
+    prepared = preparation(tmp_path, raw, log1p_scale=None)
+    assert ensure_analysis_contract(prepared, results)["settings"]["log1p_scale"] is None
+    preparation(tmp_path, raw, log1p_scale=5.0)
+    with pytest.raises(ValueError, match=r"\['log1p_scale'\]"):
+        ensure_analysis_contract(prepared, results)
+    # A contract frozen before the field existed lacks it: the default (None) is no change.
+    contract = json.loads((results / "analysis_contract.json").read_text())
+    del contract["settings"]["log1p_scale"]
+    (results / "analysis_contract.json").write_text(json.dumps(contract))
+    preparation(tmp_path, raw, log1p_scale=None)
+    ensure_analysis_contract(prepared, results)
+
+
 def test_raw_archive_state_detects_an_unchanged_or_updated_file(tmp_path):
     raw = tmp_path / "raw.csv"
     rows = pd.DataFrame({
@@ -87,7 +106,7 @@ def forecast(value=11., truth=None):
         "lag": [1], "prediction": [value], "prediction_working": [2.4],
         "provisional_value": [10.], "predicted_remaining_revision": [1.],
         "truth": [truth], "absolute_error": [None if truth is None else abs(truth-value)],
-        "q0.5": [value],
+        "q0.5": [value], "log1p_scale": [1.0],
     })
 
 
@@ -205,11 +224,11 @@ def test_truth_refresh_scores_ledger_without_regenerating_predictions(tmp_path):
         "geo_value": ["a"], "reference_date": pd.to_datetime(["2026-01-01"]),
         "report_date": pd.to_datetime(["2026-01-29"]),
         "target_date": pd.to_datetime(["2026-01-29"]),
-        "target": [float(np.log1p(12.))],
+        "value_target": [12.],
     })
     prepared["target_lag"] = 28
     result = refresh_forecast_ledger_truth(
-        prepared, "target", "log_value", tmp_path, as_of_date=pd.Timestamp("2026-01-29"))
+        prepared, "log_value_target", tmp_path, as_of_date=pd.Timestamp("2026-01-29"))
     saved = read_forecast_ledger(tmp_path)
     assert result["resolved_rows"] == 1
     assert saved.loc[0, "prediction"] == 11

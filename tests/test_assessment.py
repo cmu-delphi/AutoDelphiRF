@@ -66,7 +66,6 @@ def config_payload(tmp_path, results):
         "name": "example",
         "prepared_dir": str(prepared),
         "output_dir": str(results),
-        "working_scale": "log_value",
         "model_methods": ["baseline_null", "delphirf"],
         "prediction_layers": ["baseline_null", "delphirf"],
         "comparator_methods": {"delphirf": "RevRoute DelphiRF"},
@@ -101,7 +100,7 @@ def test_resolved_config_round_trips_every_assessment_setting(tmp_path):
     loaded = load_dataset_config(snapshot)
     assert loaded == original
     raw = json.loads(snapshot.read_text())
-    assert raw["working_scale"] == "log_value"
+    assert "working_scale" not in raw
     assert raw["comparator_quantile_template"] == "q{tau:g}"
 
 
@@ -268,8 +267,7 @@ def test_reliability_and_calibration_modes_return_only_their_outputs(monkeypatch
                             upper_miss_50=False, wis_reporting=1., cal_wis_reporting=1.))
     config = SimpleNamespace(
         comparator_quantile_template=None, comparator_methods=[],
-        prediction_layers=["delphirf"], uncertainty_layer=True,
-        working_scale="identity")
+        prediction_layers=["delphirf"], uncertainty_layer=True)
 
     outputs = run_reliability_and_calibration(row, config, mode=mode)
 
@@ -380,8 +378,7 @@ def test_forecast_time_assessment_filters_carried_rows_from_every_history_path(m
                         lambda *args, **kwargs: (pd.DataFrame(), pd.DataFrame()))
     config = SimpleNamespace(
         comparator_quantile_template=None, comparator_methods=[],
-        prediction_layers=["delphirf"], uncertainty_layer=True,
-        working_scale="identity")
+        prediction_layers=["delphirf"], uncertainty_layer=True)
 
     outputs = forecast_time_assessment(history, newly_issued, config)
 

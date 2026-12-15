@@ -10,17 +10,14 @@ from .defaults import (DEFAULT_REVROUTE_POOL_RULE, LEGACY_REVROUTE_POOL_RULE, ch
 
 
 
-def _working_scale_field(raw: dict) -> str | None:
-    """Read DelphiRF's ``working_scale`` from a dataset config."""
-    if "value_transform" in raw:
-        raise ValueError(
-            "dataset config field 'value_transform' was renamed to 'working_scale', with "
-            "DelphiRF's values 'log_value' or 'log_ratio'; rename it, or remove it so the "
-            "working scale is derived from the prepared triangle")
-    scale = raw.get("working_scale")
-    if scale is not None and scale not in ("log_value", "log_ratio"):
-        raise ValueError(f"working_scale must be 'log_value' or 'log_ratio', got {scale!r}")
-    return scale
+def _reject_scale_fields(raw: dict) -> None:
+    """Dataset files no longer choose DelphiRF's working scale."""
+    for field in ("working_scale", "value_transform"):
+        if raw.get(field) is not None:
+            raise ValueError(
+                f"dataset config field {field!r} is no longer used: DelphiRF always models "
+                "log1p(x / a), with each row's a in the prepared triangle's log1p_scale column "
+                "(set a with preprocessing.log1p_scale). Remove the field.")
 
 
 @dataclass(frozen=True)
@@ -29,10 +26,6 @@ class DatasetConfig:
     prepared_dir: Path
     output_dir: Path
     schedule_file: str
-    # DelphiRF's working scale, "log_value" or "log_ratio". None means "derive
-    # from the prepared triangle" (the normal case); a declared value is
-    # validated against the derived one, never trusted over it.
-    working_scale: str | None
     initial_lag: int | None
     # Independent controls for DelphiRF model fitting and forecast cases.
     genuine_training: bool
@@ -154,10 +147,11 @@ def load_dataset_config(path: Path) -> DatasetConfig:
                         ("naive_delphirf_pivc", naive_pivc)):
         if not isinstance(value, bool):
             raise ValueError(f"{name} must be true or false")
+    _reject_scale_fields(raw)
     return DatasetConfig(
         name=raw["name"], prepared_dir=resolve(raw["prepared_dir"]),
         output_dir=resolve(raw["output_dir"]), schedule_file=raw.get("schedule_file", "test_dates.csv"),
-        working_scale=_working_scale_field(raw), initial_lag=raw.get("initial_lag"),
+        initial_lag=raw.get("initial_lag"),
         genuine_training=genuine_training, genuine_testing=genuine_testing,
         revroute_min_pool_rows=min_pool_rows,
         prediction_layers=tuple(raw.get("model_methods", raw.get("prediction_layers", ()))),
@@ -201,7 +195,6 @@ def write_resolved_config(config: DatasetConfig, path: Path) -> Path:
         "prepared_dir": relative(config.prepared_dir),
         "output_dir": relative(config.output_dir),
         "schedule_file": config.schedule_file,
-        "working_scale": config.working_scale,
         "initial_lag": config.initial_lag,
         "genuine_training": config.genuine_training,
         "genuine_testing": config.genuine_testing,

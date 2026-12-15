@@ -210,18 +210,20 @@ def test_a_fraction_with_a_smoothed_target_runs_end_to_end(tmp_path):
     predictions = read_csv(work / "results" / "predictions.csv.gz",
                            parse_dates=["reference_date", "report_date"])
     scored = predictions[predictions.method.eq("baseline_null") & predictions.truth.notna()]
-    joined = scored.merge(triangle[keys + ["log_value_target_7dav", "log_value_7dav"]],
+    joined = scored.merge(triangle[keys + ["value_target_7dav", "value_7dav"]],
                           on=keys, how="inner")
     assert len(joined) == len(scored) > 0
-    assert np.allclose(joined.truth_working, joined.log_value_target_7dav)
-    assert np.allclose(joined.prediction_working, joined.log_value_7dav)
+    # The working scale is log1p(x / a), with each case's scale a at its origin.
+    assert np.allclose(joined.truth_working, np.log1p(joined.value_target_7dav / joined.log1p_scale))
+    assert np.allclose(joined.prediction_working, np.log1p(joined.value_7dav / joined.log1p_scale))
     model = predictions[predictions.method.eq("delphirf")]
     assert model.model_available.all()
     available = model[model.prediction_working.notna()]
     assert len(available) > 0
-    # A numerator/denominator target is a log ratio, so DelphiRF—not Python—
-    # returns exp(working) on the reporting scale.
-    assert np.allclose(available.prediction, np.exp(available.prediction_working))
+    # A numerator/denominator fraction num / max(denom, num, 1) is modelled as
+    # log1p(x / a) like any value, and DelphiRF returns a * expm1(working) in [0, 1].
+    assert np.allclose(available.prediction, np.clip(
+        available.log1p_scale * np.expm1(available.prediction_working), 0, 1))
 
 
 @requires_delphirf
@@ -238,8 +240,11 @@ def test_a_one_column_rate_is_inverse_transformed_once_by_delphirf(tmp_path):
     model = predictions[
         predictions.method.eq("delphirf") & predictions.prediction_working.notna()]
     assert len(model) > 0
-    # A precomputed rate is still one value column and uses log(value + 1).
-    assert np.allclose(model.prediction, np.expm1(model.prediction_working))
+    # One value column is modelled as given, log1p(x / a), and returned once,
+    # non-negative with no upper bound.
+    assert model.upper_bound.isna().all()
+    assert np.allclose(model.prediction,
+                       np.maximum(model.log1p_scale * np.expm1(model.prediction_working), 0))
 
 
 @requires_delphirf

@@ -17,6 +17,7 @@
     "temporal_resolution": null,
     "lag_terms": null,
     "training_days": null,
+    "log1p_scale": null,
     "smoothed": null,
     "smoothed_target": null,
     "weekday_groups": null,

@@ -110,7 +110,7 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
             "model_fitting_performed": False, "assessment_mode": mode,
             "event_filter": event_filter, "inputs": inputs,
             "rows": {"long": len(forecasts)},
-            "methods": ["delphirf"], "working_scale": config.working_scale,
+            "methods": ["delphirf"],
             "horizon_days": 14, "bootstrap_resamples": 1000,
             "reassessment": summary,
         }
@@ -158,7 +158,6 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
         "inputs": inputs,
         "rows": {"long": len(long)},
         "methods": list(config.prediction_layers),
-        "working_scale": config.working_scale,
         "uncertainty_layer": config.uncertainty_layer,
     }
     (output / "assessment_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

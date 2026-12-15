@@ -33,12 +33,9 @@ def test_diagnosis_uses_scheduled_target_column():
 def test_point_comparator_has_no_degenerate_distribution(tmp_path):
     config_path = tmp_path / "dataset.json"
     config_path.write_text(json.dumps({"name": "x", "prepared_dir": ".", "output_dir": ".",
-        "prediction_layers": ["benchmark"], "comparator_columns": {"benchmark": "other"},
-        # Synthetic config with no prepared triangle to derive from, so the
-        # working scale is stated explicitly here; real configs derive it.
-        "working_scale": "log_value"}))
+        "prediction_layers": ["benchmark"], "comparator_columns": {"benchmark": "other"}}))
     config = load_dataset_config(config_path)
-    row = {"truth": np.log1p(10), "other": np.log1p(8), "lag": 1}
+    row = {"truth": np.log1p(10), "other": np.log1p(8), "lag": 1, "log1p_scale": 1.0}
     out = standardize_predictions(pd.DataFrame([row]), config)
     assert np.isclose(out.prediction.iloc[0], 8)
     assert not out.has_distribution.iloc[0]

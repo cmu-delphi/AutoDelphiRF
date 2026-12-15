@@ -37,29 +37,34 @@ def provisional_column(target_column: str) -> str:
 
 
 # The one place the working-scale -> original-scale inverse is defined, so
-# every consumer (pipeline evaluation/export, reliability reference building)
-# agrees. Mirrors how the prepared triangle was built, which follows the
-# VALUE-COLUMN ARITY rather than "count vs fraction":
-#   count, one column          -> log(count + 1)              -> expm1
-#   rate supplied directly     -> log(ratio + 1)              -> expm1
-#   fraction, num + denom      -> log(num+1) - log(denom+1)   -> exp
-def to_reporting_scale(values, working_scale: str):
-    """Invert a dataset's working scale back to its original reporting scale.
+# every consumer (pipeline evaluation/export, calibration, the forecast ledger)
+# agrees. DelphiRF models z = log1p(x / a), where x is the one value column as
+# given (count, proportion or percentage alike) or num / max(denom, num, 1) for
+# two columns, and a is the row's scale (log1p_scale column).
+def to_reporting_scale(values, log1p_scale, upper_bound=None):
+    """Invert DelphiRF's working scale ``z = log1p(x / a)`` as ``a * expm1(z)``.
 
-    ``working_scale`` takes DelphiRF's values: ``"log_value"`` (one value
-    column, log(value + 1)) or ``"log_ratio"`` (numerator and denominator,
-    log(num + 1) - log(denom + 1)). ``"identity"`` is used internally for
-    predictions that only exist on the reporting scale.
+    ``log1p_scale`` gives ``a``, one number or one per row of ``values``. The
+    result is never negative and at most ``upper_bound`` where it is set (one
+    number or one per row; NaN or None means no bound: DelphiRF sets 1 for a
+    two-column fraction and none for one value column). A missing value stays
+    missing.
     """
     import numpy as np
     values = np.asarray(values, float)
-    if working_scale == "log_value":
-        return np.expm1(values)
-    if working_scale == "log_ratio":
-        return np.exp(values)
-    if working_scale == "identity":
-        return values
-    raise ValueError(f"unsupported working_scale: {working_scale}")
+    if log1p_scale is None:
+        raise ValueError("the working scale log1p(x / a) needs each row's log1p_scale (a)")
+    shift = np.asarray(log1p_scale, float)
+    if shift.ndim == 1 and values.ndim == 2:
+        shift = shift[:, None]
+    reporting = np.maximum(shift * np.expm1(values), 0.0)
+    if upper_bound is not None:
+        bound = np.asarray(upper_bound, float)
+        if bound.ndim == 1 and values.ndim == 2:
+            bound = bound[:, None]
+        reporting = np.where(np.isnan(bound), reporting, np.minimum(reporting, bound))
+    # A missing value stays missing rather than becoming the clamp bound.
+    return np.where(np.isnan(values), np.nan, reporting)
 
 
 #: RevRoute second-stage pooling rules. "quantile_adaptive" (the default) builds

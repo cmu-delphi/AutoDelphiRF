@@ -82,19 +82,25 @@ report_col <- get_flag("report-col", "report_date")
 geo_col    <- get_flag("geo-col", "geo_value")
 constant_geo <- get_flag("constant-geo", "")
 value_col  <- get_flag("value-col", "value")
-# Per-dataset, not per-script: "count" vs "fraction" is a property of the
-# dataset's own reporting triangle, recorded at preparation.
+# A label in model cache folder names only: how values are modelled and bounded
+# follows the triangle (one value column, or numerator and denominator; see the
+# triangle's upper_bound column), not this flag.
 value_type <- match.arg(get_flag("value-type", "count"), c("count", "fraction"))
 genuine_training <- get_bool_flag("genuine-training", TRUE)
 genuine_testing <- get_bool_flag("genuine-testing", TRUE)
 # Optional denominator column, used only to build a fraction-aware revision
-# profile for the similarity-weighted pooling routes. Datasets whose raw value
-# column is already a rate/percentage (e.g. nssp_*) are value_type="fraction"
-# with no denominator and need no denom-col.
+# profile for the similarity-weighted pooling routes. A one-value-column dataset
+# (a count, or a rate or percentage such as nssp_*) has no denominator.
 denom_col <- get_flag("denom-col", "")
-# Working scale of the prepared response: log(num + 1) - log(denom + 1) when the
-# triangle was built from numerator and denominator columns, else log(value + 1).
-working_scale <- if (nzchar(denom_col)) "log_ratio" else "log_value"
+# Working scale z = log1p(x / a), DelphiRF's log1p_scale a. --log1p-scale empty (the
+# default) is adaptive: for each location, the median positive genuine release
+# reported by the fold's cutoff, reset at every cutoff so later releases never
+# enter it. A positive number fixes a for every location and fold.
+log1p_scale_flag <- get_flag("log1p-scale", "")
+fixed_log1p_scale <- if (nzchar(log1p_scale_flag)) suppressWarnings(as.numeric(log1p_scale_flag)) else NULL
+if (!is.null(fixed_log1p_scale) && (!is.finite(fixed_log1p_scale) || fixed_log1p_scale <= 0)) {
+  stop("--log1p-scale must be a positive number, or empty for the adaptive scale")
+}
 lag_terms  <- as.integer(strsplit(get_flag("lag-terms", "7,14"), ",")[[1]])
 weekday_groups <- jsonlite::fromJSON(get_flag("weekdays-json", "{}"), simplifyVector = FALSE)
 if (is.null(weekday_groups)) weekday_groups <- list()
@@ -109,9 +115,10 @@ if (length(unknown_methods)) {
        ". This script only produces: ", paste(allowed_methods, collapse = ", "))
 }
 revision_args <- names(formals(DelphiRF::revision_forecast))
-required_revision_args <- c("model_backend", "working_scale", "revision_offset")
+required_revision_args <- c("model_backend", "log1p_scale", "revision_offset")
 missing_revision_args <- setdiff(required_revision_args, revision_args)
-for (helper in c("create_weight_anchors", "incomplete_test_rows")) {
+for (helper in c("create_weight_anchors", "incomplete_test_rows", "adaptive_log1p_scale",
+                 "add_log_transformed")) {
   if (!exists(helper, envir = asNamespace("DelphiRF"))) {
     missing_revision_args <- c(missing_revision_args, paste0(helper, "()"))
   }
@@ -165,6 +172,9 @@ origin_dir_flag <- get_flag("origin-dir", NA_character_)
 #   --batch-complete: this batch loaded every task, so a fit may widen to all rows.
 #   --constant-calendar: calendar indicators constant over the whole triangle (computed by the planner).
 #   --raw-parts: save the raw fit outputs here instead of writing predictions (assembled across batches).
+#   --scale-releases: every location's genuine releases (geo_value, value_raw) reported by the origin's
+#     cutoff, from the whole triangle; the adaptive scale is measured from them, as a batch loads only
+#     some of a location's lags.
 pair_keys <- function(frame) paste(vapply(frame$tau, format, "", scientific = FALSE, trim = TRUE), frame$pool)
 batch_specs_path <- get_flag("batch-specs", "")
 batch_mode <- nzchar(batch_specs_path)
@@ -174,6 +184,7 @@ fallback_ok_pairs <- if (nzchar(fallback_ok_path)) pair_keys(fread(fallback_ok_p
 batch_complete <- get_bool_flag("batch-complete", FALSE)
 constant_calendar_path <- get_flag("constant-calendar", "")
 raw_parts_path <- get_flag("raw-parts", "")
+scale_releases_path <- get_flag("scale-releases", "")
 # A location is a label, never a number: "01" and "1" are different locations.
 read_with_text_geo <- function(path, column = "geo_value") {
   # fread needs R.utils for gzipped files; base R reads them without it.
@@ -234,10 +245,13 @@ if (!is.na(only_fold) && (only_fold < 1L || only_fold > nrow(schedule))) {
   stop("--fold ", only_fold, " is outside the schedule's ", nrow(schedule), " origins")
 }
 temporal_resol <- tolower(as.character(schedule$temporal_resolution[[1]]))
+# The lag groups of the location-specific comparators. These are DelphiRF's
+# former defaults (TEST_LAG_GROUPS_DAILY / _WEEKLY), kept here since DelphiRF
+# no longer defines them (it now fits each test lag as its own group).
 lag_groups <- if (temporal_resol == "weekly") {
-  as.character(DelphiRF:::TEST_LAG_GROUPS_WEEKLY)
+  as.character(seq(0, 70, 7))
 } else {
-  as.character(DelphiRF:::TEST_LAG_GROUPS_DAILY)
+  c(as.character(0:14), "15-21", "22-35", "36-49", "50-59")
 }
 parse_group <- function(x) {
   z <- as.integer(strsplit(x, "-", fixed = TRUE)[[1]])
@@ -291,6 +305,33 @@ all_data <- rbindlist(lapply(location_files, function(path) {
 }), fill = TRUE)
 setDT(all_data)
 setorder(all_data, geo_value, report_date, reference_date)
+if (!all(c("log1p_scale", "value_raw") %in% names(all_data))) {
+  stop("The prepared triangle has no log1p_scale column: it was built by an older DelphiRF, ",
+       "on the log(x + 1) scale. Prepare the dataset again with the current DelphiRF.")
+}
+
+# The triangle at a fold's cutoff: every location's log features re-expressed on
+# its working scale at that cutoff (see --log1p-scale), before the observation
+# weights are measured from them. Each row carries its scale in log1p_scale, which
+# DelphiRF uses to return that row's predictions to the reporting scale, so
+# locations on different scales can share one pooled fit.
+scale_at_cutoff <- function(frame, cutoff) {
+  shift <- if (!is.null(fixed_log1p_scale)) {
+    rep(fixed_log1p_scale, nrow(frame))
+  } else {
+    released <- if (nzchar(scale_releases_path)) {
+      as.data.table(read_with_text_geo(scale_releases_path))
+    } else frame[report_date <= cutoff & genuine_event == TRUE]
+    scales <- released[, .(scale = DelphiRF::adaptive_log1p_scale(value_raw)), by = geo_value]
+    scale <- scales$scale[match(frame$geo_value, scales$geo_value)]
+    scale[is.na(scale)] <- 1
+    scale
+  }
+  # Always recomputed from the value columns, even when the scale is unchanged:
+  # the triangle's own log columns went through a CSV round trip (15 digits), so
+  # reusing them would make the same origin's fit depend on the triangle it came from.
+  setDT(DelphiRF::add_log_transformed(as.data.frame(frame), log1p_scale = shift))
+}
 
 # DelphiRF keeps a canonical indicator for every weekday in the prepared
 # triangle. AutoDelphiRF's pre-diagnosis chooses the contrasts used for
@@ -606,7 +647,6 @@ fit_one <- function(train, test, method, fold, group, pool_id, anchors,
       taus = experiment_taus, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
       temporal_resol = temporal_resol, lambda = .1, gamma = .1, lp_solver = lp_solver,
       test_lag_group = group, geo = key, value_type = value_type,
-      working_scale = working_scale,
       model_save_dir = model_save_dir,
       indicator = "revroute_comparator", signal = method,
       training_end_date = as.character(schedule$test_date[[fold]]),
@@ -681,6 +721,8 @@ collect_predictions <- function(result, alignment_candidates, test_meta, method,
     report_date = result$report_date, lag = result$lag, target_date = result$target_date,
     prediction = result$predicted_tau0.5,
     prediction_working = result$predicted_tau0.5_working,
+    # The row's working scale a: predictions are a * expm1(working), clamped.
+    log1p_scale = result$log1p_scale,
     stringsAsFactors = FALSE
   )
   # Carry EVERY fitted quantile, not only the median. `prediction` stays the
@@ -767,10 +809,11 @@ for (fold in fold_ids) {
   # matured or it is a genuine release. Training weights are measured from it.
   anchor_columns <- c("geo_value", "report_date", "lag", "log_value_7dav",
                       "log_value_7dav_lag7")
-  anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]
+  fold_data <- scale_at_cutoff(all_data, cutoff)
+  anchor_source <- fold_data[report_date <= cutoff, ..anchor_columns]
   anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")
   rm(anchor_source)
-  training <- all_data[
+  training <- fold_data[
     # The update ingests the current day's release before fitting. Targets
     # observable on the origin date are therefore valid training outcomes;
     # report-state feature rows released on the origin are also observable.
@@ -782,7 +825,7 @@ for (fold in fold_ids) {
   # A reference date whose trailing 7-day window is still incomplete has no
   # 7-day-average features (DelphiRF leaves them missing), so it can neither
   # train nor be forecast; build_cases drops the same rows.
-  testing <- all_data[report_date >= cutoff & report_date < next_cutoff &
+  testing <- fold_data[report_date >= cutoff & report_date < next_cutoff &
                         is.finite(value_7dav)]
   if (genuine_testing) testing <- testing[genuine_event == TRUE]
   if (unresolved_only) {
@@ -805,10 +848,9 @@ for (fold in fold_ids) {
   }
   # A by-origin run starts one R process for one fold. Once its anchors and two working subsets
   # exist, the complete triangle is dead weight during fitting; provenance uses the cached params.
-  if (length(fold_ids) == 1L) {
-    rm(all_data)
-    invisible(gc(FALSE))
-  }
+  if (length(fold_ids) == 1L) rm(all_data)
+  rm(fold_data)
+  invisible(gc(FALSE))
   if (!nrow(training)) next
   # RevRoute persists every pool at its scheduled origin even when no report
   # is released that day.  An empty test set therefore means train-only for
@@ -988,15 +1030,18 @@ for (fold in fold_ids) {
     # response, date and fitting-contract columns; remove everything else by reference before the
     # table crosses the fitting boundary.
     fit_params <- unique(unlist(lapply(fit_specs, function(sp) sp$params_list), use.names = FALSE))
+    # geo_value and log1p_scale let DelphiRF check that each location is forecast on
+    # the scale its training rows were transformed with, and record the scales in
+    # the model's fitting contract.
     fit_train_columns <- intersect(names(w_key), unique(c(
-      "reference_date", "lag", "report_date", "target_date", target_column, offset_column,
-      "value_slope_diff", "value_7dav_diff", "target_lag", "ref_7dav_value",
-      "ref_slope_value", fit_params)))
+      "geo_value", "reference_date", "lag", "report_date", "target_date", target_column,
+      offset_column, "value_slope_diff", "value_7dav_diff", "target_lag", "ref_7dav_value",
+      "ref_slope_value", "log1p_scale", fit_params)))
     drop_train_columns <- setdiff(names(w_key), fit_train_columns)
     if (length(drop_train_columns)) w_key[, (drop_train_columns) := NULL]
     fit_test_columns <- intersect(names(testing), unique(c(
       "geo_value", "reference_date", "lag", "report_date", target_column, offset_column,
-      fit_params)))
+      "log1p_scale", "upper_bound", fit_params)))
     if (identical(requested_methods, "RevRoute DelphiRF")) {
       testing_fit <- testing
       drop_test_columns <- setdiff(names(testing_fit), fit_test_columns)
@@ -1018,7 +1063,7 @@ for (fold in fold_ids) {
       train_data = w_key, test_data = testing_fit, specs = fit_specs,
       n_cores = fit_cores, smoothed_target = smoothed_target, lagged_term_list = lag_terms,
       temporal_resol = temporal_resol, lambda = .1, gamma = .1, lp_solver = lp_solver,
-      value_type = value_type, working_scale = working_scale, model_save_dir = model_save_dir,
+      value_type = value_type, model_save_dir = model_save_dir,
       indicator = "revroute_comparator", signal = method,
       training_end_date = as.character(schedule$test_date[[fold]]),
       training_days = schedule$training_days[[fold]],

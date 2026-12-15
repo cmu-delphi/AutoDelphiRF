@@ -61,7 +61,9 @@ def prepared_only_dataset(tmp_path, *, target_lag):
                          "target_date": reference + pd.Timedelta(days=7), "lag": lag,
                          "target_lag": 7, "log_value_7dav": np.log1p(50. + lag),
                          "log_value_target_7dav": np.log1p(60.),
-                         "log_delta_value_7dav_lag7": 0., "genuine_event": True})
+                         "log_delta_value_7dav_lag7": 0., "genuine_event": True,
+                         "log1p_scale": 1.0, "value_raw": 50. + lag, "value_7dav": 50. + lag,
+                         "value_target_7dav": 60.})
     pd.DataFrame(rows).to_csv(prepared / "aa.csv", index=False)
     schedule = {"test_date": ["2024-02-01"], "experiment_end_date": ["2024-02-08"],
                 "target_as_of_date": ["2024-02-16"],

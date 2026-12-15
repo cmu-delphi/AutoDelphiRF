@@ -13,6 +13,8 @@ from ..core.io import (describe_skipped_locations, load_prepared_triangles, read
                        read_skipped_locations)
 from ..post_assessment.scoring import wis
 from ..core.defaults import provisional_column, to_reporting_scale
+from ..core.context import full_context_columns
+from ..core.log_scale import is_scaled, rescale_at_cutoff
 from ..comparators.red_prediction import replay
 from ..comparators.red_routing import attach_revision_progress
 from ..core.context import attach_issued_context
@@ -64,10 +66,21 @@ def build_cases(prepared: pd.DataFrame, schedule: pd.DataFrame,
     reference date has not reached t + L carries a missing truth (see
     ``enforce_target_maturity``): it is forecast, and scored only once a later
     archive supplies its target.
+
+    On a log1p(x / a) triangle (one with a ``log1p_scale`` column), each case's
+    working-scale columns -- ``truth``, ``Null`` and the issued context -- are
+    on its location's scale at the case's cutoff, recorded in ``log1p_scale``
+    (see ``core.log_scale``), as are the DelphiRF fits of that cutoff.
     """
     if "genuine_event" not in prepared:
         raise ValueError("prepared forecast data requires a genuine_event column")
     target = str(schedule.target_column.iloc[0])
+    scaled = is_scaled(prepared)
+    columns = KEYS + ["truth", "Null", "genuine_event"]
+    if scaled:
+        context, _ = full_context_columns(prepared)
+        columns += ["log1p_scale"] + [c for c in context if c not in columns]
+        columns += [c for c in ("upper_bound",) if c in prepared]
     rows = []
     ordered = schedule.sort_values("test_date").reset_index(drop=True)
     for index, item in ordered.iterrows():
@@ -78,6 +91,7 @@ def build_cases(prepared: pd.DataFrame, schedule: pd.DataFrame,
             end = (pd.Timestamp(ordered.test_date.iloc[index + 1])
                    if index + 1 < len(ordered) else pd.Timestamp(item.experiment_end_date))
         visible = prepared[prepared.report_date.ge(cutoff) & prepared.report_date.lt(end)].copy()
+        visible = rescale_at_cutoff(visible, prepared, cutoff)
         if genuine_only:
             visible = visible[visible.genuine_event.fillna(False).astype(bool)]
         provisional = provisional_column(target)
@@ -92,9 +106,9 @@ def build_cases(prepared: pd.DataFrame, schedule: pd.DataFrame,
         # Whether a release was actually reported at this lag (False for a value
         # carried forward by the grid), so evaluation can always be split by it.
         visible["genuine_event"] = visible.genuine_event.fillna(False).astype(bool)
-        rows.append(visible[KEYS + ["truth", "Null", "genuine_event"]])
+        rows.append(visible[columns])
     if not rows:
-        return pd.DataFrame(columns=KEYS + ["truth", "Null", "genuine_event"])
+        return pd.DataFrame(columns=columns)
     return pd.concat(rows, ignore_index=True)
 
 
@@ -140,68 +154,17 @@ def normalize_lag_dtypes(prepared: pd.DataFrame) -> pd.DataFrame:
     return prepared
 
 
-def _reporting(values, working_scale: str):
-    """Working scale -> original reporting scale (see defaults.to_reporting_scale)."""
-    return to_reporting_scale(values, working_scale)
+def check_scaled(prepared: pd.DataFrame, config: DatasetConfig) -> None:
+    """Require a triangle on DelphiRF's working scale log1p(x / a).
 
-
-def derive_working_scale(prepared: pd.DataFrame, config: DatasetConfig) -> str:
-    """Determine the working scale from the triangle itself, not from a declaration.
-
-    DelphiRF always smooths by adding one in the counting domain and then logs,
-    so the working column's form follows the VALUE-COLUMN ARITY:
-
-      one column (a count, or a rate supplied directly)
-          -> log(value + 1)                      -> invert with expm1  ("log_value")
-      a numerator/denominator pair
-          -> log(num + 1) - log(denom + 1)       -> invert with exp    ("log_ratio")
-
-    The names are DelphiRF's ``working_scale`` values.
-
-    An arity-2 triangle carries the numerator and denominator feature families
-    alongside the combined column, so their presence is the decisive evidence.
-    This is derived rather than configured because it is a property of the data;
-    a dataset with both counts is ALWAYS on the log-ratio scale.
+    Such a triangle records each row's ``a`` in a ``log1p_scale`` column. One
+    prepared by an older DelphiRF has none and must be prepared again.
     """
-    base = "log_value_7dav"
-    if f"{base}_num" in prepared.columns and f"{base}_denom" in prepared.columns:
-        return "log_ratio"
-    return "log_value"
-
-
-def check_working_scale(prepared: pd.DataFrame, config: DatasetConfig) -> str:
-    """The working scale derived from the triangle's columns; a different declared one is an error."""
-    derived_scale = derive_working_scale(prepared, config)
-    if config.working_scale is not None and config.working_scale != derived_scale:
+    if not is_scaled(prepared):
         raise ValueError(
-            f"dataset '{config.name}' declares working_scale='{config.working_scale}' but its "
-            f"prepared triangle is '{derived_scale}'. The working scale follows the value-column "
-            "arity and is not a free choice: a numerator/denominator triangle is always "
-            "log(num+1)-log(denom+1) ('log_ratio'); a single-column triangle is always "
-            "log(value+1) ('log_value'). Remove the declaration to derive it, or correct it.")
-    return derived_scale
-
-
-def _check_transform(wide: pd.DataFrame, config: DatasetConfig) -> None:
-    """Fail loudly when the declared working_scale cannot be the one that
-    built this triangle, instead of silently emitting shifted raw values.
-
-    log1p(x) is >= 0 for every x >= 0, so a negative working value proves the
-    column is a log-ratio (log1p(num) - log1p(denom)) that must invert with
-    exp. This is the mismatch that would otherwise report every quidel level
-    as value - 1; difference-based metrics (AE/WIS/coverage) survive the shift,
-    so nothing else would have flagged it.
-    """
-    if config.working_scale != "log_value" or "truth" not in wide:
-        return
-    truth = pd.to_numeric(wide["truth"], errors="coerce")
-    smallest = truth.min()
-    if pd.notna(smallest) and smallest < 0:
-        raise ValueError(
-            f"dataset '{config.name}' declares working_scale='log_value' but its working "
-            f"column reaches {smallest:.4g} (< 0), so it cannot be log1p of a non-negative "
-            "value. A num/denom triangle stores log1p(num) - log1p(denom); declare "
-            "working_scale='log_ratio' for it.")
+            f"dataset '{config.name}' has a prepared triangle without a log1p_scale column: it "
+            "was built by an older DelphiRF (log(x + 1) or log(num + 1) - log(denom + 1)), "
+            "which is no longer supported. Prepare it again.")
 
 
 AUDIT_PASSTHROUGH = ("weight_fallback",
@@ -222,11 +185,23 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
     missing prediction, quantile, and score fields.
     """
     frame = wide
-    working_scale = config.working_scale
+    if "log1p_scale" not in frame:
+        raise ValueError(f"dataset '{config.name}': cases carry no log1p_scale column, so "
+                         "predictions cannot be returned from log1p(x / a)")
+    log1p_scale = frame["log1p_scale"].to_numpy(float)
+    # DelphiRF's bound on reporting-scale values: 1 for a two-column fraction, none
+    # (NaN) for one value column, whatever it measures.
+    upper_bound = (pd.to_numeric(frame["upper_bound"], errors="coerce").to_numpy(float)
+                   if "upper_bound" in frame else None)
+
+    def reporting(values, rows=slice(None)):
+        return to_reporting_scale(values, log1p_scale[rows],
+                                  None if upper_bound is None else upper_bound[rows])
+
     truth_working = frame["truth"].to_numpy(float)
-    truth_raw = _reporting(truth_working, working_scale)
+    truth_raw = reporting(truth_working)
     if point_raw is None:
-        point_raw = _reporting(point, working_scale)
+        point_raw = reporting(point)
     # A row keeps its untransformed quantiles unless every one of them is
     # finite, matching the per-case rule: a partial distribution is not
     # back-transformed into a reportable one.
@@ -234,14 +209,17 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
     if quantiles_raw is None:
         quantiles_raw = quantiles.copy()
         if complete.any():
-            quantiles_raw[complete] = _reporting(quantiles[complete], working_scale)
+            quantiles_raw[complete] = reporting(quantiles[complete], complete)
     has_distribution = np.isfinite(quantiles_raw).all(axis=1)
     null_working = (frame["Null"].to_numpy(float) if "Null" in frame else truth_working)
-    provisional = _reporting(null_working, working_scale)
+    provisional = reporting(null_working)
     out = {key: (frame[key].to_numpy() if key in frame else None) for key in KEYS}
     out["genuine_event"] = frame["genuine_event"].to_numpy() if "genuine_event" in frame else None
-    out.update(dataset=config.name, working_scale=working_scale,
-               prediction_scale="reporting", method=method, truth=truth_raw, prediction=point_raw,
+    # Each row's scale and bound travel with it to calibration and the ledger.
+    out["log1p_scale"] = log1p_scale
+    out["upper_bound"] = (upper_bound if upper_bound is not None
+                          else np.full(len(frame), np.nan))
+    out.update(dataset=config.name, prediction_scale="reporting", method=method, truth=truth_raw, prediction=point_raw,
                absolute_error=np.abs(truth_raw - point_raw), has_distribution=has_distribution)
     # Working-scale companions. Evaluation is reported on BOTH scales: the
     # original reporting scale (primary) and the model's own working scale.
@@ -254,7 +232,7 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
     out["prediction_working"] = point
     out["absolute_error_working"] = np.abs(truth_working - point)
     # Convert the log-scale prediction/target difference into a percentage.
-    # For log1p count models this is the relative difference between value + 1,
+    # For log1p(x / a) models this is the relative difference between x + a,
     # which remains defined when the target is zero; for log fraction models it
     # is the ordinary prediction/target ratio.
     relative_point = 100 * np.expm1(point - truth_working)
@@ -270,20 +248,16 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
         out[f"q{tau:g}"] = quantiles_raw[:, index]
         out[f"q{tau:g}_working"] = quantiles[:, index]
     scored = np.full(len(frame), np.nan)
-    scored_working = np.full(len(frame), np.nan)
     scored_relative = np.full(len(frame), np.nan)
     if has_distribution.any():
         scored[has_distribution] = wis(quantiles_raw[has_distribution], truth_raw[has_distribution])
-        scored_working[has_distribution] = wis(quantiles[has_distribution],
-                                               truth_working[has_distribution])
         relative_quantiles = 100 * np.expm1(
             quantiles[has_distribution] - truth_working[has_distribution, None])
         scored_relative[has_distribution] = wis(
             relative_quantiles, np.zeros(has_distribution.sum()))
     # Evaluate every strategy on the original reporting scale. The scoring
     # function remains DelphiRF/evalcast's twice-mean-pinball definition.
-    # The same names as DelphiRF's revision_forecast() scores.
-    out["wis_reporting"], out["wis_working"] = scored, scored_working
+    out["wis_reporting"] = scored
     out["relative_wis_pct"] = scored_relative
     for field in AUDIT_PASSTHROUGH:
         if field in frame:
@@ -293,12 +267,6 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
 
 def standardize_predictions(wide: pd.DataFrame, config: DatasetConfig) -> pd.DataFrame:
     """Convert method-specific columns into one stable, long prediction schema."""
-    if config.working_scale is None:
-        raise ValueError(
-            f"dataset '{config.name}' has no resolved working_scale. It is normally derived from "
-            "the prepared triangle by run_pipeline() (see derive_working_scale); when calling "
-            "standardize_predictions directly, supply a config that already has it set.")
-    _check_transform(wide, config)
     adapters = dict(PREDICTION_LAYERS)
     adapters.update({name: point_layer(column) for name, column in config.comparator_columns.items()})
     adapters.update({name: point_layer(name) for name in config.comparator_methods})
@@ -392,8 +360,7 @@ def run_reliability_and_calibration(long: pd.DataFrame, config: DatasetConfig,
                 "calibration_comparison": empty,
                 "quantile_reliability": quantile_reliability, "pit_diagnostics": pit,
                 "interval_calibration": empty, "bootstrap": empty}
-    calibration = (prospective_calibration(long, distribution_methods,
-                                            working_scale=config.working_scale) if distribution_methods
+    calibration = (prospective_calibration(long, distribution_methods) if distribution_methods
                   else long.iloc[:0].copy())
     if not calibration.empty:
         calibration["calibration_strategy"] = "endpoint"
@@ -403,7 +370,7 @@ def run_reliability_and_calibration(long: pd.DataFrame, config: DatasetConfig,
             continue
         mapped_frames.append(prospective_quantile_mapping(
             long, distribution_methods, strategy=strategy,
-            pool_assignments=pool_assignments, working_scale=config.working_scale))
+            pool_assignments=pool_assignments))
     calibration_variants = (pd.concat([frame for frame in mapped_frames if not frame.empty],
                                       ignore_index=True)
                             if any(not frame.empty for frame in mapped_frames)
@@ -557,7 +524,7 @@ def forecast_time_assessment(history: pd.DataFrame, newly_issued: pd.DataFrame,
     methods = ([method for method in config.prediction_layers if method in eligible]
                if config.uncertainty_layer else [])
     calibrated = (prospective_calibration(
-        assessment_history, methods, working_scale=config.working_scale) if methods
+        assessment_history, methods) if methods
                   else assessment_new.iloc[:0].copy())
     if not calibrated.empty:
         calibrated["calibration_strategy"] = "endpoint"
@@ -566,8 +533,7 @@ def forecast_time_assessment(history: pd.DataFrame, newly_issued: pd.DataFrame,
         if strategy == "pool" and (pool_assignments is None or pool_assignments.empty):
             continue
         variants.append(prospective_quantile_mapping(
-            assessment_history, methods, strategy=strategy, pool_assignments=pool_assignments,
-            working_scale=config.working_scale))
+            assessment_history, methods, strategy=strategy, pool_assignments=pool_assignments))
     variants = (pd.concat([frame for frame in variants if not frame.empty], ignore_index=True)
                 if any(not frame.empty for frame in variants) else assessment_new.iloc[:0].copy())
     identity = ["method", "cutoff", "geo_value", "reference_date",
@@ -840,7 +806,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
     prepared = normalize_lag_dtypes(prepared)
     for column in ("reference_date", "report_date", "target_date"):
         prepared[column] = pd.to_datetime(prepared[column])
-    config = replace(config, working_scale=check_working_scale(prepared, config))
+    check_scaled(prepared, config)
     record_stage("load_prepared_data", stage)
     stage = perf_counter()
     full_schedule = pd.read_csv(config.prepared_dir / config.schedule_file,
@@ -885,7 +851,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
     prepared = enforce_target_maturity(prepared, as_of_date)
     if incremental_update:
         truth_update = refresh_forecast_ledger_truth(
-            prepared, target_column, config.working_scale, output, as_of_date=as_of_date)
+            prepared, target_column, output, as_of_date=as_of_date)
         existing_ledger = read_forecast_ledger(output)
         issued_forecasts_file = output / "_issued_forecast_cases.csv"
         issued_columns = ["cutoff", "geo_value", "reference_date", "report_date",
@@ -995,7 +961,6 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
         manifest = {"dataset": config.name, "cases": len(wide),
                     "origins": int(wide.cutoff.nunique()),
                     "methods": list(config.prediction_layers), "evaluation_scale": "reporting",
-                    "working_scale": config.working_scale,
                     "wall_seconds": perf_counter() - started, "method_params": params,
                     "delphirf_provenance": delphirf_provenance, "model_mode": model_mode,
                     "models_saved": save_models, "county_mode": county_record,
@@ -1085,7 +1050,7 @@ def run_pipeline(config: DatasetConfig, diagnosis_only: bool = False, should_sto
                          delphirf_seconds)
     manifest = {"dataset": config.name, "cases": len(wide), "origins": int(wide.cutoff.nunique()),
                 "methods": list(config.prediction_layers), "evaluation_scale": "reporting",
-                "working_scale": config.working_scale, "wall_seconds": perf_counter() - started,
+                "wall_seconds": perf_counter() - started,
                 "method_params": params,
                 "delphirf_provenance": delphirf_provenance,
                 "uncertainty_layer": config.uncertainty_layer,

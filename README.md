@@ -182,6 +182,27 @@ and denominator columns. A file without a geography column can be explicitly
 treated as a single-location dataset; it can pool information across lags but
 not across locations.
 
+`--value-type` selects the value columns, as DelphiRF does:
+
+- `count` uses the first value column as given. With more columns it warns that
+  the rest are ignored.
+- `fraction` uses one value column directly as a ratio or percentage, or the
+  first two as numerator and denominator (non-negative counts). With more than
+  two it warns that only the first two are used, and with two it warns which
+  column is the numerator and which the denominator. Two columns are forecast as
+  `num / max(denom, num, 1)`; their seven-day averages, lags and targets are
+  built per component first.
+
+One column is never rescaled or clamped: predictions are non-negative with no
+upper bound. Two-column predictions lie in `[0, 1]`.
+
+DelphiRF models each value as `z = log1p(x / a)` and returns `a * expm1(z)`.
+By default `a` is adaptive: for each location and forecast origin, the median
+positive value of the releases reported by that origin, so later releases never
+affect it and the forecasts do not depend on the unit of measurement. Set
+`preprocessing.log1p_scale` (or `--log1p-scale`) to fix it; an update keeps the
+first run's choice.
+
 ## Additional command-line options
 
 When they are not supplied by the user, AutoDelphiRF diagnoses the reporting
@@ -509,7 +530,7 @@ working-scale 10th, 50th, and 90th percentiles of 1.0, 1.5, and 2.0. On
 January 8, a new forecast for the same location and reference date has median
 2.3. The new median exceeds the earlier 90th percentile, so the 7-day decision
 is flagged; its normalized jump is `(2.3 - 1.5) / (2.0 - 1.0) = 0.8`.
-On a `log1p` working scale, the earlier reporting-scale interval is approximately
+On the working scale `log1p(x / a)` with `a = 1`, the earlier reporting-scale interval is approximately
 `[1.72, 6.39]`. A later target value of 7 makes its retrospective interval-miss
 label 1. The target value does not enter the flag or jump calculation:
 

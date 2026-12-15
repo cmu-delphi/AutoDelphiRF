@@ -111,7 +111,7 @@ def test_defaults_match_the_documented_contract(tmp_path):
     assert config.genuine_training is True
     assert config.genuine_testing is True
     assert config.uncertainty_layer is True
-    assert config.working_scale is None      # derived from the triangle, not declared
+    assert not hasattr(config, "working_scale")
     assert config.initial_lag is None
     assert config.comparator_method_column == "method"
     assert config.comparator_prediction_column == "prediction"
@@ -175,12 +175,10 @@ def test_uncertainty_layer_can_be_switched_off(tmp_path):
 
 
 
-def test_working_scale_uses_delphirf_names(tmp_path):
-    for scale in ("log_value", "log_ratio"):
-        assert load_dataset_config(write_config(tmp_path / f"{scale}.json",
-                                                working_scale=scale)).working_scale == scale
-    with pytest.raises(ValueError, match="working_scale must be 'log_value' or 'log_ratio'"):
-        load_dataset_config(write_config(tmp_path / "bad.json", working_scale="log1p"))
-    # The former field name is rejected with a message that says what to do.
-    with pytest.raises(ValueError, match="renamed to 'working_scale'"):
-        load_dataset_config(write_config(tmp_path / "old.json", value_transform="log1p"))
+def test_dataset_files_no_longer_choose_the_working_scale(tmp_path):
+    # DelphiRF always models log1p(x / a); a stated scale is refused with what to do.
+    for field in ("working_scale", "value_transform"):
+        with pytest.raises(ValueError, match=f"{field!r} is no longer used"):
+            load_dataset_config(write_config(tmp_path / f"{field}.json", **{field: "log_value"}))
+    # A null value, as resolved configs of earlier releases wrote it, is ignored.
+    load_dataset_config(write_config(tmp_path / "null.json", working_scale=None))

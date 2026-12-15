@@ -4,12 +4,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import warnings
 
+import numpy as np
 import pandas as pd
 
 from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, REVROUTE_POOL_RULES, check_pool_resolution
@@ -197,6 +200,10 @@ class PreparationSpec:
     naive_delphirf_pivc: bool = False
     #: Processes preparing locations in parallel (runtime only; not part of the R spec).
     prepare_workers: int = 1
+    #: Scale a of DelphiRF's working scale z = log1p(x / a) (changes results). None is
+    #: adaptive: each location's median positive release, reset at every forecast origin
+    #: from the releases reported by then. A positive number fixes a.
+    log1p_scale: float | None = None
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -220,6 +227,7 @@ class PreparationSpec:
             "as_of_date": self.as_of_date,
             "write_cleaned_releases": bool(self.write_cleaned_releases),
             "raw_contract_version": CLEANING_CONTRACT_VERSION,
+            "log1p_scale": self.log1p_scale,
         }
 
 
@@ -289,11 +297,16 @@ def standardize_raw_archive(raw_csv: Path, *, geo_col: str | None, reference_col
         "reference_date": frame[reference_col],
         "report_date": frame[report_col],
         "geo_value": (frame[geo_col].astype(str) if geo_col else "single_location")})
-    if value_type == "fraction" and len(value_cols) == 2:
+    if value_type == "fraction" and len(value_cols) >= 2:
+        # The fraction DelphiRF models, num / max(denom, num, 1). A release without a
+        # positive denominator is unusable under the shared cleaning contract (as in
+        # prepare_triangle.R) and stays missing here, so both audits count it alike.
         numerator = pd.to_numeric(frame[value_cols[0]], errors="coerce")
         denominator = pd.to_numeric(frame[value_cols[1]], errors="coerce")
-        work["value"] = numerator / denominator.where(denominator > 0)
+        work["value"] = (numerator / np.maximum(np.maximum(denominator, numerator), 1)
+                         ).where(denominator > 0)
     else:
+        # One value column (with "count", the first) is used as given, whatever it measures.
         work["value"] = pd.to_numeric(frame[value_cols[0]], errors="coerce")
     return work, dropped_locations, input_rows
 
@@ -303,9 +316,10 @@ def diagnose_archive(raw_csv: Path, *, geo_col: str | None, reference_col: str,
                      user_target_lag: int | None = None, as_of_date=None) -> dict:
     """Diagnose a raw archive, returning :func:`diagnose_raw_archive`'s report.
 
-    A fraction signal is diagnosed on the ratio it models, not on its
+    A two-column signal is diagnosed on the fraction it models, not on its
     numerator: the revision behaviour of a rate is the thing RevRoute routes
-    on, and numerator and denominator revise on their own schedules.
+    on, and numerator and denominator revise on their own schedules. One value
+    column is diagnosed as given.
     """
     work, dropped_locations, input_rows = standardize_raw_archive(
         raw_csv, geo_col=geo_col, reference_col=reference_col, report_col=report_col,
@@ -375,6 +389,35 @@ def retraining_calendar(report_date_min, report_date_max, retrain_days: int,
             "history_days_at_first_origin": int((origins[0] - first_report).days)}
 
 
+def select_value_columns(value_cols, value_type: str) -> tuple[tuple[str, ...], list[str]]:
+    """The value columns DelphiRF's ``data_preprocessing()`` uses, and its warnings, word for word.
+
+    ``"count"`` uses the first column. ``"fraction"`` uses one column directly
+    as a ratio or percentage, or the first two as numerator and denominator.
+    The warnings are given once here; the R bridge does not repeat them for
+    every location.
+    """
+    value_cols = tuple(value_cols)
+    if not value_cols:
+        raise PreparationError("value_col must name at least one column.")
+    messages = []
+    if value_type == "count":
+        if len(value_cols) > 1:
+            messages.append('value_type = "count" uses only the first value_col; '
+                            "the remaining columns are ignored.")
+        return value_cols[:1], messages
+    if len(value_cols) > 2:
+        messages.append('value_type = "fraction" uses only the first two value_col entries.')
+        value_cols = value_cols[:2]
+    if len(value_cols) == 1:
+        messages.append("A one-column fraction is used directly as the supplied ratio or "
+                        "percentage; it is not rescaled or bounded.")
+    else:
+        messages.append(f'For value_type = "fraction", "{value_cols[0]}" is the numerator and '
+                        f'"{value_cols[1]}" is the denominator.')
+    return value_cols, messages
+
+
 def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str = "reference_date",
                report_col: str = "report_date", value_cols: tuple[str, ...] = ("value",),
                geo_col: str | None = "geo_value", value_type: str = "count",
@@ -397,7 +440,8 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                backtest_by_origin: bool = False,
                delphirf_revision_offset: bool = True,
                naive_delphirf_pivc: bool = False,
-               prepare_workers: int = 1) -> PreparationSpec:
+               prepare_workers: int = 1,
+               log1p_scale: float | None = None) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -428,17 +472,23 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                         ("naive_delphirf_pivc", naive_delphirf_pivc)):
         if not isinstance(value, bool):
             raise PreparationError(f"{flag} must be true or false, got {value!r}")
+    if log1p_scale is not None:
+        if (isinstance(log1p_scale, bool) or not isinstance(log1p_scale, (int, float))
+                or not math.isfinite(log1p_scale) or log1p_scale <= 0):
+            raise PreparationError("log1p_scale must be a positive number, or null for the "
+                                   f"adaptive scale, got {log1p_scale!r}")
+        log1p_scale = float(log1p_scale)
     try:
         revroute_pool_resolution = check_pool_resolution(revroute_pool_resolution)
     except ValueError as error:
         raise PreparationError(str(error)) from None
-    if value_type == "fraction" and len(value_cols) not in (1, 2):
-        raise PreparationError(
-            "a fraction signal needs either one precomputed rate column or two columns, "
-            "numerator then denominator: --value-col rate, or "
-            "--value-col numerator --value-col denominator")
-    if value_type == "count" and len(value_cols) != 1:
-        raise PreparationError("a count signal takes exactly one --value-col")
+    # value_type selects the value columns, as DelphiRF does: "count" uses the
+    # first; "fraction" one column directly, or the first two as numerator and
+    # denominator, modelled as num / max(denom, num, 1). Everything downstream
+    # (cleaning, diagnosis, the triangle) sees only the selected columns.
+    value_cols, messages = select_value_columns(value_cols, value_type)
+    for message in messages:
+        warnings.warn(message, UserWarning, stacklevel=2)
     if (start_date is None) != (end_date is None):
         raise PreparationError("--start-date and --end-date must be given together")
     if target_lag is not None and not 1 <= int(target_lag) <= MAX_OBSERVED_LAG_DAYS:
@@ -582,6 +632,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         delphirf_revision_offset=delphirf_revision_offset,
         naive_delphirf_pivc=naive_delphirf_pivc,
         prepare_workers=prepare_workers,
+        log1p_scale=log1p_scale,
         overrides=tuple(dict.fromkeys(overrides)),
         diagnosis={**diagnosis, "user_confirmed_target_lag": bool(confirm_target_lag),
                    "final_target_lag": resolved_lag})

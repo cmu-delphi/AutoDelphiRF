@@ -111,7 +111,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     preprocessing_fields = {
         "target_lag", "confirm_target_lag", "temporal_resolution", "lag_terms",
         "training_days", "smoothed", "smoothed_target", "weekday_groups",
-        "min_location_rows", "triangle_format"}
+        "min_location_rows", "triangle_format", "log1p_scale"}
     retraining_fields = {"first_origin_date", "retrain_days", "start_date", "end_date"}
     if set(preprocessing).difference(preprocessing_fields):
         raise ValueError(f"unknown preprocessing fields: "
@@ -145,6 +145,8 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     arguments.weekday_groups = preprocessing.get("weekday_groups")
     arguments.min_location_rows = preprocessing.get("min_location_rows", DEFAULT_MIN_LOCATION_ROWS)
     arguments.triangle_format = preprocessing.get("triangle_format", "csv")
+    # Scale a of DelphiRF's working scale log1p(x / a); null or absent is adaptive.
+    arguments.log1p_scale = preprocessing.get("log1p_scale")
     arguments.first_origin_date = retraining.get("first_origin_date")
     arguments.testing_days = retraining.get("retrain_days")
     arguments.start_date = retraining.get("start_date")
@@ -227,7 +229,9 @@ def preparation_options(include_archive: bool = True) -> argparse.ArgumentParser
     source.add_argument("--no-geo", action="store_true",
                         help="the archive covers one location and has no location column")
     source.add_argument("--value-type", choices=("count", "fraction"), default="count",
-                        help="count models the value; fraction models numerator/denominator")
+                        help="count uses the first --value-col as given; fraction uses one "
+                             "--value-col as given (a ratio or percentage) or the first two as "
+                             "numerator and denominator")
 
     diagnosed = parser.add_argument_group(
         "preprocessing overrides",
@@ -243,6 +247,10 @@ def preparation_options(include_archive: bool = True) -> argparse.ArgumentParser
                            help="comma-separated reference-axis feature lags, e.g. 7,14")
     diagnosed.add_argument("--training-days", type=int,
                            help="rolling training window length in days")
+    diagnosed.add_argument("--log1p-scale", type=float, default=None, metavar="A",
+                           help="fix the scale a of DelphiRF's working scale log1p(x / a); "
+                                "by default a is adaptive: each location's median positive "
+                                "release, reset at every forecast origin")
     diagnosed.add_argument("--smoothed", dest="smoothed", action="store_true", default=None,
                            help="the archive values are already smoothed: DelphiRF does no "
                                 "further averaging and the target is the archive value")
@@ -329,7 +337,8 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
         delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", True),
         naive_delphirf_pivc=getattr(arguments, "naive_delphirf_pivc", False),
-        prepare_workers=getattr(arguments, "prepare_workers", 1))
+        prepare_workers=getattr(arguments, "prepare_workers", 1),
+        log1p_scale=getattr(arguments, "log1p_scale", None))
 
 
 def _report_diagnosis(diagnosis: dict) -> None:
@@ -475,6 +484,13 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
     # they were originally detected or chosen by the user.
     arguments.weekday_groups = iso_weekday_groups(frozen.get("weekday_groups") or {})
     arguments.weekday_groups_source = resolved.get("weekday_groups_source")
+    # So is the scale a of log1p(x / a) (None: adaptive).
+    if "log1p_scale" in frozen:
+        given = getattr(arguments, "log1p_scale", None)
+        if given is not None and float(given) != frozen["log1p_scale"]:
+            raise ValueError(f"log1p_scale is frozen at {frozen['log1p_scale']} by the first run; "
+                             f"the update config says {given}")
+        arguments.log1p_scale = frozen["log1p_scale"]
     # Case selection is frozen too; a preparation that predates the record used
     # the defaults (both True).
     selection = recorded.get("case_selection", {})

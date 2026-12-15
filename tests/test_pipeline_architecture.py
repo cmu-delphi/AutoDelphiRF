@@ -93,7 +93,9 @@ def test_similarity_weights_are_anchored_at_each_forecast_origin():
     source = resource_path("train_delphirf.R").read_text()
     # One set of anchors per origin, from all data reported by the cutoff and kept per location.
     # Only the five columns the DelphiRF helper reads cross its data-frame boundary.
-    assert 'anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]' in source
+    # The triangle at the cutoff, on its locations' working scales there (see --log1p-scale).
+    assert 'fold_data <- scale_at_cutoff(all_data, cutoff)' in source
+    assert 'anchor_source <- fold_data[report_date <= cutoff, ..anchor_columns]' in source
     assert 'anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")' in source
     assert 'by = "geo_value")' in source
     assert "DelphiRF::add_weights_related(as.data.frame(train), anchors)" in source

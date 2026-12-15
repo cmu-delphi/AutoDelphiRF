@@ -56,7 +56,8 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                     pools: Path | None = None, *, model_dir: Path | None = None,
                     model_mode: str = "train", issued_forecasts: Path | None = None,
                     unresolved_only: bool = False, latest_fold: int | None = None,
-                    origin_dir: Path | None = None, save_models: bool = True) -> tuple[Path, float, dict]:
+                    origin_dir: Path | None = None, save_models: bool = True,
+                    scale_releases: Path | None = None) -> tuple[Path, float, dict]:
     """Fit already-resolved method strategies with the installed DelphiRF package.
 
     Each origin's predictions are also written, as soon as its fits finish, to
@@ -121,6 +122,11 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     # Always explicit, so the R driver never falls back on its own default.
     revision_offset = bool(getattr(config, "delphirf_revision_offset", True))
     command += ["--revision-offset", "true" if revision_offset else "false"]
+    # Scale a of the working scale log1p(x / a): fixed when preparation recorded a
+    # number; otherwise adaptive, set by the R driver at each fold's cutoff.
+    log1p_scale = resolved.get("log1p_scale")
+    if log1p_scale is not None:
+        command += ["--log1p-scale", repr(float(log1p_scale))]
     naive_pivc = bool(getattr(config, "naive_delphirf_pivc", False))
     command += ["--naive-pivc", "true" if naive_pivc else "false"]
     if issued_forecasts is not None:
@@ -137,6 +143,10 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
         command += ["--fold", str(int(folds[0]))]
     if latest_fold is not None:
         command += ["--latest-fold", str(int(latest_fold))]
+    if scale_releases is not None:
+        # The prepared folder holds only part of each location's history (the chunked
+        # backtest's slice): the adaptive scales are measured from these releases.
+        command += ["--scale-releases", str(scale_releases)]
     if origin_dir is not None:
         command += ["--origin-dir", str(origin_dir)]
     log_dir = Path(output).parent / "logs"

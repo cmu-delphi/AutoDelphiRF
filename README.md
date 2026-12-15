@@ -193,8 +193,12 @@ not across locations.
   `num / max(denom, num, 1)`; their seven-day averages, lags and targets are
   built per component first.
 
-One column is never rescaled or clamped: predictions are non-negative with no
-upper bound. Two-column predictions lie in `[0, 1]`.
+Values and forecasts stay within the range the data can take. They are never
+negative. Numerator/denominator fractions are at most 1; a single value column
+has no upper limit unless you set one with `preprocessing.upper_bound` (or
+`--upper-bound`), for example `100` for data reported as percentages. Reported
+values above the limit are capped at it before modelling, with a warning, and
+every forecast quantile is capped at it. An update keeps the first run's limit.
 
 DelphiRF models each value as `z = log1p(x / a)` and returns `a * expm1(z)`.
 By default `a` is adaptive: for each location and forecast origin, the median

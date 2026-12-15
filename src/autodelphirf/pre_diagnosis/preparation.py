@@ -196,6 +196,10 @@ class PreparationSpec:
     #: adaptive: each location's median positive release, reset at every forecast origin
     #: from the releases reported by then. A positive number fixes a.
     log1p_scale: float | None = None
+    #: Upper bound of the reporting-scale predictions (DelphiRF's upper_bound). None keeps DelphiRF's
+    #: default: 1 for two value columns, none for one. A positive number (e.g. 100 for a percentage)
+    #: bounds every location's predictions.
+    upper_bound: float | None = None
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -220,6 +224,7 @@ class PreparationSpec:
             "write_cleaned_releases": bool(self.write_cleaned_releases),
             "raw_contract_version": CLEANING_CONTRACT_VERSION,
             "log1p_scale": self.log1p_scale,
+            "upper_bound": self.upper_bound,
         }
 
 
@@ -433,7 +438,8 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                naive_delphirf_extras_penalty: str = default("naive_delphirf_extras_penalty"),
                revroute_delphirf_extras_penalty: str = default("revroute_delphirf_extras_penalty"),
                prepare_workers: int = default("prepare_workers"),
-               log1p_scale: float | None = None) -> PreparationSpec:
+               log1p_scale: float | None = None,
+               upper_bound: float | None = None) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -461,6 +467,12 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
             raise PreparationError("log1p_scale must be a positive number, or null for the "
                                    f"adaptive scale, got {log1p_scale!r}")
         log1p_scale = float(log1p_scale)
+    if upper_bound is not None:
+        if (isinstance(upper_bound, bool) or not isinstance(upper_bound, (int, float))
+                or not math.isfinite(upper_bound) or upper_bound <= 0):
+            raise PreparationError("upper_bound must be a positive number, or null for DelphiRF's "
+                                   f"default (1 for two value columns, none for one), got {upper_bound!r}")
+        upper_bound = float(upper_bound)
     # value_type selects the value columns, as DelphiRF does: "count" uses the
     # first; "fraction" one column directly, or the first two as numerator and
     # denominator, modelled as num / max(denom, num, 1). Everything downstream
@@ -596,7 +608,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         experiment_end_date=experiment_end_date, triangle_format=triangle_format,
         min_location_rows=int(min_location_rows),
         as_of_date=None if as_of_date is None else str(pd.Timestamp(as_of_date).date()),
-        log1p_scale=log1p_scale,
+        log1p_scale=log1p_scale, upper_bound=upper_bound,
         **settings,
         overrides=tuple(dict.fromkeys(overrides)),
         diagnosis={**diagnosis, "user_confirmed_target_lag": target_lag is not None,

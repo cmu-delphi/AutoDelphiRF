@@ -109,7 +109,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     preprocessing_fields = {
         "target_lag", "temporal_resolution", "lag_terms",
         "training_days", "smoothed", "smoothed_target", "weekday_groups",
-        "min_location_rows", "triangle_format", "log1p_scale"}
+        "min_location_rows", "triangle_format", "log1p_scale", "upper_bound"}
     retraining_fields = {"first_origin_date", "retrain_days", "start_date", "end_date"}
     if set(preprocessing).difference(preprocessing_fields):
         raise ValueError(f"unknown preprocessing fields: "
@@ -144,6 +144,8 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     arguments.triangle_format = preprocessing.get("triangle_format", "csv")
     # Scale a of DelphiRF's working scale log1p(x / a); null or absent is adaptive.
     arguments.log1p_scale = preprocessing.get("log1p_scale")
+    # Upper bound of the predictions; null or absent keeps DelphiRF's default.
+    arguments.upper_bound = preprocessing.get("upper_bound")
     arguments.first_origin_date = retraining.get("first_origin_date")
     arguments.testing_days = retraining.get("retrain_days")
     arguments.start_date = retraining.get("start_date")
@@ -218,6 +220,9 @@ def preparation_options(include_archive: bool = True) -> argparse.ArgumentParser
                            help="fix the scale a of DelphiRF's working scale log1p(x / a); "
                                 "by default a is adaptive: each location's median positive "
                                 "release, reset at every forecast origin")
+    diagnosed.add_argument("--upper-bound", type=float, default=None, metavar="B",
+                           help="upper bound of the predictions, e.g. 100 for a percentage; by "
+                                "default 1 for numerator/denominator columns and none for one column")
     diagnosed.add_argument("--smoothed", dest="smoothed", action="store_true", default=None,
                            help="the archive values are already smoothed: DelphiRF does no "
                                 "further averaging and the target is the archive value")
@@ -294,6 +299,7 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         weekday_groups=getattr(arguments, "weekday_groups", None),
         as_of_date=getattr(arguments, "as_of_date", None),
         log1p_scale=getattr(arguments, "log1p_scale", None),
+        upper_bound=getattr(arguments, "upper_bound", None),
         **{name: getattr(arguments, name, default(name)) for name in RAW_SETTINGS})
 
 
@@ -460,6 +466,13 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
             raise ValueError(f"log1p_scale is frozen at {frozen['log1p_scale']} by the first run; "
                              f"the update config says {given}")
         arguments.log1p_scale = frozen["log1p_scale"]
+    # And the upper bound of the predictions (None: DelphiRF's default).
+    if "upper_bound" in frozen:
+        given = getattr(arguments, "upper_bound", None)
+        if given is not None and float(given) != frozen["upper_bound"]:
+            raise ValueError(f"upper_bound is frozen at {frozen['upper_bound']} by the first run; "
+                             f"the update config says {given}")
+        arguments.upper_bound = frozen["upper_bound"]
     return arguments
 
 

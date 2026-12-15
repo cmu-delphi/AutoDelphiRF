@@ -33,9 +33,16 @@
     the denominator.
   - Earlier versions refused anything else.
 - One column is used as given (count, rate or percentage). Predictions are
-  never negative and have no upper bound.
+  never negative and, by default, have no upper bound.
 - Two columns are forecast as `num / max(denom, num, 1)`. Predictions are in
   `[0, 1]`, and the triangle records this bound in an `upper_bound` column.
+- `preprocessing.upper_bound` / `--upper-bound` (DelphiRF's `upper_bound`) sets
+  an upper limit, for example 100 for a percentage; null keeps DelphiRF's
+  default (1 for two columns, none for one). DelphiRF caps reported values at it
+  before the log1p transformation and every predicted quantile after the
+  inverse; AutoDelphiRF also caps the reporting-scale quantiles it takes from
+  DelphiRF. Frozen by the analysis contract; needs a DelphiRF with
+  `upper_bound`.
 - Unchanged: preparation still drops releases whose denominator is not
   positive, and numerator and denominator averages, lags and targets are still
   built per component.

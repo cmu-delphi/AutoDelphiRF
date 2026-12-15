@@ -52,6 +52,12 @@ if (length(missing_arguments) > 0) {
        "remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
 }
 
+# An upper bound on the predictions (preprocessing.upper_bound) needs a DelphiRF that takes it.
+if (!is.null(spec$upper_bound) && !("upper_bound" %in% names(formals(preprocess)))) {
+  stop("preprocessing.upper_bound needs a DelphiRF whose data_preprocessing() takes upper_bound; ",
+       "install DelphiRF's main branch: remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
+}
+
 normalize_weekly <- NULL
 if (identical(spec$temporal_resol, "weekly")) {
   normalize_weekly <- tryCatch(getFromNamespace("normalize_weekly_observations", "DelphiRF"),
@@ -349,7 +355,9 @@ prepare_location <- function(i) {
       # NULL (adaptive) or a fixed scale a of z = log1p(x / a). Training resets the
       # adaptive scale at each fold's cutoff, so the triangle's own is provisional.
       log1p_scale = if (is.null(spec$log1p_scale)) NULL else as.numeric(spec$log1p_scale),
-      target_as_of_date = max_report, real_reference_dates_only = TRUE))),
+      target_as_of_date = max_report, real_reference_dates_only = TRUE),
+      # Passed only when set, so the default needs no DelphiRF with upper_bound.
+      if (!is.null(spec$upper_bound)) list(upper_bound = as.numeric(spec$upper_bound)))),
       warning = function(w) {
         message <- conditionMessage(w)
         if (startsWith(message, "value_type = \"") || startsWith(message, "For value_type = \"") ||

@@ -27,6 +27,8 @@ CONTRACT_FIELDS = (
     "target_column", "triangle_format", "min_location_rows",
     # The scale a of log1p(x / a): None (adaptive) or a fixed number.
     "log1p_scale",
+    # The upper bound of the predictions: None (DelphiRF's default) or a number.
+    "upper_bound",
 )
 
 FORECAST_KEY = (

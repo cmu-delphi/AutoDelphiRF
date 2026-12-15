@@ -70,10 +70,18 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
         return to_reporting_scale(values, log1p_scale[rows],
                                   None if upper_bound is None else upper_bound[rows])
 
+    def bounded(values):
+        """Reporting-scale values (DelphiRF's own, supplied as they are) within the same constraints
+        as an inverse here: never negative, and at most each row's upper bound."""
+        values = np.maximum(np.asarray(values, float), 0.0)
+        if upper_bound is not None:
+            bound = upper_bound if values.ndim == 1 else upper_bound[:, None]
+            values = np.where(np.isnan(bound), values, np.minimum(values, bound))
+        return values
+
     truth_working = frame["truth"].to_numpy(float)
     truth_raw = reporting(truth_working)
-    if point_raw is None:
-        point_raw = reporting(point)
+    point_raw = reporting(point) if point_raw is None else bounded(point_raw)
     # A row keeps its untransformed quantiles unless every one of them is
     # finite, matching the per-case rule: a partial distribution is not
     # back-transformed into a reportable one.
@@ -82,6 +90,8 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
         quantiles_raw = quantiles.copy()
         if complete.any():
             quantiles_raw[complete] = reporting(quantiles[complete], complete)
+    else:
+        quantiles_raw = bounded(quantiles_raw)
     has_distribution = np.isfinite(quantiles_raw).all(axis=1)
     null_working = (frame["Null"].to_numpy(float) if "Null" in frame else truth_working)
     provisional = reporting(null_working)

@@ -10,6 +10,7 @@ import pytest
 
 from autodelphirf.core.defaults import to_reporting_scale
 from autodelphirf.core.history import rolling_completed_training
+from autodelphirf.core.quantiles import QUANTILE_TAUS
 from autodelphirf.core.log_scale import adaptive_log1p_scale, rescale, scales_at_cutoff
 from autodelphirf.workflow.case_construction import build_cases
 from autodelphirf.workflow.prediction_standardization import _method_rows, check_scaled
@@ -150,6 +151,32 @@ def test_method_rows_return_each_case_with_its_own_scale():
                      quantiles, missing)
 
 
+def test_every_reporting_scale_quantile_is_within_the_row_bound():
+    # The bound applies after the inverse transform to every quantile, whether this module
+    # inverts them or takes DelphiRF's reporting-scale values as they are.
+    wide = pd.DataFrame({
+        "fold": [1, 1, 1], "cutoff": pd.to_datetime(["2024-01-01"] * 3), "geo_value": ["a", "b", "c"],
+        "reference_date": pd.to_datetime(["2023-12-31"] * 3),
+        "report_date": pd.to_datetime(["2024-01-01"] * 3),
+        "target_date": pd.to_datetime(["2024-01-07"] * 3), "lag": [1, 1, 1],
+        "truth": np.log1p([40.0, 50.0, 60.0]), "Null": np.log1p([30.0] * 3),
+        "log1p_scale": [1.0] * 3, "upper_bound": [100.0, 45.0, np.nan]})
+    levels = np.linspace(20.0, 160.0, 9)                 # quantiles 20 .. 160 on the reporting scale
+    working = np.tile(np.log1p(levels), (3, 1))
+    config = SimpleNamespace(name="example")
+    inverted = _method_rows(wide, "delphirf", np.log1p([150.0] * 3), working, config)
+    supplied = _method_rows(wide, "delphirf", np.log1p([150.0] * 3), working, config,
+                            point_raw=np.array([150.0] * 3),
+                            quantiles_raw=np.tile(levels, (3, 1)))
+    q = [f"q{tau:g}" for tau in QUANTILE_TAUS]
+    for rows in (inverted, supplied):
+        np.testing.assert_allclose(rows[q].to_numpy(float),
+                                   [np.minimum(levels, 100), np.minimum(levels, 45), levels])
+        np.testing.assert_allclose(rows.prediction, [100.0, 45.0, 150.0])
+        # Working-scale quantiles are untouched.
+        np.testing.assert_allclose(rows[[f"{c}_working" for c in q]].to_numpy(float), working)
+
+
 @requires_delphirf
 def test_python_scale_matches_delphirf(tmp_path):
     """core.log_scale mirrors DelphiRF's adaptive_log1p_scale() and add_log_transformed()."""
@@ -244,6 +271,29 @@ def test_preparation_validates_and_records_log1p_scale():
         preparation.build_spec("x", "missing.csv", "out", value_cols=["value"], log1p_scale=0)
 
 
+def test_preparation_validates_and_records_upper_bound():
+    from autodelphirf.pre_diagnosis import preparation
+
+    field = preparation.PreparationSpec.__dataclass_fields__["upper_bound"]
+    assert field.default is None
+    for bad in (0, -1, True, "100", float("nan"), float("inf")):
+        with pytest.raises(preparation.PreparationError, match="upper_bound must be a positive"):
+            preparation.build_spec("x", "missing.csv", "out", value_cols=["value"], upper_bound=bad)
+
+
+def test_the_raw_config_reads_preprocessing_upper_bound(tmp_path):
+    import argparse
+
+    from autodelphirf.app import cli
+
+    path = tmp_path / "raw.json"
+    base = {"name": "x", "archive": "a.csv"}
+    path.write_text(json.dumps({**base, "preprocessing": {"upper_bound": 100}}))
+    assert cli._load_raw_config(argparse.Namespace(raw_config=str(path))).upper_bound == 100
+    path.write_text(json.dumps(base))
+    assert cli._load_raw_config(argparse.Namespace(raw_config=str(path))).upper_bound is None
+
+
 # --- one value column, as given; end to end ---------------------------------
 
 def _run(tmp_path, name, frame, *extra):
@@ -273,6 +323,25 @@ def test_a_percentage_series_is_preserved_and_forecast_above_one(tmp_path):
     assert np.allclose(scored.prediction,
                        np.maximum(scored.log1p_scale * np.expm1(scored.prediction_working), 0))
     assert np.allclose(scored.truth, scored.log1p_scale * np.expm1(scored.truth_working))
+
+
+@requires_delphirf
+def test_an_upper_bound_caps_every_quantile_of_a_percentage(tmp_path):
+    from conftest import archive_frame
+    from autodelphirf.core.io import load_prepared_triangles
+    frame = archive_frame(days=220, max_lag=45, halflife=8.0)
+    frame["value"] = frame["value"] / 50            # about 1 to 4.4
+    model, work = _run(tmp_path, "pct_bound", frame, "--value-type", "fraction",
+                       "--upper-bound", "3")
+    assert (load_prepared_triangles(work / "pct_bound").upper_bound == 3).all()
+    forecast = model[model.prediction_working.notna()]
+    q = [f"q{tau:g}" for tau in QUANTILE_TAUS]
+    values = forecast[["prediction", *q]].to_numpy(float)
+    assert np.nanmax(values) == 3 and (values[np.isfinite(values)] <= 3).all()
+    # Clipping only: below the bound, the same a * expm1(working) as without one.
+    below = forecast.prediction < 3
+    assert np.allclose(forecast.prediction[below],
+                       forecast.log1p_scale[below] * np.expm1(forecast.prediction_working[below]))
 
 
 @requires_delphirf

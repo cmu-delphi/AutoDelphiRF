@@ -78,6 +78,17 @@ def test_the_scale_a_is_frozen_by_the_first_run(tmp_path):
     ensure_analysis_contract(prepared, results)
 
 
+def test_the_upper_bound_is_frozen_by_the_first_run(tmp_path):
+    raw = tmp_path / "raw.csv"
+    raw.write_text("geo_value,reference_date,report_date,value\n")
+    results = tmp_path / "results"
+    prepared = preparation(tmp_path, raw, upper_bound=100.0)
+    assert ensure_analysis_contract(prepared, results)["settings"]["upper_bound"] == 100.0
+    preparation(tmp_path, raw, upper_bound=None)
+    with pytest.raises(ValueError, match=r"\['upper_bound'\]"):
+        ensure_analysis_contract(prepared, results)
+
+
 def test_raw_archive_state_detects_an_unchanged_or_updated_file(tmp_path):
     raw = tmp_path / "raw.csv"
     rows = pd.DataFrame({

@@ -19,8 +19,8 @@ import pytest
 from autodelphirf.pre_diagnosis.diagnosis import (diagnose_prepared_data,
                                                   resolve_target_lag)
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
-from autodelphirf.workflow.run import (INTEGER_COLUMNS, build_cases,
-                                      normalize_lag_dtypes)
+from autodelphirf.workflow.case_construction import (INTEGER_COLUMNS, build_cases,
+                                                    normalize_lag_dtypes)
 
 
 

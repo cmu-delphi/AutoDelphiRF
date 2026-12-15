@@ -92,7 +92,7 @@ def test_parallel_lag_search_is_identical(case, workers):
 
 @pytest.mark.parametrize("seed", range(20))
 def test_first_occurrence_mask_matches_np_unique(seed):
-    from autodelphirf.revroute.pooling import _merge_kernels as mk
+    from autodelphirf.revroute.pooling.shared import _merge_kernels as mk
     if not mk.AVAILABLE:
         pytest.skip("numba is optional and not installed")
     rng = np.random.default_rng(seed)
@@ -130,7 +130,7 @@ def test_bitset_stage1_equals_the_pair_arrays_at_zero_threshold(case, workers):
     assert np.array_equal(got, want)
     expected = cl.coherence_preserving_pools(g, 0.0, pairs=pairs, values=values)
     if bits.any():
-        from autodelphirf.revroute.pooling import _merge_kernels as mk
+        from autodelphirf.revroute.pooling.shared import _merge_kernels as mk
         assert np.array_equal(cl._labels_from_roots(g, mk.bit_linkage_roots(bits)), expected)
 
 
@@ -169,6 +169,6 @@ def test_bitset_stage1_on_tied_geometries(seed, workers):
     want[pairs[keep, 0], pairs[keep, 1]] = True; want = want | want.T
     got = np.unpackbits(found[4].view(np.uint8), axis=1, bitorder="little")[:, :len(g.tasks)].astype(bool)
     assert np.array_equal(got, want)
-    from autodelphirf.revroute.pooling import _merge_kernels as mk
+    from autodelphirf.revroute.pooling.shared import _merge_kernels as mk
     assert np.array_equal(cl._labels_from_roots(g, mk.bit_linkage_roots(found[4])),
                           cl.coherence_preserving_pools(g, 0.0, pairs=pairs, values=values))

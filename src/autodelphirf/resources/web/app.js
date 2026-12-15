@@ -11,7 +11,6 @@ const state = {
   columns: [],
   diagnosis: null,
   answeredLag: null,        // the L the user settled on
-  confirmLag: false,        // retained in the request schema for compatibility
   environment: null,        // R/DelphiRF readiness, as reported at startup
   schedule: null,           // the retraining calendar last previewed by the server
   results: null,            // the finished run's summary, as /api/results returned it
@@ -424,13 +423,12 @@ function renderLagQuestion(report, userTargetLag) {
       $('custom-lag-note').textContent = 'Enter a whole number of days.';
       return;
     }
-    acceptLag(value, false);
+    acceptLag(value);
   };
 }
 
-function acceptLag(lag, confirm) {
+function acceptLag(lag) {
   state.answeredLag = lag;
-  state.confirmLag = confirm;
   show('card-schedule');
   loadLayers().then(() => {
     show('card-methods');
@@ -752,7 +750,7 @@ function drawCompletionCurve(report) {
   $('completion-use-lag').addEventListener('click', () => {
     const requested = Number(lagInput.value);
     if (Number.isInteger(requested) && requested >= 1 && availableSet.has(requested)) {
-      acceptLag(requested, false);
+      acceptLag(requested);
     }
   });
   const hitArea = container.querySelector('.completion-hit-area');
@@ -774,22 +772,17 @@ let layersLoaded = false;
 
 const METHOD_LABELS = {
   baseline_null: 'Latest reported value',
-  red: 'Revision-pattern matching',
   delphirf: 'RevRoute-DelphiRF',
   naive_delphirf: 'Naive DelphiRF',
-  similarity_weighted_delphirf: 'Similarity-weighted DelphiRF',
   global_delphirf: 'Global DelphiRF',
 };
 
 const METHOD_DESCRIPTIONS = {
   baseline_null: 'No adjustment. Carries the currently available value forward as the nowcast.',
   delphirf: 'The primary AutoDelphiRF method. It automatically decides which reporting lags and locations can share information.',
-  naive_delphirf: 'Fits locations separately; small reporting lags are modeled separately and larger reporting lags are grouped.',
+  naive_delphirf: 'Fits each location and each reporting lag separately.',
   global_delphirf: 'Uses one model that combines all locations and reporting lags.',
-  red: 'Finds historical observations with similar revision patterns. Primarily intended for sparse reporting histories, such as weekly data.',
 };
-
-const WEB_HIDDEN_METHODS = new Set(['similarity_weighted_delphirf']);
 
 function methodLabel(name) {
   return METHOD_LABELS[name] || String(name).replace(/_/g, ' ');
@@ -802,7 +795,7 @@ function comparisonLabel(comparison) {
 async function loadLayers() {
   if (layersLoaded) return;
   const {layers} = await api('/api/layers');
-  $('layer-list').innerHTML = layers.filter((layer) => !WEB_HIDDEN_METHODS.has(layer.name)).map((layer) => `
+  $('layer-list').innerHTML = layers.map((layer) => `
     <label class="layer">
       <input type="checkbox" value="${escapeHtml(layer.name)}"${layer.default ? ' checked' : ''}>
       <span>
@@ -831,7 +824,7 @@ async function startRun() {
   // five steps up the page is not a warning by the time you get here: refuse
   // now, with the fix, rather than after the schedule and methods are set.
   const delphiMethods = new Set([
-    'delphirf', 'naive_delphirf', 'similarity_weighted_delphirf', 'global_delphirf'
+    'delphirf', 'naive_delphirf', 'global_delphirf'
   ]);
   const needsDelphiModel = layers.some((layer) => delphiMethods.has(layer));
   const preprocessingReady = state.environment &&
@@ -863,9 +856,8 @@ async function startRun() {
   try {
     const request = {
       ...currentMapping(),
-      layers,
+      model_methods: layers,
       target_lag: state.answeredLag,
-      confirm_target_lag: state.confirmLag,
       retrain_days: Number($('retrain-days').value) || null,
       first_origin_date: $('first-origin-date').value || null,
       min_location_rows: Number($('min-location-rows').value) || 100,
@@ -962,14 +954,13 @@ async function restoreLastRun() {
     }
     if (request && saved.diagnosis) {
       state.answeredLag = Number(request.target_lag);
-      state.confirmLag = Boolean(request.confirm_target_lag);
       show('card-schedule');
       if (request.retrain_days) $('retrain-days').value = request.retrain_days;
       if (request.first_origin_date) $('first-origin-date').value = request.first_origin_date;
       await previewSchedule();
       await loadLayers();
       document.querySelectorAll('#layer-list input').forEach((input) => {
-        input.checked = (request.layers || []).includes(input.value);
+        input.checked = (request.model_methods || []).includes(input.value);
       });
       if (request.training_days) $('training-days').value = request.training_days;
       if (request.min_location_rows) $('min-location-rows').value = request.min_location_rows;

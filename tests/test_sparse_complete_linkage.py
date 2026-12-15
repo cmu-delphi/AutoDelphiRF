@@ -132,7 +132,8 @@ def test_equal_value_fast_path_gives_the_heap_pools(seed):
 def test_bitset_equal_value_linkage_gives_the_array_pools(seed, monkeypatch):
     """The compiled bit-matrix path (with numba) and the array path give the same pools, across word
     boundaries (n around multiples of 64)."""
-    from autodelphirf.revroute.pooling import _merge_kernels, clustering
+    # The equal-value engine and its bitset limit are shared by both backends.
+    from autodelphirf.revroute.pooling.shared import _merge_kernels, clustering
     if not _merge_kernels.AVAILABLE:
         pytest.skip("numba is optional and not installed")
     rng = np.random.default_rng(9000 + seed)

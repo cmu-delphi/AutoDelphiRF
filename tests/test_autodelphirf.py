@@ -5,15 +5,16 @@ import pandas as pd
 
 from autodelphirf.core.config import load_dataset_config
 from autodelphirf.pre_diagnosis.diagnosis import diagnose_prepared_data
-from autodelphirf.workflow.run import build_cases, standardize_predictions
-# ROUTED_TAUS lives in the package's red.py module.
-from autodelphirf.comparators.red import ROUTED_TAUS
+from autodelphirf.workflow.case_construction import build_cases
+from autodelphirf.workflow.prediction_standardization import standardize_predictions
+# QUANTILE_TAUS: the quantile levels every distributional forecast uses.
+from autodelphirf.core.quantiles import QUANTILE_TAUS
 
 
 def test_config_paths_are_relative_to_config(tmp_path):
     path = tmp_path / "dataset.json"
     path.write_text(json.dumps({"name": "x", "prepared_dir": "input", "output_dir": "out",
-                                "prediction_layers": ["red"]}))
+                                "model_methods": ["naive_delphirf"]}))
     config = load_dataset_config(path)
     assert config.prepared_dir == tmp_path / "input"
     assert config.output_dir == tmp_path / "out"
@@ -33,14 +34,14 @@ def test_diagnosis_uses_scheduled_target_column():
 def test_point_comparator_has_no_degenerate_distribution(tmp_path):
     config_path = tmp_path / "dataset.json"
     config_path.write_text(json.dumps({"name": "x", "prepared_dir": ".", "output_dir": ".",
-        "prediction_layers": ["benchmark"], "comparator_columns": {"benchmark": "other"}}))
+        "model_methods": ["benchmark"], "comparator_columns": {"benchmark": "other"}}))
     config = load_dataset_config(config_path)
     row = {"truth": np.log1p(10), "other": np.log1p(8), "lag": 1, "log1p_scale": 1.0}
     out = standardize_predictions(pd.DataFrame([row]), config)
     assert np.isclose(out.prediction.iloc[0], 8)
     assert not out.has_distribution.iloc[0]
     assert np.isnan(out.wis_reporting.iloc[0])
-    assert all(np.isnan(out[f"q{tau:g}"].iloc[0]) for tau in ROUTED_TAUS)
+    assert all(np.isnan(out[f"q{tau:g}"].iloc[0]) for tau in QUANTILE_TAUS)
 
 
 def test_build_cases_respects_genuine_event_filter():

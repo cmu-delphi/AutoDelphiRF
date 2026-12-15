@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from autodelphirf.revroute.pooling import _merge_kernels as mk
+from autodelphirf.revroute.pooling.shared import _merge_kernels as mk
 from autodelphirf.revroute.pooling import bv_pinball as bv
 
 pytestmark = pytest.mark.skipif(not mk.AVAILABLE, reason="numba is optional and not installed")

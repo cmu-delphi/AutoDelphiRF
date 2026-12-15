@@ -1,0 +1,541 @@
+"""Shared stage-1 contract and pure computations of RevRoute pooling.
+
+The sparse task geometry, its structural candidates (``N_0``), the scale calibration, the threshold, the
+admissible-pair searches and the complete-linkage engines that both backends use unchanged. The
+backend-specific parts (how the searches are scheduled and stored, the sparse linkage engine) stay in
+``revroute.pooling.clustering`` (reference) and ``revroute.pooling.compact.clustering`` (compact); the
+template functions here take those parts as arguments.
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy.spatial.distance import cdist
+
+from .geometry import _positive_median
+
+
+# Fixed structural tolerance: a direction closes after this many CONSECUTIVE
+# unsupported observed release steps. "The value two is a fixed structural
+# tolerance, not a tuned lag window."
+CLOSE_AFTER_UNSUPPORTED = 2
+
+
+def adjacent_observed_lags(lags) -> dict[int, tuple[int | None, int | None]]:
+    """``(lag-, lag+)`` in OBSERVED release-lag order, not day adjacency."""
+    ordered = sorted({int(x) for x in lags})
+    out = {}
+    for position, lag in enumerate(ordered):
+        out[lag] = (ordered[position - 1] if position > 0 else None,
+                    ordered[position + 1] if position + 1 < len(ordered) else None)
+    return out
+
+
+class SparseTaskGeometry:
+    """Task prototypes with distances evaluated and cached on demand.
+
+    Every queried unordered pair is cached, so a reverse anchor never
+    recomputes a distance. Lag blocks are evaluated with vectorized kernels;
+    within a block the values are exactly the scalar definitions.
+    """
+
+    def __init__(self, tasks, profiles, trajectories, stages):
+        self.tasks = list(tasks)
+        self.profiles = np.asarray(profiles, float)
+        self.trajectories = [np.asarray(x, float) for x in trajectories]
+        self.stages = np.asarray(stages, float)
+        self.index = {task: i for i, task in enumerate(self.tasks)}
+        self.lags = np.array([lag for _, lag in self.tasks], int)
+        self.by_lag: dict[int, np.ndarray] = {
+            int(lag): np.flatnonzero(self.lags == lag) for lag in np.unique(self.lags)}
+        # Position of each task WITHIN its lag group. Without this, every
+        # distance evaluation did a linear scan of the group's index array.
+        self.within_lag: dict[int, int] = {}
+        for lag, index in self.by_lag.items():
+            for offset, position in enumerate(index):
+                self.within_lag[int(position)] = offset
+        self.by_location: dict[str, dict[int, int]] = {}
+        for position, (geo, lag) in enumerate(self.tasks):
+            self.by_location.setdefault(geo, {})[int(lag)] = position
+        self.adjacent = adjacent_observed_lags(self.lags)
+        # Sorted observed stages per location, precomputed once for the searches.
+        self.stages_of: dict[str, list[int]] = {
+            geo: sorted(stage_map) for geo, stage_map in self.by_location.items()}
+        self.scales = {"proc": 1., "curve": 1., "stage": 1.}
+        self._cache: dict[tuple[int, int], float] = {}
+        self._blocks: dict[tuple[int, int], np.ndarray] = {}
+        # Scaled distances per lag pair, built from the raw blocks in one pass; reset whenever the
+        # component scales change (see _distance_block).
+        self._distance_blocks: dict[tuple[int, int], np.ndarray] = {}
+        self._distance_scales: tuple | None = None
+        self.queried: set[tuple[int, int]] = set()
+
+    # -- raw component blocks, vectorized per lag pair ---------------------
+    def _compute_raw_block(self, key: tuple[int, int]) -> np.ndarray:
+        """The three raw components for lag pair ``key`` (smaller lag first), uncached."""
+        a_index, b_index = self.by_lag[key[0]], self.by_lag[key[1]]
+        proc = cdist(self.profiles[a_index], self.profiles[b_index], metric="euclidean")
+        left = np.vstack([self.trajectories[i] for i in a_index])
+        right = np.vstack([self.trajectories[i] for i in b_index])
+        common_length = min(left.shape[1], right.shape[1])
+        curve = (cdist(left[:, :common_length], right[:, :common_length], metric="euclidean")
+                 / np.sqrt(common_length)) if common_length else np.zeros((len(a_index), len(b_index)))
+        stage = np.abs(self.stages[a_index][:, None] - self.stages[b_index][None, :])
+        return np.stack([proc, curve, stage])
+
+    @staticmethod
+    def _scaled_distances(block: np.ndarray, scales: tuple) -> np.ndarray:
+        """``sqrt(sum((raw / scales) ** 2))`` elementwise, components added first to last."""
+        scaled = block / np.array(scales, float)[:, None, None]
+        squared = scaled ** 2
+        return np.sqrt(squared[0] + squared[1] + squared[2])
+
+    def _raw_blocks(self, left_lag: int, right_lag: int):
+        key = (min(left_lag, right_lag), max(left_lag, right_lag))
+        if key not in self._blocks:
+            self._blocks[key] = self._compute_raw_block(key)
+        return key, self._blocks[key]
+
+    def raw_components(self, i: int, j: int) -> np.ndarray:
+        key, block = self._raw_blocks(int(self.lags[i]), int(self.lags[j]))
+        if int(self.lags[i]) == key[0]:
+            p, q = self.within_lag[i], self.within_lag[j]
+        else:
+            p, q = self.within_lag[j], self.within_lag[i]
+        return block[:, p, q]
+
+    def _distance_block(self, left_lag: int, right_lag: int):
+        """``D_task`` for every pair of one lag-pair block, from its raw components.
+
+        Element (p, q) is computed with the same operations, in the same order, as the
+        single-pair form ``sqrt(sum((raw / scales) ** 2))``: elementwise division and square,
+        then the three components added first to last, then the square root. So each value is
+        bit-identical to computing that pair alone.
+        """
+        scales = (self.scales["proc"], self.scales["curve"], self.scales["stage"])
+        if scales != self._distance_scales:
+            self._distance_blocks = {}
+            self._distance_scales = scales
+        key, block = self._raw_blocks(left_lag, right_lag)
+        if key not in self._distance_blocks:
+            self._distance_blocks[key] = self._scaled_distances(block, scales)
+        return key, self._distance_blocks[key]
+
+    def distance(self, i: int, j: int) -> float:
+        """``D_task(u, v)``, cached, counting the pair as queried."""
+        if i == j:
+            return 0.
+        key = (min(i, j), max(i, j))
+        self.queried.add(key)
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        block_key, block = self._distance_block(int(self.lags[i]), int(self.lags[j]))
+        if int(self.lags[i]) == block_key[0]:
+            p, q = self.within_lag[i], self.within_lag[j]
+        else:
+            p, q = self.within_lag[j], self.within_lag[i]
+        value = float(block[p, q])
+        self._cache[key] = value
+        return value
+
+    def cached(self, i: int, j: int) -> float | None:
+        if i == j:
+            return 0.
+        return self._cache.get((min(i, j), max(i, j)))
+
+
+def structural_candidates(geometry: SparseTaskGeometry, position: int) -> list[int]:
+    """``N_0(u)``: same lag in other locations, plus adjacent lags same location."""
+    geo, lag = geometry.tasks[position]
+    same_lag = [int(x) for x in geometry.by_lag.get(int(lag), ()) if int(x) != position]
+    out = list(same_lag)
+    previous, following = geometry.adjacent.get(int(lag), (None, None))
+    for neighbour in (previous, following):
+        if neighbour is None:
+            continue
+        candidate = geometry.by_location.get(geo, {}).get(int(neighbour))
+        if candidate is not None:
+            out.append(int(candidate))
+    return out
+
+
+def calibrate_sparse_scales(geometry: SparseTaskGeometry) -> tuple[dict, np.ndarray, list]:
+    """Local scales on ``E_0`` and the nearest-neighbour values ``m_u``.
+
+    Scales are the median POSITIVE raw component distance over ``E_0`` only --
+    "it puts all three components on the scale of plausible local analogues,
+    which is the same regime used to define T_NN, while avoiding an otherwise
+    quadratic all-pairs preprocessing step".
+    """
+    edges, candidates = set(), {}
+    for position in range(len(geometry.tasks)):
+        neighbours = structural_candidates(geometry, position)
+        if neighbours:
+            candidates[position] = neighbours
+            for other in neighbours:
+                edges.add((min(position, other), max(position, other)))
+    if not edges:
+        return {"proc": 1., "curve": 1., "stage": 1.}, np.array([]), []
+    raw = np.vstack([geometry.raw_components(i, j) for i, j in sorted(edges)])
+    scales = {name: _positive_median(raw[:, column])
+              for column, name in enumerate(("proc", "curve", "stage"))}
+    geometry.scales = scales
+    # m_u = min over N_0(u); the pairs are already blocked, so this is cheap.
+    nearest, members = [], []
+    for position, neighbours in candidates.items():
+        nearest.append(min(geometry.distance(position, other) for other in neighbours))
+        members.append(position)
+    return scales, np.asarray(nearest, float), members
+
+
+def nearest_neighbor_threshold(nearest: np.ndarray) -> float:
+    """``T_NN = Q3 + 1.5 IQR`` of the sparse nearest-neighbour distribution."""
+    nearest = np.asarray(nearest, float)
+    nearest = nearest[np.isfinite(nearest)]
+    if not len(nearest):
+        return 0.
+    q1, q3 = np.quantile(nearest, [.25, .75])
+    value = float(q3 + 1.5 * (q3 - q1))
+    return value if np.isfinite(value) else 0.
+
+
+def same_location_search(geometry: SparseTaskGeometry, position: int, threshold: float) -> None:
+    """Search each same-location direction until two CONSECUTIVE misses."""
+    geo, lag = geometry.tasks[position]
+    stages = geometry.stages_of.get(geo, [])
+    if int(lag) not in geometry.by_location.get(geo, {}):
+        return
+    origin = stages.index(int(lag))
+    for step in (1, -1):
+        misses = 0
+        cursor = origin + step
+        while 0 <= cursor < len(stages):
+            other = geometry.by_location[geo][stages[cursor]]
+            misses = 0 if geometry.distance(position, other) <= threshold else misses + 1
+            if misses >= CLOSE_AFTER_UNSUPPORTED:
+                break
+            cursor += step
+
+
+def cross_location_valley_search(geometry: SparseTaskGeometry, position: int,
+                                 threshold: float) -> None:
+    """Directional single-valley search toward each other location.
+
+    A direction whose first adjacent comparison does not improve on the centre
+    is closed immediately. A descending direction is followed while it may
+    still reach a lower valley, and closes only once two consecutive queried
+    distances each exceed ``T_NN`` and fail to improve the running minimum. A
+    comparison that improves the minimum is never a miss, even above ``T_NN``.
+    """
+    geo, lag = geometry.tasks[position]
+    for other_geo, stage_map in geometry.by_location.items():
+        if other_geo == geo:
+            continue
+        stages = geometry.stages_of[other_geo]
+        if not stages:
+            continue
+        centre = stage_map.get(int(lag))
+        if centre is not None:
+            centre_distance = geometry.distance(position, centre)
+            anchor = stages.index(int(lag))
+            for step in (1, -1):
+                cursor = anchor + step
+                if not (0 <= cursor < len(stages)):
+                    continue
+                first = geometry.distance(position, stage_map[stages[cursor]])
+                # Non-descending: closed immediately by the single-valley rule.
+                if not first < centre_distance:
+                    continue
+                # The first step improved on the centre, so it is not a miss.
+                running, previous_miss = first, False
+                cursor += step
+                while 0 <= cursor < len(stages):
+                    value = geometry.distance(position, stage_map[stages[cursor]])
+                    miss = value > threshold and not value < running
+                    running = min(running, value)
+                    if miss and previous_miss:
+                        break
+                    previous_miss = miss
+                    cursor += step
+        else:
+            # No centre: start at the nearest available comparison each side and
+            # apply the same two-consecutive-miss rule once a running minimum
+            # exists.
+            below = [x for x in stages if x < int(lag)]
+            above = [x for x in stages if x > int(lag)]
+            for sequence in ([below[-1::-1]] if below else []) + ([above] if above else []):
+                running, previous_miss = np.inf, False
+                for stage in sequence:
+                    value = geometry.distance(position, stage_map[stage])
+                    miss = value > threshold and not value < running
+                    running = min(running, value)
+                    if miss and previous_miss:
+                        break
+                    previous_miss = miss
+
+
+def _queried_pairs(geometry: SparseTaskGeometry):
+    """The geometry's cache of queried pairs as arrays (i, j) and distances."""
+    cache = geometry._cache
+    pairs = np.fromiter((x for key in cache for x in key), dtype=np.int64,
+                        count=2 * len(cache)).reshape(-1, 2)
+    values = np.fromiter(cache.values(), dtype=float, count=len(cache))
+    return pairs, values
+
+
+#: Up to this many tasks the stage-1 complete linkage uses the dense pool-pair matrix (200 MB at
+#: 5,000 tasks); above it, the sparse heap. Both give identical pools: dense was faster at 3,552
+#: tasks (3.7 s vs 4.4 s), sparse at 7,104 (21 s vs 26 s) and 23,495 (515 s vs 1,546 s).
+DENSE_LINKAGE_MAX_TASKS = 5000
+
+
+#: Largest adjacency bit matrix (bytes) for the compiled equal-value linkage; larger problems use arrays.
+BITSET_LINKAGE_MAX_BYTES = 1 << 30
+
+
+def _equal_value_complete_linkage(geometry: SparseTaskGeometry, pairs: np.ndarray) -> np.ndarray:
+    """Complete linkage when every admissible pair has the same distance (HSA: all exactly 0).
+
+    The same merges as the heap: no merge changes a pair's linkage (the max of equal values), so
+    nothing is ever pushed and pairs are taken in (smaller id, larger id) order. Pool ``i``'s turn
+    comes after every pool with a smaller id; a larger-id pool is still a single task then (it
+    merges only on its own turn) unless it was absorbed. So in id order, each surviving pool
+    absorbs, in increasing order, every surviving larger task admissible to all its members: the
+    candidates are the intersection of its members' admissible neighbour sets, updated after each
+    merge. Sorted neighbour arrays make each step one ``np.intersect1d``.
+    """
+    n = len(geometry.tasks)
+    from . import _merge_kernels
+    if _merge_kernels.AVAILABLE and n * ((n + 63) // 64) * 8 <= BITSET_LINKAGE_MAX_BYTES:
+        # Compiled, on an adjacency bit matrix (no sort of the pairs); the same absorption order.
+        root = _merge_kernels.equal_value_linkage_roots(n, np.ascontiguousarray(pairs[:, 0], np.int64),
+                                                        np.ascontiguousarray(pairs[:, 1], np.int64))
+        return _labels_from_roots(geometry, root)
+    rows = np.concatenate([pairs[:, 0], pairs[:, 1]]).astype(np.int64)
+    cols = np.concatenate([pairs[:, 1], pairs[:, 0]]).astype(np.int64)
+    order = np.lexsort((cols, rows))
+    rows, cols = rows[order], cols[order]
+    keep = np.r_[True, (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])]  # each pair once per row
+    rows, cols = rows[keep], cols[keep]
+    start = np.searchsorted(rows, np.arange(n + 1))
+    alive = np.ones(n, bool)
+    members = {i: [i] for i in range(n)}
+    for i in range(n):
+        if not alive[i]:
+            continue
+        common = cols[start[i]:start[i + 1]]
+        last = i
+        while True:
+            later = common[common > last]
+            later = later[alive[later]]
+            if not len(later):
+                break
+            j = int(later[0])
+            members[i].append(j)
+            del members[j]
+            alive[j] = False
+            common = np.intersect1d(common, cols[start[j]:start[j + 1]], assume_unique=True)
+            last = j
+    labels = np.zeros(n, int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
+            geometry.tasks[t] for t in members[k]))):
+        for member in members[key]:
+            labels[member] = new_label
+    return labels
+
+
+def _dense_complete_linkage(geometry: SparseTaskGeometry, threshold: float,
+                            pairs: np.ndarray | None = None, values: np.ndarray | None = None) -> np.ndarray:
+    """Greedy complete linkage on the full pool-pair matrix (see coherence_preserving_pools)."""
+    n = len(geometry.tasks)
+    if n <= 1:
+        return np.zeros(max(n, 0), int)
+    if pairs is None:
+        pairs, values = _queried_pairs(geometry)
+    if not len(pairs):
+        return np.arange(n)
+    admissible = np.isfinite(values) & (values <= threshold)
+    linkage_matrix = np.full((n, n), np.inf)
+    rows, columns = pairs[admissible, 0], pairs[admissible, 1]
+    linkage_matrix[rows, columns] = values[admissible]
+    linkage_matrix[columns, rows] = values[admissible]
+    np.fill_diagonal(linkage_matrix, np.inf)
+    members = {i: [i] for i in range(n)}
+    # Row minima and their first columns stand in for np.argmin over the flattened matrix: the
+    # flattened argmin is the first row holding the smallest row minimum, at that row's first
+    # minimal column -- the same (a, b) and so the same tie rule. After merging b into a, only
+    # row a and rows whose minimum sat in column a or b can change (column a only increases,
+    # column b becomes inf), so only those rows are rescanned.
+    row_min = linkage_matrix.min(axis=1)
+    row_arg = linkage_matrix.argmin(axis=1)
+    while True:
+        a = int(np.argmin(row_min))
+        b = int(row_arg[a])
+        best = linkage_matrix[a, b]
+        if not np.isfinite(best) or best > threshold:
+            break
+        if a > b:
+            a, b = b, a
+        np.maximum(linkage_matrix[a], linkage_matrix[b], out=linkage_matrix[a])
+        linkage_matrix[:, a] = linkage_matrix[a]
+        linkage_matrix[b, :] = np.inf
+        linkage_matrix[:, b] = np.inf
+        linkage_matrix[a, a] = np.inf
+        members[a] = members[a] + members.pop(b)
+        stale = np.flatnonzero((row_arg == a) | (row_arg == b))
+        stale = np.union1d(stale, [a, b])
+        row_min[stale] = linkage_matrix[stale].min(axis=1)
+        row_arg[stale] = linkage_matrix[stale].argmin(axis=1)
+    labels = np.zeros(n, int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(
+            geometry.tasks[i] for i in members[k]))):
+        for member in members[key]:
+            labels[member] = new_label
+    return labels
+
+
+class _LocationStages:
+    """Each location's observed stages as padded arrays: task index and lag per stage position."""
+
+    def __init__(self, geometry: SparseTaskGeometry):
+        self.geos = list(geometry.by_location)
+        self.code = {geo: k for k, geo in enumerate(self.geos)}
+        width = max(len(geometry.stages_of[geo]) for geo in self.geos)
+        self.count = np.array([len(geometry.stages_of[geo]) for geo in self.geos], np.int64)
+        self.task = np.full((len(self.geos), width), -1, np.int64)
+        self.lag = np.full((len(self.geos), width), np.iinfo(np.int64).max, np.int64)
+        for k, geo in enumerate(self.geos):
+            stages = geometry.stages_of[geo]
+            self.lag[k, :len(stages)] = stages
+            self.task[k, :len(stages)] = [geometry.by_location[geo][stage] for stage in stages]
+        self.task_geo = np.array([self.code[geo] for geo, _ in geometry.tasks], np.int64)
+
+
+def _lag_rows(geometry: SparseTaskGeometry, lag: int, scales: tuple) -> np.ndarray:
+    """``D_task`` from every task at ``lag`` to every task: the values ``geometry.distance`` returns.
+
+    Each lag-pair block is computed as ``_distance_block`` computes it (smaller lag first, same
+    operations) and transposed when ``lag`` is the larger one, so every value is bit-identical.
+    Blocks are not cached: a full HSA geometry has ~1,200 lag pairs of 673 x 673 x 3 values.
+    """
+    rows = geometry.by_lag[lag]
+    out = np.empty((len(rows), len(geometry.tasks)))
+    for other, columns in geometry.by_lag.items():
+        key = (min(lag, other), max(lag, other))
+        block = geometry._scaled_distances(geometry._compute_raw_block(key), scales)
+        out[:, columns] = block if lag == key[0] else block.T
+    return out
+
+
+def bitset_stage1_available(n_tasks: int) -> bool:
+    """The compiled bit-matrix stage 1 (numba, and the n x n bit matrix within its memory limit)."""
+    from . import _merge_kernels
+    return bool(_merge_kernels.AVAILABLE) and n_tasks > 1 and \
+        n_tasks * ((n_tasks + 63) // 64) * 8 <= BITSET_LINKAGE_MAX_BYTES
+
+
+def _labels_from_roots(geometry, root):
+    """Pool labels from each task's pool root, numbered as ``_equal_value_complete_linkage`` numbers them."""
+    members = {}
+    for t in range(len(root)):
+        members.setdefault(int(root[t]), []).append(t)
+    labels = np.zeros(len(root), int)
+    for new_label, key in enumerate(sorted(members, key=lambda k: sorted(geometry.tasks[t] for t in members[k]))):
+        for member in members[key]:
+            labels[member] = new_label
+    return labels
+
+
+def complete_linkage_pools(geometry: SparseTaskGeometry, threshold: float,
+                           method: str = "auto", pairs: np.ndarray | None = None,
+                           values: np.ndarray | None = None, *, sparse_linkage, dense_linkage,
+                           equal_value_linkage, max_dense_tasks: int) -> np.ndarray:
+    """Thresholded COMPLETE-linkage agglomeration on the queried geometry.
+
+    The spec prescribes GREEDY agglomeration: "Repeatedly merge the pair (A,B)
+    having the smallest finite D_CL^Q(A,B) whenever D_CL^Q(A,B) <= T_NN. Stop
+    when no admissible merge remains. Ties are broken deterministically by the
+    lexicographic order of the sorted task identifiers." That is implemented
+    directly here.
+
+    It is NOT interchangeable with building a complete-linkage tree and
+    cutting it at T_NN. Merge heights are monotone, so the cut does select a
+    prefix of the same merge sequence -- but complete linkage is not
+    tie-order independent, and on this geometry ties are common (identical
+    prototypes give many distances of exactly zero). Merging a different tied
+    pair reshapes every later pool diameter, so another tie order (e.g.
+    scipy's) reaches a different partition, which also depends on the
+    sentinel used for unqueried pairs. Both honour max D_task <= T_NN, so the
+    diameter guarantee does NOT certify equivalence.
+
+    The tie rule is therefore load-bearing. ``np.argmin`` over the flattened
+    matrix takes the lowest (a,b) index pair, and ``geometry.tasks`` is sorted
+    by task identifier, so index order is the spec's lexicographic order.
+
+    Speed comes from working on the admissible pairs only, without changing the merge rule.
+    ``+inf`` marks unqueried or unsupported pairs, and the Lance-Williams update for
+    complete linkage, D_CL(A u B, C) = max(D_CL(A,C), D_CL(B,C)), propagates it: after
+    merging A and B, C stays admissible only if it was admissible to both. So each pool
+    keeps a map of its admissible neighbours (all values are at most ``T_NN``), a merge
+    only visits the neighbours of the two pools, and a heap keyed by
+    ``(D_CL, smaller pool id, larger pool id)`` yields the next merge. A pool's id is the
+    smaller id of the two pools it came from (its first task's index, as tasks are sorted
+    by identifier), so the heap order is the spec's tie rule: the lowest (a, b) index pair
+    among the smallest distances, which ``np.argmin`` over the full pool-pair matrix
+    selected. Entries made stale by a merge are skipped when popped. Time and memory grow
+    with the number of admissible pairs instead of the square of the number of tasks
+    (a 23,495-task origin needed a 4.4 GB matrix).
+
+    ``method``: ``"sparse"`` as above; ``"dense"`` runs the same merges on the full pool-pair
+    matrix with row minima (faster while the matrix is small); ``"auto"`` (default) uses dense
+    up to ``max_dense_tasks`` tasks and sparse above. Both give identical pools.
+
+    The engines are the backend's: ``sparse_linkage`` (each backend has its own heap
+    bookkeeping), ``dense_linkage`` and ``equal_value_linkage`` (``_dense_complete_linkage`` and
+    ``_equal_value_complete_linkage`` below, for both backends), and ``max_dense_tasks``
+    (``DENSE_LINKAGE_MAX_TASKS``); each backend's ``coherence_preserving_pools`` passes them.
+
+    ``pairs`` (rows i, j) and ``values``: the queried pairs and their distances, as
+    ``search_admissible_pairs`` returns them; by default they are read from the geometry's
+    cache of queried pairs. Pairs above ``T_NN`` or not finite are ignored either way.
+    """
+    if method == "auto":
+        method = "dense" if len(geometry.tasks) <= max_dense_tasks else "sparse"
+        if pairs is None:
+            pairs, values = _queried_pairs(geometry)
+        admissible = np.isfinite(values) & (values <= threshold) & (pairs[:, 0] != pairs[:, 1])
+        if len(geometry.tasks) > 1 and admissible.any() and \
+                np.all(values[admissible] == values[admissible][0]):
+            return equal_value_linkage(geometry, pairs[admissible])
+    if method == "dense":
+        return dense_linkage(geometry, threshold, pairs, values)
+    if method != "sparse":
+        raise ValueError(f"method must be 'auto', 'dense' or 'sparse', got {method!r}")
+    return sparse_linkage(geometry, threshold, pairs, values)
+
+
+def admissible_bits(geometry: SparseTaskGeometry, workers: int = 1, setup=None, *, calibrate, map_lags):
+    """``search_admissible_pairs`` for ``T_NN = 0``, returning the admissible pairs as a symmetric
+    adjacency bit matrix (diagonal clear) instead of pair arrays. With ``T_NN = 0`` every admissible
+    distance is exactly 0, so the pairs are all complete linkage reads (its equal-value case); the
+    same pairs as the arrays, without building, transferring or deduplicating ~10^7-10^8 of them.
+    Returns ((scales, nearest, members, threshold, bits) or None when not applicable, setup); setup is
+    the calibration, for ``search_admissible_pairs(setup=...)``. ``calibrate`` and ``map_lags`` are
+    the backend's ``_calibrate_and_threshold`` and ``_map_lags``."""
+    from . import _merge_kernels
+    setup = setup or calibrate(geometry)
+    scales, nearest, members, threshold, (ei, ej, ed) = setup
+    n = len(geometry.tasks)
+    if not len(nearest) or threshold != 0 or not bitset_stage1_available(n):
+        return None, setup
+    scale_tuple = (scales["proc"], scales["curve"], scales["stage"])
+    stages = _LocationStages(geometry)
+    words = (n + 63) >> 6
+    keep = np.isfinite(ed) & (ed <= threshold)
+    bits = _merge_kernels.rows_to_bits(n, words, np.asarray(ei[keep], np.int64), np.asarray(ej[keep], np.int64))
+    lags, blocks = map_lags(geometry, scale_tuple, stages, threshold, workers, as_bits=True)
+    for lag, block in zip(lags, blocks):
+        if block is not None:
+            bits[geometry.by_lag[lag]] |= block
+    _merge_kernels.symmetrize_bits(bits)
+    return (scales, nearest, members, threshold, bits), setup

@@ -43,10 +43,11 @@ import pandas as pd
 
 from .. import __version__
 from ..core.config import load_dataset_config
-from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, LEGACY_REVROUTE_POOL_RULE
+from ..core.defaults import check_raw_pool_rule, check_recorded_pool_rule
+from ..core.settings import (CASE_SELECTION_SETTINGS, LEGACY_POOL_FIELDS, RAW_SETTINGS,
+                             check_setting, default, frozen_value, read_settings)
 from ..core.io import describe_skipped_locations, read_skipped_locations, triangle_files
 from ..pre_diagnosis.preparation import (DEFAULT_MIN_LOCATION_ROWS, DEFAULT_RETRAIN_DAYS,
-                                         DEFAULT_REVROUTE_MIN_POOL_ROWS,
                                          PreparationError, build_spec, diagnose_archive,
                                          iso_weekday_groups, prepare_dataset)
 from ..core.registry import DEFAULT_LAYERS, PREDICTION_LAYERS
@@ -76,10 +77,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
         raise ValueError("raw dataset config must contain a JSON object")
     allowed = {"name", "archive", "work_dir", "columns", "value_type",
                "preprocessing", "retraining", "model_methods",
-               "genuine_training", "genuine_testing", "revroute_min_pool_rows",
-               "revroute_pool_rule", "revroute_pool_workers", "revroute_fit_cores",
-               "revroute_pool_resolution", "backtest_by_origin", "delphirf_revision_offset",
-               "naive_delphirf_pivc", "prepare_workers"}
+               *RAW_SETTINGS, *LEGACY_POOL_FIELDS}
     unknown = {key for key in raw if not key.startswith("_")}.difference(allowed)
     if unknown:
         raise ValueError(f"unknown raw dataset config fields: {sorted(unknown)}")
@@ -109,7 +107,7 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     if not isinstance(preprocessing, dict) or not isinstance(retraining, dict):
         raise ValueError("raw dataset config preprocessing and retraining must be objects")
     preprocessing_fields = {
-        "target_lag", "confirm_target_lag", "temporal_resolution", "lag_terms",
+        "target_lag", "temporal_resolution", "lag_terms",
         "training_days", "smoothed", "smoothed_target", "weekday_groups",
         "min_location_rows", "triangle_format", "log1p_scale"}
     retraining_fields = {"first_origin_date", "retrain_days", "start_date", "end_date"}
@@ -134,7 +132,6 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     arguments.value_cols = values
     arguments.value_type = raw.get("value_type", "count")
     arguments.target_lag = preprocessing.get("target_lag")
-    arguments.confirm_target_lag = bool(preprocessing.get("confirm_target_lag", False))
     arguments.temporal_resolution = preprocessing.get("temporal_resolution")
     arguments.lag_terms = preprocessing.get("lag_terms")
     arguments.training_days = preprocessing.get("training_days")
@@ -152,46 +149,18 @@ def _load_raw_config(arguments: argparse.Namespace) -> argparse.Namespace:
     arguments.start_date = retraining.get("start_date")
     arguments.end_date = retraining.get("end_date")
     arguments.layers = _layers(",".join(methods))
-    for flag in ("genuine_training", "genuine_testing"):
-        value = raw.get(flag, True)
-        if not isinstance(value, bool):
-            raise ValueError(f"raw dataset config {flag} must be true or false")
-        setattr(arguments, flag, value)
-    # Set only when the config states it, so an update inherits the frozen
-    # value of its first run instead of the current default.
-    if "revroute_min_pool_rows" in raw:
-        min_pool_rows = raw["revroute_min_pool_rows"]
-        if (isinstance(min_pool_rows, bool) or not isinstance(min_pool_rows, int)
-                or min_pool_rows < 0):
-            raise ValueError("raw dataset config revroute_min_pool_rows must be a nonnegative integer")
-        arguments.revroute_min_pool_rows = min_pool_rows
-    if "revroute_pool_rule" in raw:
-        from ..core.defaults import REVROUTE_POOL_RULES
-        if raw["revroute_pool_rule"] not in REVROUTE_POOL_RULES:
-            raise ValueError("raw dataset config revroute_pool_rule must be one of "
-                             f"{list(REVROUTE_POOL_RULES)}")
-        arguments.revroute_pool_rule = raw["revroute_pool_rule"]
-    if "revroute_pool_resolution" in raw:
-        from ..core.defaults import check_pool_resolution
-        try:
-            arguments.revroute_pool_resolution = check_pool_resolution(raw["revroute_pool_resolution"])
-        except ValueError as error:
-            raise ValueError(f"raw dataset config {error}") from None
-    if "backtest_by_origin" in raw:
-        if not isinstance(raw["backtest_by_origin"], bool):
-            raise ValueError("raw dataset config backtest_by_origin must be true or false")
-        arguments.backtest_by_origin = raw["backtest_by_origin"]
-    for name in ("delphirf_revision_offset", "naive_delphirf_pivc"):
-        if name in raw:
-            if not isinstance(raw[name], bool):
-                raise ValueError(f"raw dataset config {name} must be true or false")
-            setattr(arguments, name, raw[name])
-    # Compute settings: processes only, never results, so they are not frozen.
-    for name in ("revroute_pool_workers", "revroute_fit_cores", "prepare_workers"):
-        if name in raw:
-            value = raw[name]
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"raw dataset config {name} must be a positive integer")
+    # RevRoute always pools by quantile. revroute_pool_rule "quantile_adaptive" and
+    # revroute_min_pool_rows (never read by that rule) are still accepted from earlier configs;
+    # the removed "min_rows" rule is an error.
+    check_raw_pool_rule(raw)
+    # The case selection is always set (absent: its default). Every other setting is set only
+    # when the config states it, so an update inherits the frozen value of its first run instead
+    # of the current default (core.settings validates each).
+    case_selection = ("genuine_training", "genuine_testing")
+    for values in (read_settings(raw, case_selection, context="raw dataset config "),
+                   read_settings(raw, [n for n in RAW_SETTINGS if n not in case_selection],
+                                 context="raw dataset config ", defaults=False)):
+        for name, value in values.items():
             setattr(arguments, name, value)
     return arguments
 
@@ -239,8 +208,6 @@ def preparation_options(include_archive: bool = True) -> argparse.ArgumentParser
         "recorded as a user override in preparation.json.")
     diagnosed.add_argument("--target-lag", type=int, metavar="L",
                            help="explicit target lag in days; always used as supplied")
-    diagnosed.add_argument("--confirm-target-lag", action="store_true",
-                           help="deprecated compatibility flag; an explicit --target-lag already wins")
     diagnosed.add_argument("--temporal-resolution", choices=("daily", "weekly"),
                            help="reporting cadence")
     diagnosed.add_argument("--lag-terms", metavar="N,N",
@@ -317,7 +284,7 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         value_cols=value_cols, geo_col=None if arguments.no_geo else arguments.geo_col,
         value_type=arguments.value_type, smoothed=arguments.smoothed,
         smoothed_target=getattr(arguments, "smoothed_target", None),
-        target_lag=arguments.target_lag, confirm_target_lag=arguments.confirm_target_lag,
+        target_lag=arguments.target_lag,
         temporal_resol=arguments.temporal_resolution,
         lag_terms=lag_terms, training_days=arguments.training_days,
         testing_days=arguments.testing_days, first_origin_date=arguments.first_origin_date,
@@ -326,19 +293,8 @@ def _spec_from_arguments(arguments: argparse.Namespace):
         min_location_rows=arguments.min_location_rows,
         weekday_groups=getattr(arguments, "weekday_groups", None),
         as_of_date=getattr(arguments, "as_of_date", None),
-        genuine_training=getattr(arguments, "genuine_training", True),
-        genuine_testing=getattr(arguments, "genuine_testing", True),
-        revroute_min_pool_rows=getattr(arguments, "revroute_min_pool_rows",
-                                       DEFAULT_REVROUTE_MIN_POOL_ROWS),
-        revroute_pool_rule=getattr(arguments, "revroute_pool_rule", DEFAULT_REVROUTE_POOL_RULE),
-        revroute_pool_workers=getattr(arguments, "revroute_pool_workers", 1),
-        revroute_fit_cores=getattr(arguments, "revroute_fit_cores", 1),
-        revroute_pool_resolution=getattr(arguments, "revroute_pool_resolution", 0.0),
-        backtest_by_origin=getattr(arguments, "backtest_by_origin", False),
-        delphirf_revision_offset=getattr(arguments, "delphirf_revision_offset", True),
-        naive_delphirf_pivc=getattr(arguments, "naive_delphirf_pivc", False),
-        prepare_workers=getattr(arguments, "prepare_workers", 1),
-        log1p_scale=getattr(arguments, "log1p_scale", None))
+        log1p_scale=getattr(arguments, "log1p_scale", None),
+        **{name: getattr(arguments, name, default(name)) for name in RAW_SETTINGS})
 
 
 def _report_diagnosis(diagnosis: dict) -> None:
@@ -396,7 +352,7 @@ def command_prepare(arguments: argparse.Namespace) -> int:
     if spec.overrides:
         print(f"\n  user overrides      {', '.join(spec.overrides)}")
     print(f"\nBuilding prepared triangle in {spec.output_dir} (DelphiRF)\n")
-    config_path = prepare_dataset(spec, prediction_layers=arguments.layers,
+    config_path = prepare_dataset(spec, model_methods=arguments.layers,
                                   config_path=Path(arguments.out) / f"{spec.name}.json")
     skipped = read_skipped_locations(spec.output_dir)
     if not skipped.empty:
@@ -411,7 +367,7 @@ def command_prepare(arguments: argparse.Namespace) -> int:
 def command_run(arguments: argparse.Namespace) -> int:
     # Imported here, not at module scope: `autodelphirf diagnose` and `--help`
     # should not pay for the pipeline's model import chain.
-    from ..workflow.run import run_pipeline
+    from ..workflow.pipeline import run_pipeline
 
     if arguments.no_post_assessment and (arguments.calibration or arguments.pit):
         raise ValueError("--calibration and --pit are part of the post-assessment; "
@@ -425,13 +381,13 @@ def command_run(arguments: argparse.Namespace) -> int:
         if spec.overrides:
             print(f"\n  user overrides      {', '.join(spec.overrides)}")
         print(f"\nBuilding prepared triangle in {spec.output_dir} (DelphiRF)\n")
-        config_file = prepare_dataset(spec, prediction_layers=arguments.layers,
+        config_file = prepare_dataset(spec, model_methods=arguments.layers,
                                       config_path=Path(arguments.out) / f"{spec.name}.json")
     else:
         config_file = arguments.config
 
     config = load_dataset_config(config_file)
-    print(f"\nRunning {config.name}: layers {list(config.prediction_layers)}\n")
+    print(f"\nRunning {config.name}: methods {list(config.model_methods)}\n")
     summary = run_pipeline(config, diagnosis_only=arguments.diagnosis_only,
                            post_assessment=not arguments.no_post_assessment,
                            calibration=arguments.calibration, pit=arguments.pit,
@@ -462,7 +418,6 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
     resolved = recorded["resolved_preprocessing"]
     frozen = json.loads(contract.read_text())["settings"]
     arguments.target_lag = int(frozen["ref_lag"])
-    arguments.confirm_target_lag = True
     arguments.temporal_resolution = frozen["temporal_resol"]
     arguments.lag_terms = tuple(frozen["lag_terms"])
     arguments.training_days = int(frozen["training_days"])
@@ -484,6 +439,20 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
     # they were originally detected or chosen by the user.
     arguments.weekday_groups = iso_weekday_groups(frozen.get("weekday_groups") or {})
     arguments.weekday_groups_source = resolved.get("weekday_groups_source")
+    # The case selection is frozen by the first run: the settings that decide cases, pools and fits
+    # (core.settings). A preparation that predates one ran with its legacy default; one recording a
+    # setting this version does not know cannot be continued.
+    selection = recorded.get("case_selection", {})
+    # The pooling rule decides every pool and model name. A first run that pooled with the
+    # removed min_rows rule cannot be continued.
+    check_recorded_pool_rule(selection, "the first run's preparation")
+    for name in CASE_SELECTION_SETTINGS:
+        frozen_setting = check_setting(name, frozen_value(selection, name))
+        given = getattr(arguments, name, frozen_setting)
+        if given != frozen_setting:
+            raise ValueError(f"{name} is frozen at {_setting_text(frozen_setting)} by the first run; "
+                             f"the update config says {_setting_text(given)}")
+        setattr(arguments, name, frozen_setting)
     # So is the scale a of log1p(x / a) (None: adaptive).
     if "log1p_scale" in frozen:
         given = getattr(arguments, "log1p_scale", None)
@@ -491,58 +460,21 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
             raise ValueError(f"log1p_scale is frozen at {frozen['log1p_scale']} by the first run; "
                              f"the update config says {given}")
         arguments.log1p_scale = frozen["log1p_scale"]
-    # Case selection is frozen too; a preparation that predates the record used
-    # the defaults (both True).
-    selection = recorded.get("case_selection", {})
-    for flag in ("genuine_training", "genuine_testing"):
-        frozen_value = bool(selection.get(flag, True))
-        given = getattr(arguments, flag, frozen_value)
-        if given != frozen_value:
-            raise ValueError(f"{flag} is frozen at {frozen_value} by the first run; "
-                             f"the update config says {given}")
-        setattr(arguments, flag, frozen_value)
-    # A preparation that predates the minimum pool size ran without one.
-    frozen_rows = int(selection.get("revroute_min_pool_rows", 0))
-    given_rows = getattr(arguments, "revroute_min_pool_rows", frozen_rows)
-    if given_rows != frozen_rows:
-        raise ValueError(f"revroute_min_pool_rows is frozen at {frozen_rows} by the first run; "
-                         f"the update config says {given_rows}")
-    arguments.revroute_min_pool_rows = frozen_rows
-    # The pooling rule decides every pool and model name; a preparation that
-    # predates it used the minimum pool size.
-    frozen_rule = str(selection.get("revroute_pool_rule", LEGACY_REVROUTE_POOL_RULE))
-    given_rule = getattr(arguments, "revroute_pool_rule", frozen_rule)
-    if given_rule != frozen_rule:
-        raise ValueError(f"revroute_pool_rule is frozen at {frozen_rule} by the first run; "
-                         f"the update config says {given_rule}")
-    arguments.revroute_pool_rule = frozen_rule
-    # The rounding step changes pools too; a preparation without it pooled exactly.
-    frozen_resolution = float(selection.get("revroute_pool_resolution", 0.0))
-    given_resolution = float(getattr(arguments, "revroute_pool_resolution", frozen_resolution))
-    if given_resolution != frozen_resolution:
-        raise ValueError(f"revroute_pool_resolution is frozen at {frozen_resolution:g} by the first "
-                         f"run; the update config says {given_resolution:g}")
-    arguments.revroute_pool_resolution = frozen_resolution
-    # The revision offset changes every fit; a preparation without it fitted the target.
-    frozen_offset = bool(selection.get("delphirf_revision_offset", False))
-    given_offset = bool(getattr(arguments, "delphirf_revision_offset", frozen_offset))
-    if given_offset != frozen_offset:
-        raise ValueError(f"delphirf_revision_offset is frozen at {str(frozen_offset).lower()} by the "
-                         f"first run; the update config says {str(given_offset).lower()}")
-    arguments.delphirf_revision_offset = frozen_offset
-    # PIVC changes the Naive DelphiRF fits; a preparation without it used the fixed penalty.
-    frozen_pivc = bool(selection.get("naive_delphirf_pivc", False))
-    given_pivc = bool(getattr(arguments, "naive_delphirf_pivc", frozen_pivc))
-    if given_pivc != frozen_pivc:
-        raise ValueError(f"naive_delphirf_pivc is frozen at {str(frozen_pivc).lower()} by the "
-                         f"first run; the update config says {str(given_pivc).lower()}")
-    arguments.naive_delphirf_pivc = frozen_pivc
     return arguments
+
+
+def _setting_text(value) -> str:
+    """A setting's value as the configs write it: true/false, a number, or a quoted choice."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, float):
+        return f"{value:g}"
+    return f'"{value}"' if isinstance(value, str) else str(value)
 
 
 def command_update(arguments: argparse.Namespace) -> int:
     """Refresh preparation and forecast state from a later archive release."""
-    from ..workflow.run import run_pipeline
+    from ..workflow.pipeline import run_pipeline
     from ..workflow.operational import raw_archive_state
 
     arguments = _load_raw_config(arguments)
@@ -569,7 +501,7 @@ def command_update(arguments: argparse.Namespace) -> int:
     if getattr(arguments, "weekday_groups_source", None):
         spec = replace(spec, weekday_groups_source=arguments.weekday_groups_source)
     config_file = prepare_dataset(
-        spec, prediction_layers=arguments.layers,
+        spec, model_methods=arguments.layers,
         config_path=Path(arguments.out) / f"{spec.name}.json")
     config = load_dataset_config(config_file)
     action = "Updating" if initialized else "Initializing real-time deployment for"
@@ -771,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
             raw_options = {
                 "--archive", "--name", "--out", "--reference-col", "--report-col",
                 "--value-col", "--geo-col", "--no-geo", "--value-type", "--target-lag",
-                "--confirm-target-lag", "--temporal-resolution", "--lag-terms",
+                "--temporal-resolution", "--lag-terms",
                 "--training-days", "--smoothed", "--smoothed-target", "--no-smoothed",
                 "--first-origin-date",
                 "--retrain-days", "--start-date", "--end-date",

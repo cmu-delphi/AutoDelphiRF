@@ -10,7 +10,7 @@ import pytest
 import autodelphirf.pre_diagnosis.diagnosis as diagnosis
 from autodelphirf.core.config import load_dataset_config
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
-from autodelphirf.workflow.run import run_pipeline
+from autodelphirf.workflow.pipeline import run_pipeline
 
 
 def episode(reference, releases):
@@ -80,7 +80,7 @@ def prepared_only_dataset(tmp_path, *, target_lag):
     config = tmp_path / "prepared.json"
     config.write_text(json.dumps({
         "name": "prepared", "prepared_dir": str(prepared), "output_dir": str(tmp_path / "out"),
-        "model_methods": ["baseline_null"], "prediction_layers": ["baseline_null"]}))
+        "model_methods": ["baseline_null"]}))
     return load_dataset_config(config)
 
 

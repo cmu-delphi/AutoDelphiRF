@@ -12,8 +12,8 @@ import pandas as pd
 from .. import __version__
 from ..core.config import load_dataset_config, write_resolved_config
 from ..core.io import pool_assignment_file, read_csv, read_pool_assignments
-from ..workflow.run import run_reliability_and_calibration
-from .reliability import ROUTED_TAUS
+from ..workflow.assessment_pipeline import run_reliability_and_calibration
+from .reliability import QUANTILE_TAUS
 from .reassessment import write_reassessment
 
 
@@ -21,7 +21,7 @@ DATE_COLUMNS = ("cutoff", "reference_date", "report_date", "target_date")
 PIT_COLUMNS = frozenset({
     "method", "fold", "cutoff", "geo_value", "reference_date", "report_date",
     "target_date", "lag", "truth", "genuine_event", "model_available",
-    "has_distribution", *(f"q{tau:g}" for tau in ROUTED_TAUS),
+    "has_distribution", *(f"q{tau:g}" for tau in QUANTILE_TAUS),
 })
 
 
@@ -157,8 +157,8 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
         "event_filter": event_filter,
         "inputs": inputs,
         "rows": {"long": len(long)},
-        "methods": list(config.prediction_layers),
-        "uncertainty_layer": config.uncertainty_layer,
+        "methods": list(config.model_methods),
+        "calibration_assessment": config.calibration_assessment,
     }
     (output / "assessment_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return output

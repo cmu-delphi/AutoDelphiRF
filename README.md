@@ -293,6 +293,17 @@ The per-quantile pools are written to `revroute_pools_by_quantile.csv`;
 `revroute_pools.csv` holds the median's pools, which the pool summaries and
 assessments use.
 
+`"model_methods"` lists the methods to run. The default,
+`["baseline_null", "delphirf"]`, is RevRoute (stage 1 and stage 2 pooling)
+followed by one DelphiRF fit per pool, plus the latest value as a reference.
+Two DelphiRF comparators can be added:
+
+- `"naive_delphirf"`: one DelphiRF fit per location and per lag, for every lag
+  below the target lag (training rows within one day of the lag, DelphiRF's
+  usual `lag_pad`); no pooling across locations or lags.
+- `"global_delphirf"`: one DelphiRF fit per origin over all locations and all
+  lags, with location indicators.
+
 These top-level fields control RevRoute training and forecasting:
 
 - `"genuine_training": true` trains only on genuine events, the rows with a
@@ -314,17 +325,22 @@ These top-level fields control RevRoute training and forecasting:
   setting is always passed to DelphiRF explicitly, and an update keeps the first
   run's. It needs a DelphiRF with `revision_offset`. On NHSN it changed the
   weighted interval score by less than 0.1%.
-- `"naive_delphirf_pivc": true` (default `false`) fits the Naive DelphiRF
-  comparator with PIVC: DelphiRF's pivotal penalty on the extra predictors
+- `"naive_delphirf_extras_penalty"` and
+  `"revroute_delphirf_extras_penalty"` independently select `"fixed"` (the
+  default) or `"pivotal"` for the two DelphiRF methods. Pivotal uses PIVC on
+  the extra predictors
   (`log_delta_value_7dav_lag*`, `W*_issue`; `extras_penalty = "pivotal"`,
   `extras_c = 1.1`, after Belloni and Chernozhukov 2011,
   doi:10.1214/10-AOS827) and clipping of their forecast-time values to the
   training 0.5%/99.5% quantiles (`extras_clip`). With one shared lasso penalty
   these features are effectively unpenalized and single-location fits overfit
-  them; PIVC improved Naive DelphiRF by 4-11% in our checks (NHSN, NSSP, CHNG
-  held-out counties, state ILINet). RevRoute pools are not affected (PIVC did
-  not help pooled fits). It changes results, needs a DelphiRF with
-  `extras_penalty`, and an update keeps the first run's setting.
+  them. PIVC improved Naive DelphiRF by 4-11% in our checks (NHSN, NSSP, CHNG
+  held-out counties, state ILINet); it did not improve RevRoute in those checks,
+  so RevRoute still defaults to `"fixed"`. The setting applies only to the
+  DelphiRF fitting step: RevRoute's pools (stage 1 and stage 2) are built the
+  same either way, and Global DelphiRF always uses `"fixed"`.
+  Either setting changes model fits, needs a DelphiRF with `extras_penalty`, and
+  an update keeps the first run's settings.
 - `"prepare_workers"` (default `1`) prepares that many locations in parallel
   (forked processes; not on Windows). It changes only the runtime: every
   location's triangle is the same as when the locations are prepared in turn.

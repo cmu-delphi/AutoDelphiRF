@@ -129,12 +129,11 @@ def test_one_command_turns_a_raw_archive_into_assessment_tables(tmp_path):
 
 
 @requires_delphirf
-@pytest.mark.parametrize("pool_rule", ["min_rows", "quantile_adaptive"])
-def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_path, pool_rule):
+def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_path):
     """Every release is ingested; intervening ones reuse the deployed model.
 
-    With ``quantile_adaptive`` the pools and the models are quantile-specific, and a
-    retraining origin pools its credibility statistics with the stored ones."""
+    The pools and the models are quantile-specific, and a retraining origin pools its
+    credibility statistics with the stored ones."""
     archive = tmp_path / "archive.csv"
     work = tmp_path / "work"
     raw_config = tmp_path / "dataset.json"
@@ -173,7 +172,6 @@ def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_p
             "first_origin_date": str(initial_as_of.date()), "retrain_days": 30,
         },
         "model_methods": ["baseline_null", "delphirf"],
-        "revroute_pool_rule": pool_rule,
     }, indent=2))
 
     assert cli.main(["update", "--raw-config", str(raw_config),
@@ -237,15 +235,14 @@ def test_returning_user_update_preserves_forecasts_and_advances_deployment(tmp_p
     assert set(first_models).issubset(final_models)
     assert len(final_models) > len(first_models)
 
-    if pool_rule == "quantile_adaptive":
-        by_tau = pd.read_csv(results / "revroute_pools_by_quantile.csv")
-        assert by_tau.cutoff.nunique() == 2 and by_tau.tau.nunique() == 9
-        summary = pd.read_csv(results / "revroute_pool_summary.csv")
-        assert summary.pool_rule.eq("quantile_adaptive").all()
-        assert summary.kappa_origins_pooled.tolist() == [1, 2]  # 30 days apart, 60-day window
-        after_q = after[after.method.eq("delphirf")]
-        quantiles = after_q.filter(regex=r"^q[0-9.]+$").dropna()
-        assert len(quantiles) and (np.diff(quantiles.to_numpy(), axis=1) >= 0).all()
+    by_tau = pd.read_csv(results / "revroute_pools_by_quantile.csv")
+    assert by_tau.cutoff.nunique() == 2 and by_tau.tau.nunique() == 9
+    summary = pd.read_csv(results / "revroute_pool_summary.csv")
+    assert summary.pool_rule.eq("quantile_adaptive").all()
+    assert summary.kappa_origins_pooled.tolist() == [1, 2]  # 30 days apart, 60-day window
+    after_q = after[after.method.eq("delphirf")]
+    quantiles = after_q.filter(regex=r"^q[0-9.]+$").dropna()
+    assert len(quantiles) and (np.diff(quantiles.to_numpy(), axis=1) >= 0).all()
 
     # Repeating the same update is an idempotent no-op.
     unchanged = ledger_path.read_bytes()
@@ -438,5 +435,5 @@ def test_update_keeps_genuine_testing_false_frozen(tmp_path, capsys):
     capsys.readouterr()
     assert cli.main(["update", "--raw-config", str(config),
                      "--as-of-date", str(later_release.date())]) != 0
-    assert "genuine_testing is frozen at False" in capsys.readouterr().err
+    assert "genuine_testing is frozen at false" in capsys.readouterr().err
     assert pd.read_csv(results / "forecast_ledger.csv.gz").shape == after.shape

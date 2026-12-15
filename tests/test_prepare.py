@@ -279,11 +279,11 @@ def test_the_written_config_loads_and_points_at_the_triangle(tmp_path, archive_c
 
     spec = build_spec("mine", archive_csv, tmp_path / "work" / "mine", target_lag=21)
     config_path = write_dataset_config(spec, tmp_path / "work" / "mine.json",
-                                       ("baseline_null", "red"))
+                                       ("baseline_null", "naive_delphirf"))
     config = load_dataset_config(config_path)
     assert config.name == "mine"
     assert config.prepared_dir == spec.output_dir
-    assert config.prediction_layers == ("baseline_null", "red")
+    assert config.model_methods == ("baseline_null", "naive_delphirf")
     # The weekday groups and lag terms live only in preparation.json.
     assert config.revision_profile is None
     assert "revision_profile" not in json.loads(config_path.read_text())
@@ -298,7 +298,7 @@ def test_generated_config_paths_are_relative_so_the_directory_can_be_moved(
     work = tmp_path / "work"
     spec = build_spec("mine", archive_csv, work / "mine", target_lag=21)
     spec.output_dir.mkdir(parents=True)
-    config_path = write_dataset_config(spec, work / "mine.json", ("red",))
+    config_path = write_dataset_config(spec, work / "mine.json", ("naive_delphirf",))
     assert not json.loads(config_path.read_text())["prepared_dir"].startswith("/")
 
     moved = tmp_path / "moved"

@@ -4,10 +4,11 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from autodelphirf.models.fit_spec import training_r_source
 from autodelphirf.core.resources import resource_path
 from autodelphirf.revroute.pooling.geometry import build_task_geometry
 
-SOURCE = resource_path("train_delphirf.R").read_text()
+SOURCE = training_r_source()
 
 
 def fit_one_body() -> str:
@@ -63,7 +64,10 @@ def test_unrepresented_tasks_do_not_add_training_rows_to_their_pool():
 def test_one_origin_r_fit_releases_full_tables_before_model_fitting_and_provenance():
     assert "visible <- all_data" not in SOURCE
     assert "rm(all_data)" in SOURCE
-    assert "rm(genuine_rows)" in SOURCE
+    # The genuine rows screened for constant calendar indicators are local to the screen (freed on return).
+    assert "genuine_rows <- all_data[genuine_event == TRUE]" in SOURCE.split(
+        "constant_calendar_indicators <- function", 1)[1].split("\n}\n", 1)[0]
+    assert "genuine_rows" not in resource_path("train_delphirf.R").read_text()
     assert "w_orig <-" not in SOURCE
     assert "w_key <- copy(" not in SOURCE
     assert "train_data = w_key" in SOURCE
@@ -79,8 +83,8 @@ def test_only_the_thesis_geometry_is_available():
 
 
 def quantile_pool_block() -> str:
-    start = SOURCE.index('if ("RevRoute DelphiRF" %in% requested_methods && quantile_pools) {')
-    return SOURCE[start:SOURCE.index('} else if ("RevRoute DelphiRF" %in% requested_methods) {', start)]
+    start = SOURCE.index("fit_revroute_quantile_pools <- function(fold) {")
+    return SOURCE[start:SOURCE.index("fit_revroute_partition <- function(fold) {", start)]
 
 
 def test_per_quantile_fits_are_keyed_by_learned_members_only():
@@ -91,7 +95,7 @@ def test_per_quantile_fits_are_keyed_by_learned_members_only():
     assert 'paste(keys$learned_key[i], keys$assigned_key[i], sep = "|")' not in block
     assert "specs[[key]]$served[[length(specs[[key]]$served) + 1L]] <- fold_pools[pool == pid" in block
     assert "sp$assigned <- unique(rbindlist(sp$served)[, .(geo_value, lag)])" in block
-    assert "out[[length(out) + 1L]] <- keep_tau(zg, grp$taus)" in block
+    assert "out[[length(out) + 1L]] <<- keep_tau(zg, grp$taus)" in block
 
 
 def test_sparse_fallback_widens_to_every_lag_assigned_to_the_fit():

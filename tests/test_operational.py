@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -123,11 +124,16 @@ def test_forecast_ledger_is_idempotent_and_allows_truth_to_arrive(tmp_path):
 
 
 def test_operational_pooling_preserves_issued_origins(tmp_path, monkeypatch):
+    from autodelphirf.revroute.pooling.bv_pinball import QUANTILE_LEVELS
+    from autodelphirf.revroute.pooling.clustering import SparseTaskGeometry
+
     output = tmp_path / "revroute_pools.csv"
     pd.DataFrame({
-        "fold": [1], "cutoff": ["2026-01-02"], "geo_value": ["a"],
-        "lag": [1], "pool": [17], "threshold": [.2],
-    }).to_csv(output, index=False)
+        "fold": [1] * len(QUANTILE_LEVELS), "cutoff": ["2026-01-02"] * len(QUANTILE_LEVELS),
+        "geo_value": ["a"] * len(QUANTILE_LEVELS), "lag": [1] * len(QUANTILE_LEVELS),
+        "pool": [17] * len(QUANTILE_LEVELS), "threshold": [.2] * len(QUANTILE_LEVELS),
+        "tau": QUANTILE_LEVELS,
+    }).to_csv(tmp_path / "revroute_pools_by_quantile.csv", index=False)
     pd.DataFrame({
         "fold": [1], "cutoff": ["2026-01-02"], "represented_tasks": [1],
     }).to_csv(tmp_path / "revroute_pool_summary.csv", index=False)
@@ -136,24 +142,23 @@ def test_operational_pooling_preserves_issued_origins(tmp_path, monkeypatch):
         "training_days": [30, 30], "target_lag": [28, 28],
         "target_column": ["target", "target"],
     })
-
-    class Geometry:
-        tasks = [("b", 2)]
+    tasks = [("b", 2), ("b", 3)]
+    geometry = SparseTaskGeometry(tasks, np.arange(2.0).reshape(2, 1), [np.zeros(3)] * 2, np.zeros(2))
+    prototypes = SimpleNamespace(rows=[np.arange(5), np.arange(5)])
 
     calls = []
     monkeypatch.setattr(pooling_plan, "rolling_completed_training",
                         lambda prepared, cutoff, days:
                         calls.append(cutoff) or prepared)
     monkeypatch.setattr(pooling_plan, "sparse_task_pooling",
-                        lambda *args, **kwargs: (Geometry(), [3], .4, None, None))
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=0,
-                                  preserve_existing=True, pool_rule="min_rows")
-    saved = pd.read_csv(output)
+                        lambda *args, **kwargs: (geometry, np.array([0, 1]), .4, None, prototypes))
+    monkeypatch.setattr(pooling_plan, "revision_targets",
+                        lambda *args, **kwargs: [np.linspace(0, .1, 5), np.linspace(.2, .3, 5)])
+    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, preserve_existing=True)
+    saved = pd.read_csv(tmp_path / "revroute_pools_by_quantile.csv")
     assert calls == [pd.Timestamp("2026-01-09")]
-    assert saved[["cutoff", "pool"]].to_dict("records") == [
-        {"cutoff": "2026-01-02", "pool": 17},
-        {"cutoff": "2026-01-09", "pool": 3},
-    ]
+    assert saved[saved.cutoff == "2026-01-02"].pool.unique().tolist() == [17]
+    assert sorted(saved.cutoff.unique()) == ["2026-01-02", "2026-01-09"]
 
 
 def test_update_selects_only_latest_applicable_origin(tmp_path):

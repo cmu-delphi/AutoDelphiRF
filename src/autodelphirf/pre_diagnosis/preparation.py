@@ -386,6 +386,17 @@ def retraining_calendar(report_date_min, report_date_max, retrain_days: int,
             "history_days_at_first_origin": int((origins[0] - first_report).days)}
 
 
+def _positive_or_none(name: str, value, default: str) -> float | None:
+    """A finite positive number as a float, or None (``default`` says what None means)."""
+    if value is None:
+        return None
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        raise PreparationError(f"{name} must be a positive number, or null for {default}, "
+                               f"got {value!r}")
+    return float(value)
+
+
 def select_value_columns(value_cols, value_type: str) -> tuple[tuple[str, ...], list[str]]:
     """The value columns DelphiRF's ``data_preprocessing()`` uses, and its warnings, word for word.
 
@@ -461,18 +472,9 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         settings = read_settings(given, RAW_SETTINGS)
     except ValueError as error:
         raise PreparationError(str(error)) from None
-    if log1p_scale is not None:
-        if (isinstance(log1p_scale, bool) or not isinstance(log1p_scale, (int, float))
-                or not math.isfinite(log1p_scale) or log1p_scale <= 0):
-            raise PreparationError("log1p_scale must be a positive number, or null for the "
-                                   f"adaptive scale, got {log1p_scale!r}")
-        log1p_scale = float(log1p_scale)
-    if upper_bound is not None:
-        if (isinstance(upper_bound, bool) or not isinstance(upper_bound, (int, float))
-                or not math.isfinite(upper_bound) or upper_bound <= 0):
-            raise PreparationError("upper_bound must be a positive number, or null for DelphiRF's "
-                                   f"default (1 for two value columns, none for one), got {upper_bound!r}")
-        upper_bound = float(upper_bound)
+    log1p_scale = _positive_or_none("log1p_scale", log1p_scale, "the adaptive scale")
+    upper_bound = _positive_or_none("upper_bound", upper_bound,
+                                    "DelphiRF's default (1 for two value columns, none for one)")
     # value_type selects the value columns, as DelphiRF does: "count" uses the
     # first; "fraction" one column directly, or the first two as numerator and
     # denominator, modelled as num / max(denom, num, 1). Everything downstream

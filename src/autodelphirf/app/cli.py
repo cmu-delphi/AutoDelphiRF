@@ -459,20 +459,14 @@ def _apply_frozen_update_settings(arguments: argparse.Namespace) -> argparse.Nam
             raise ValueError(f"{name} is frozen at {_setting_text(frozen_setting)} by the first run; "
                              f"the update config says {_setting_text(given)}")
         setattr(arguments, name, frozen_setting)
-    # So is the scale a of log1p(x / a) (None: adaptive).
-    if "log1p_scale" in frozen:
-        given = getattr(arguments, "log1p_scale", None)
-        if given is not None and float(given) != frozen["log1p_scale"]:
-            raise ValueError(f"log1p_scale is frozen at {frozen['log1p_scale']} by the first run; "
-                             f"the update config says {given}")
-        arguments.log1p_scale = frozen["log1p_scale"]
-    # And the upper bound of the predictions (None: DelphiRF's default).
-    if "upper_bound" in frozen:
-        given = getattr(arguments, "upper_bound", None)
-        if given is not None and float(given) != frozen["upper_bound"]:
-            raise ValueError(f"upper_bound is frozen at {frozen['upper_bound']} by the first run; "
-                             f"the update config says {given}")
-        arguments.upper_bound = frozen["upper_bound"]
+    # So are the scale a of log1p(x / a) (None: adaptive) and the upper bound (None: DelphiRF's default).
+    for name in ("log1p_scale", "upper_bound"):
+        if name in frozen:
+            given = getattr(arguments, name, None)
+            if given is not None and float(given) != frozen[name]:
+                raise ValueError(f"{name} is frozen at {frozen[name]} by the first run; "
+                                 f"the update config says {given}")
+            setattr(arguments, name, frozen[name])
     return arguments
 
 

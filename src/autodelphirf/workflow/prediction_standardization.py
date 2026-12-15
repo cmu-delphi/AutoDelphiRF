@@ -12,7 +12,7 @@ import pandas as pd
 
 from ..comparators.schema import validate_comparator_file
 from ..core.config import DatasetConfig
-from ..core.defaults import to_reporting_scale
+from ..core.defaults import to_reporting_scale, within_bounds
 from ..core.io import read_csv
 from ..core.log_scale import is_scaled
 from ..core.quantiles import QUANTILE_TAUS
@@ -70,18 +70,10 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
         return to_reporting_scale(values, log1p_scale[rows],
                                   None if upper_bound is None else upper_bound[rows])
 
-    def bounded(values):
-        """Reporting-scale values (DelphiRF's own, supplied as they are) within the same constraints
-        as an inverse here: never negative, and at most each row's upper bound."""
-        values = np.maximum(np.asarray(values, float), 0.0)
-        if upper_bound is not None:
-            bound = upper_bound if values.ndim == 1 else upper_bound[:, None]
-            values = np.where(np.isnan(bound), values, np.minimum(values, bound))
-        return values
-
     truth_working = frame["truth"].to_numpy(float)
     truth_raw = reporting(truth_working)
-    point_raw = reporting(point) if point_raw is None else bounded(point_raw)
+    # Reporting-scale values DelphiRF supplied as they are get the same range as an inverse here.
+    point_raw = reporting(point) if point_raw is None else within_bounds(point_raw, upper_bound)
     # A row keeps its untransformed quantiles unless every one of them is
     # finite, matching the per-case rule: a partial distribution is not
     # back-transformed into a reportable one.
@@ -91,7 +83,7 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
         if complete.any():
             quantiles_raw[complete] = reporting(quantiles[complete], complete)
     else:
-        quantiles_raw = bounded(quantiles_raw)
+        quantiles_raw = within_bounds(quantiles_raw, upper_bound)
     has_distribution = np.isfinite(quantiles_raw).all(axis=1)
     null_working = (frame["Null"].to_numpy(float) if "Null" in frame else truth_working)
     provisional = reporting(null_working)

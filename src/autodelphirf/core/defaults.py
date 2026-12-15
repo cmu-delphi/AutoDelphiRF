@@ -39,14 +39,28 @@ def provisional_column(target_column: str) -> str:
 # agrees. DelphiRF models z = log1p(x / a), where x is the one value column as
 # given (count, proportion or percentage alike) or num / max(denom, num, 1) for
 # two columns, and a is the row's scale (log1p_scale column).
+def within_bounds(values, upper_bound=None):
+    """Reporting-scale ``values`` within the range DelphiRF allows: never negative, and at most
+    ``upper_bound`` where it is set (one number or one per row of ``values``; NaN or None means no
+    bound: DelphiRF sets 1 for a two-column fraction and none for one value column). A missing
+    value stays missing."""
+    import numpy as np
+    values = np.asarray(values, float)
+    bounded = np.maximum(values, 0.0)
+    if upper_bound is not None:
+        bound = np.asarray(upper_bound, float)
+        if bound.ndim == 1 and values.ndim == 2:
+            bound = bound[:, None]
+        bounded = np.where(np.isnan(bound), bounded, np.minimum(bounded, bound))
+    # A missing value stays missing rather than becoming the clamp bound.
+    return np.where(np.isnan(values), np.nan, bounded)
+
+
 def to_reporting_scale(values, log1p_scale, upper_bound=None):
     """Invert DelphiRF's working scale ``z = log1p(x / a)`` as ``a * expm1(z)``.
 
-    ``log1p_scale`` gives ``a``, one number or one per row of ``values``. The
-    result is never negative and at most ``upper_bound`` where it is set (one
-    number or one per row; NaN or None means no bound: DelphiRF sets 1 for a
-    two-column fraction and none for one value column). A missing value stays
-    missing.
+    ``log1p_scale`` gives ``a``, one number or one per row of ``values``; the result is kept
+    within ``upper_bound`` by :func:`within_bounds`.
     """
     import numpy as np
     values = np.asarray(values, float)
@@ -55,14 +69,7 @@ def to_reporting_scale(values, log1p_scale, upper_bound=None):
     shift = np.asarray(log1p_scale, float)
     if shift.ndim == 1 and values.ndim == 2:
         shift = shift[:, None]
-    reporting = np.maximum(shift * np.expm1(values), 0.0)
-    if upper_bound is not None:
-        bound = np.asarray(upper_bound, float)
-        if bound.ndim == 1 and values.ndim == 2:
-            bound = bound[:, None]
-        reporting = np.where(np.isnan(bound), reporting, np.minimum(reporting, bound))
-    # A missing value stays missing rather than becoming the clamp bound.
-    return np.where(np.isnan(values), np.nan, reporting)
+    return within_bounds(shift * np.expm1(values), upper_bound)
 
 
 #: RevRoute's second stage: one partition per quantile level, merging pools only while the

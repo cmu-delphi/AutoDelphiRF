@@ -38,6 +38,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.io import triangle_files
+from ..core.log_scale import released_by
 from ..core.resources import resource_path
 from .fit_spec import BatchInputs, FitSpec
 
@@ -132,10 +133,12 @@ def _scan_file(path: Path, origin: _Origin, genuine_training: bool, genuine_test
                     .where(block.notna().all(axis=1))
     # Two distinct values decide that an indicator varies; the first two of each file are enough.
     values = {c: pd.to_numeric(v, errors="coerce").dropna().unique().tolist()[:2] for c, v in columns.items()}
-    released = genuine & (report <= origin.cutoff).to_numpy()
-    scale_rows = pd.DataFrame({
-        "geo_value": d.loc[released, "geo_value"].astype(str).to_numpy() if has_geo else file_geo,
-        "value_raw": d.loc[released, "value_raw"].to_numpy() if "value_raw" in d else np.nan})
+    if "genuine_event" in d and "value_raw" in d:
+        scale_rows = released_by(d, origin.cutoff)
+        if not has_geo:
+            scale_rows = scale_rows.assign(geo_value=file_geo)
+    else:
+        scale_rows = pd.DataFrame(columns=["geo_value", "value_raw"])
     return tasks, values, scale_rows
 
 

@@ -170,13 +170,13 @@ fit_revroute_quantile_pools <- function(fold) {
   # response, date and fitting-contract columns; remove everything else by reference before the
   # table crosses the fitting boundary.
   fit_params <- unique(unlist(lapply(fit_specs, function(sp) sp$params_list), use.names = FALSE))
-  # geo_value and log1p_scale let DelphiRF check that each location is forecast on
-  # the scale its training rows were transformed with, and record the scales in
-  # the model's fitting contract.
+  # geo_value, log1p_scale and upper_bound let DelphiRF check that each location is
+  # forecast on the scale and bound its training rows were prepared with, and
+  # record them in the model's fitting contract.
   fit_train_columns <- intersect(names(w_key), unique(c(
     "geo_value", "reference_date", "lag", "report_date", "target_date", target_column,
     offset_column, "value_slope_diff", "value_7dav_diff", "target_lag", "ref_7dav_value",
-    "ref_slope_value", "log1p_scale", fit_params)))
+    "ref_slope_value", "log1p_scale", "upper_bound", fit_params)))
   drop_train_columns <- setdiff(names(w_key), fit_train_columns)
   if (length(drop_train_columns)) w_key[, (drop_train_columns) := NULL]
   fit_test_columns <- intersect(names(testing), unique(c(

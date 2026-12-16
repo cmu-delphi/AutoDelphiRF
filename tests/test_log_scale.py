@@ -70,6 +70,12 @@ def test_stored_upper_bounds_are_strictly_numeric_positive_or_missing():
     for bad in ("100", -1, 0, np.inf, True):
         with pytest.raises(ValueError, match="positive finite numbers"):
             parse_stored_upper_bound(pd.Series([bad]), source="test upper_bound")
+    # Whole numeric columns take the vectorized path; the same values are rejected.
+    np.testing.assert_equal(parse_stored_upper_bound(pd.Series([100, np.nan, 1], dtype="Float64")),
+                            [100.0, np.nan, 1.0])
+    for bad in ([1.0, -1.0], [np.nan, 0.0], [2.0, np.inf], [True, False]):
+        with pytest.raises(ValueError, match="positive finite numbers"):
+            parse_stored_upper_bound(pd.Series(bad))
 
 
 def test_scales_at_a_cutoff_use_only_the_releases_reported_by_then():

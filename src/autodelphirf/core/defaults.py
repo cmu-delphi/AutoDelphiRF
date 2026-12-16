@@ -69,6 +69,19 @@ def parse_stored_upper_bound(values, *, source="upper_bound"):
     import numpy as np
     import pandas as pd
 
+    def reject(value):
+        raise ValueError(f"{source} must contain only positive finite numbers or missing values; "
+                         f"got {value!r}")
+
+    # A numeric (non-boolean) column, as every artifact AutoDelphiRF writes is read
+    # back: check it whole rather than value by value.
+    if (isinstance(values, pd.Series) and pd.api.types.is_numeric_dtype(values)
+            and not pd.api.types.is_bool_dtype(values)):
+        parsed = values.to_numpy(dtype=float, na_value=np.nan)
+        bad = ~np.isnan(parsed) & ~(np.isfinite(parsed) & (parsed > 0))
+        if bad.any():
+            reject(values.iloc[int(np.flatnonzero(bad)[0])])
+        return parsed
     raw = np.asarray(values, dtype=object)
     parsed = np.empty(raw.shape, dtype=float)
     for index, value in np.ndenumerate(raw):
@@ -76,9 +89,7 @@ def parse_stored_upper_bound(values, *, source="upper_bound"):
             parsed[index] = np.nan
         elif (isinstance(value, bool) or not isinstance(value, numbers.Real)
               or not math.isfinite(float(value)) or float(value) <= 0):
-            raise ValueError(
-                f"{source} must contain only positive finite numbers or missing values; "
-                f"got {value!r}")
+            reject(value)
         else:
             parsed[index] = float(value)
     return parsed

@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
+from ....core.defaults import parse_genuine_event
+
 # Shared with the reference backend (``revroute.pooling.shared``).
 from ..shared.geometry import (EpisodeSummary, EpisodeSummaryCache, _exact_median, _positive_median,
                              _profile_statistics, _robust_scale, _suffix_medians,
@@ -91,7 +93,8 @@ def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="lo
         return None
     cases = training[(training.lag < target_lag)].copy()
     if train_genuine_events_only and "genuine_event" in cases:
-        cases = cases[cases.genuine_event.fillna(False).astype(bool)]
+        cases = cases[parse_genuine_event(cases.genuine_event,
+                                          source="training genuine_event")]
     cases = cases.dropna(subset=[value_column, target_column]).drop_duplicates(
         ["geo_value", "reference_date", "lag"], keep="last").reset_index(drop=True)
     if cases.empty:

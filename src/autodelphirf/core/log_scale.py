@@ -20,6 +20,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from .defaults import parse_genuine_event
+
 LEVEL_COLUMNS = ("value_raw", "value_7dav", "value_target", "value_target_7dav")
 _LAGGED = re.compile(r"^value_7dav_lag(\d+)$")
 
@@ -44,7 +46,7 @@ def adaptive_log1p_scale(values) -> float:
 def released_by(prepared: pd.DataFrame, cutoff) -> pd.DataFrame:
     """The releases a location's adaptive scale at ``cutoff`` is measured from: its genuine
     releases reported on or before the cutoff (``geo_value``, ``value_raw``)."""
-    genuine = prepared["genuine_event"].fillna(False).astype(bool)
+    genuine = parse_genuine_event(prepared["genuine_event"], source="prepared genuine_event")
     released = genuine & (pd.to_datetime(prepared["report_date"]) <= pd.Timestamp(cutoff))
     return prepared.loc[released, ["geo_value", "value_raw"]]
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..core.defaults import parse_genuine_event
 from ..core.io import read_csv
 
 REQUIRED = {"geo_value", "reference_date", "report_date", "target_date", "lag",
@@ -66,7 +67,7 @@ def revision_profile_parts(prepared: pd.DataFrame) -> dict | str:
     """
     if "report_date" not in prepared or "genuine_event" not in prepared:
         return "unavailable: needs report_date and genuine_event"
-    flags = prepared.genuine_event.fillna(False).astype(bool)
+    flags = parse_genuine_event(prepared.genuine_event, source="prepared genuine_event")
     genuine = prepared[flags]
     names = pd.to_datetime(genuine.report_date).dt.day_name().map({
         "Monday": "Mon", "Tuesday": "Tue", "Wednesday": "Wed",

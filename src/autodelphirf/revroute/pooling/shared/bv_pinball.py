@@ -10,6 +10,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from ....core.defaults import parse_genuine_event
+
 
 #: Quantile levels with their own partition.
 QUANTILE_LEVELS = (0.01, 0.025, 0.1, 0.25, 0.5, 0.75, 0.9, 0.975, 0.99)
@@ -30,7 +32,8 @@ def revision_targets(training: pd.DataFrame, target_lag: int, prototypes, *, tar
         return [y[rows] for rows in prototypes.rows]
     cases = training[training.lag < int(target_lag)].copy()
     if train_genuine_events_only and "genuine_event" in cases:
-        cases = cases[cases.genuine_event.fillna(False).astype(bool)]
+        cases = cases[parse_genuine_event(cases.genuine_event,
+                                          source="training genuine_event")]
     cases = cases.dropna(subset=[value_column, target_column]).drop_duplicates(
         ["geo_value", "reference_date", "lag"], keep="last").reset_index(drop=True)
     y = (cases[target_column] - cases[value_column]).to_numpy(float)

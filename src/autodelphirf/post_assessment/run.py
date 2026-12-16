@@ -11,6 +11,7 @@ import pandas as pd
 
 from .. import __version__
 from ..core.config import load_dataset_config, write_resolved_config
+from ..core.defaults import parse_genuine_event
 from ..core.io import pool_assignment_file, read_csv, read_pool_assignments
 from ..workflow.assessment_pipeline import run_reliability_and_calibration
 from .reliability import QUANTILE_TAUS
@@ -124,9 +125,11 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
         raise ValueError(
             f"--event-filter {event_filter} requires a genuine_event column in predictions")
     if event_filter == "genuine" and "genuine_event" in long:
-        long = long[long.genuine_event.fillna(False).astype(bool)].copy()
+        long = long[parse_genuine_event(long.genuine_event,
+                                       source="prediction genuine_event")].copy()
     if event_filter == "carried" and "genuine_event" in long:
-        long = long[~long.genuine_event.fillna(False).astype(bool)].copy()
+        long = long[~parse_genuine_event(long.genuine_event,
+                                        source="prediction genuine_event")].copy()
     if "truth" in long:
         long = long[long.truth.notna()].copy()
     pools_path = pool_assignment_file(results) if mode != "pit" else None

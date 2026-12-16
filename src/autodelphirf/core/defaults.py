@@ -95,6 +95,25 @@ def parse_stored_upper_bound(values, *, source="upper_bound"):
     return parsed
 
 
+def parse_genuine_event(values, *, source="genuine_event") -> "pd.Series":
+    """Strict Boolean event flags, with missing values treated as false.
+
+    Prepared CSV and Parquet artifacts yield actual Boolean values. Text such
+    as ``"False"`` is rejected instead of inheriting Python's incorrect
+    ``bool("False") is True`` behavior.
+    """
+    import numpy as np
+    import pandas as pd
+
+    series = values if isinstance(values, pd.Series) else pd.Series(values)
+    observed = series[series.notna()]
+    valid = observed.map(lambda value: isinstance(value, (bool, np.bool_)))
+    if not valid.all():
+        value = observed.loc[~valid].iloc[0]
+        raise ValueError(f"{source} must contain only Boolean or missing values; got {value!r}")
+    return series.astype("boolean").fillna(False).astype(bool)
+
+
 def to_reporting_scale(values, log1p_scale, upper_bound=None):
     """Invert DelphiRF's working scale ``z = log1p(x / a)`` as ``a * expm1(z)``.
 

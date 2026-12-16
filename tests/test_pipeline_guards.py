@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from autodelphirf.core.defaults import parse_genuine_event
 from autodelphirf.pre_diagnosis.diagnosis import (diagnose_prepared_data,
                                                   resolve_target_lag)
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
@@ -243,6 +244,14 @@ def test_a_missing_genuine_event_flag_is_treated_as_not_genuine():
     schedule = schedule_frame(test_date=[pd.Timestamp("2024-01-01")],
                               experiment_end_date=[pd.Timestamp("2024-02-01")])
     assert len(build_cases(prepared, schedule, True)) == 2
+
+
+def test_genuine_event_is_strictly_boolean_and_missing_means_false():
+    values = pd.Series([True, False, None, np.bool_(True)], dtype=object)
+    assert parse_genuine_event(values).tolist() == [True, False, False, True]
+    for bad in ("False", "TRUE", 0, 1):
+        with pytest.raises(ValueError, match="only Boolean or missing values"):
+            parse_genuine_event(pd.Series([bad], dtype=object), source="test genuine_event")
 
 
 def test_a_triangle_without_a_genuine_event_column_is_rejected():

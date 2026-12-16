@@ -13,7 +13,7 @@ import pandas as pd
 
 from ..core.config import DatasetConfig
 from ..core.context import full_context_columns
-from ..core.defaults import provisional_column
+from ..core.defaults import parse_genuine_event, provisional_column
 from ..core.log_scale import is_scaled, rescale_at_cutoff
 from ..pre_diagnosis.diagnosis import resolve_target_lag
 
@@ -23,11 +23,6 @@ KEYS = ["fold", "cutoff", "geo_value", "reference_date", "report_date", "target_
 #: ``merge_asof`` refuses to match an int64 key against a float64 one, and a
 #: lag is conceptually a whole number of days either way.
 INTEGER_COLUMNS = ("lag", "target_lag")
-
-
-def _genuine_event_mask(values: pd.Series) -> pd.Series:
-    """Boolean genuine-event values with missing entries treated as false."""
-    return values.astype("boolean").fillna(False).astype(bool)
 
 
 def build_cases(prepared: pd.DataFrame, schedule: pd.DataFrame,
@@ -65,7 +60,8 @@ def build_cases(prepared: pd.DataFrame, schedule: pd.DataFrame,
         visible = prepared[prepared.report_date.ge(cutoff) & prepared.report_date.lt(end)].copy()
         visible = rescale_at_cutoff(visible, prepared, cutoff)
         if genuine_only:
-            visible = visible[_genuine_event_mask(visible.genuine_event)]
+            visible = visible[parse_genuine_event(visible.genuine_event,
+                                                  source="prepared genuine_event")]
         provisional = provisional_column(target)
         visible = visible[visible.log_value_7dav.notna() & visible[provisional].notna()].copy()
         if pd.notna(item.get("target_lag")):
@@ -77,7 +73,8 @@ def build_cases(prepared: pd.DataFrame, schedule: pd.DataFrame,
         visible["Null"] = visible[provisional].astype(float)
         # Whether a release was actually reported at this lag (False for a value
         # carried forward by the grid), so evaluation can always be split by it.
-        visible["genuine_event"] = _genuine_event_mask(visible.genuine_event)
+        visible["genuine_event"] = parse_genuine_event(
+            visible.genuine_event, source="prepared genuine_event")
         rows.append(visible[columns])
     if not rows:
         return pd.DataFrame(columns=columns)
@@ -88,7 +85,8 @@ def genuine_event_rows(frame: pd.DataFrame) -> pd.DataFrame:
     """Return genuine forecast events and require explicit event provenance."""
     if "genuine_event" not in frame:
         raise ValueError("genuine-event assessment requires a genuine_event column")
-    return frame[_genuine_event_mask(frame.genuine_event)].copy()
+    return frame[parse_genuine_event(frame.genuine_event,
+                                    source="forecast genuine_event")].copy()
 
 
 def normalize_lag_dtypes(prepared: pd.DataFrame) -> pd.DataFrame:

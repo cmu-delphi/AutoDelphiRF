@@ -397,7 +397,13 @@ def _positive_or_none(name: str, value, default: str) -> float | None:
     return float(value)
 
 
-def select_value_columns(value_cols, value_type: str) -> tuple[tuple[str, ...], list[str]]:
+def _r_format(value: float) -> str:
+    """A number to 7 significant digits, as R's ``format()`` prints usual bounds (100, 1, 0.5)."""
+    return f"{value:.7g}"
+
+
+def select_value_columns(value_cols, value_type: str,
+                         upper_bound: float | None = None) -> tuple[tuple[str, ...], list[str]]:
     """The value columns DelphiRF's ``data_preprocessing()`` uses, and its warnings, word for word.
 
     ``"count"`` uses the first column. ``"fraction"`` uses one column directly
@@ -418,8 +424,10 @@ def select_value_columns(value_cols, value_type: str) -> tuple[tuple[str, ...], 
         messages.append('value_type = "fraction" uses only the first two value_col entries.')
         value_cols = value_cols[:2]
     if len(value_cols) == 1:
-        messages.append("A one-column fraction is used directly as the supplied ratio or "
-                        "percentage; it is not rescaled or bounded.")
+        lead = "A one-column fraction is used directly as the supplied ratio or percentage; "
+        messages.append(lead + ("it is not rescaled or bounded." if upper_bound is None else
+                                f"it is not rescaled, and values above upper_bound = "
+                                f"{_r_format(upper_bound)} are capped."))
     else:
         messages.append(f'For value_type = "fraction", "{value_cols[0]}" is the numerator and '
                         f'"{value_cols[1]}" is the denominator.')
@@ -479,7 +487,7 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
     # first; "fraction" one column directly, or the first two as numerator and
     # denominator, modelled as num / max(denom, num, 1). Everything downstream
     # (cleaning, diagnosis, the triangle) sees only the selected columns.
-    value_cols, messages = select_value_columns(value_cols, value_type)
+    value_cols, messages = select_value_columns(value_cols, value_type, upper_bound)
     for message in messages:
         warnings.warn(message, UserWarning, stacklevel=2)
     if (start_date is None) != (end_date is None):

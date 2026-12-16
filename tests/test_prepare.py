@@ -105,6 +105,13 @@ def test_value_type_selects_the_value_columns_as_delphirf_does(tmp_path, archive
     assert rate.value_cols == ("value",)
     assert messages == ["A one-column fraction is used directly as the supplied ratio or "
                         "percentage; it is not rescaled or bounded."]
+    # With a bound, the warning says values above it are capped (DelphiRF's wording).
+    rate, messages = _value_column_warnings(lambda: build_spec(
+        "d", archive, tmp_path / "out", value_type="fraction", value_cols=("value",),
+        target_lag=21, upper_bound=100))
+    assert messages == ["A one-column fraction is used directly as the supplied ratio or "
+                        "percentage; it is not rescaled, and values above upper_bound = 100 "
+                        "are capped."]
 
 
 def test_unknown_value_type_is_rejected(tmp_path, archive_csv):

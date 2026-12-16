@@ -11,21 +11,16 @@ from .core.io import load_prepared_triangles, triangle_files
 from .pre_diagnosis.preparation import (PreparationError, PreparationSpec, build_spec,
                                         prepare_dataset)
 from .core.resources import load_resource, resource_path
-from .core.defaults import (CALIBRATION_DEFAULTS, EVALUATION_DEFAULTS, ROUTING_DEFAULTS,
-                            VERSION)
-from .comparators.red_prediction import replay
+from .core.defaults import CALIBRATION_DEFAULTS, EVALUATION_DEFAULTS, VERSION
 from .post_assessment.inference import bootstrap, primary_comparison_pairs
 from .post_assessment.scoring import wis
-from .comparators.red import ROUTED_TAUS, weighted_median, weighted_quantiles
+from .core.quantiles import QUANTILE_TAUS
 from .core.registry import PREDICTION_LAYERS, register_prediction_layer
 from .core.context import attach_issued_context
 from .revroute.pooling.plan import learn_task_pools
 from .workflow.methods import train_requested_delphirf as train_delphirf
 from .models.registry import DELPHIRF_METHODS, MODEL_METHODS
 from .models.revroute_delphirf import PRIMARY_METHOD_ID
-from .comparators.red_routing import (FEATURE, attach_revision_progress,
-                                      build_curve_routing, compute_weights,
-                                      robust_mad_scale)
 from .core.history import rolling_completed_training
 
 __all__ = [
@@ -36,13 +31,11 @@ __all__ = [
     "PreparationError", "PreparationSpec", "build_spec", "prepare_dataset",
     "load_resource", "resource_path",
     "PREDICTION_LAYERS", "register_prediction_layer",
-    "VERSION", "ROUTING_DEFAULTS", "learn_task_pools", "DELPHIRF_METHODS",
+    "VERSION", "learn_task_pools", "DELPHIRF_METHODS",
     "MODEL_METHODS", "PRIMARY_METHOD_ID", "train_delphirf",
     "CALIBRATION_DEFAULTS", "EVALUATION_DEFAULTS",
-    "replay", "wis", "ROUTED_TAUS", "weighted_quantiles", "weighted_median",
-    "attach_issued_context", "attach_revision_progress",
-    "build_curve_routing", "compute_weights",
-    "robust_mad_scale", "rolling_completed_training", "FEATURE",
+    "wis", "QUANTILE_TAUS",
+    "attach_issued_context", "rolling_completed_training",
     "calibration_stratum", "calibrate", "prospective_calibration",
     "add_interval_columns",
     "bootstrap", "primary_comparison_pairs",

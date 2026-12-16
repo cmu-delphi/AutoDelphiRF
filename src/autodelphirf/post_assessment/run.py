@@ -11,9 +11,10 @@ import pandas as pd
 
 from .. import __version__
 from ..core.config import load_dataset_config, write_resolved_config
+from ..core.defaults import parse_genuine_event
 from ..core.io import pool_assignment_file, read_csv, read_pool_assignments
-from ..workflow.run import run_reliability_and_calibration
-from .reliability import ROUTED_TAUS
+from ..workflow.assessment_pipeline import run_reliability_and_calibration
+from .reliability import QUANTILE_TAUS
 from .reassessment import write_reassessment
 
 
@@ -21,7 +22,7 @@ DATE_COLUMNS = ("cutoff", "reference_date", "report_date", "target_date")
 PIT_COLUMNS = frozenset({
     "method", "fold", "cutoff", "geo_value", "reference_date", "report_date",
     "target_date", "lag", "truth", "genuine_event", "model_available",
-    "has_distribution", *(f"q{tau:g}" for tau in ROUTED_TAUS),
+    "has_distribution", *(f"q{tau:g}" for tau in QUANTILE_TAUS),
 })
 
 
@@ -110,7 +111,7 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
             "model_fitting_performed": False, "assessment_mode": mode,
             "event_filter": event_filter, "inputs": inputs,
             "rows": {"long": len(forecasts)},
-            "methods": ["delphirf"], "working_scale": config.working_scale,
+            "methods": ["delphirf"],
             "horizon_days": 14, "bootstrap_resamples": 1000,
             "reassessment": summary,
         }
@@ -124,9 +125,11 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
         raise ValueError(
             f"--event-filter {event_filter} requires a genuine_event column in predictions")
     if event_filter == "genuine" and "genuine_event" in long:
-        long = long[long.genuine_event.fillna(False).astype(bool)].copy()
+        long = long[parse_genuine_event(long.genuine_event,
+                                       source="prediction genuine_event")].copy()
     if event_filter == "carried" and "genuine_event" in long:
-        long = long[~long.genuine_event.fillna(False).astype(bool)].copy()
+        long = long[~parse_genuine_event(long.genuine_event,
+                                        source="prediction genuine_event")].copy()
     if "truth" in long:
         long = long[long.truth.notna()].copy()
     pools_path = pool_assignment_file(results) if mode != "pit" else None
@@ -157,9 +160,8 @@ def assess_results(results_dir: Path, output_dir: Path | None = None, *,
         "event_filter": event_filter,
         "inputs": inputs,
         "rows": {"long": len(long)},
-        "methods": list(config.prediction_layers),
-        "working_scale": config.working_scale,
-        "uncertainty_layer": config.uncertainty_layer,
+        "methods": list(config.model_methods),
+        "calibration_assessment": config.calibration_assessment,
     }
     (output / "assessment_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return output

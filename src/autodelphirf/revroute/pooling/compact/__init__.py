@@ -1,6 +1,8 @@
-"""``compact_exact`` pooling backend: the reference RevRoute pooling (``revroute.pooling``), the same
-pools from less memory. Opt in with AUTODELPHIRF_POOL_BACKEND=compact_exact; the reference stays the
-default. Every function here reproduces the reference's values bit for bit (see tests/test_compact_*):
+"""``compact_exact`` pooling backend: the same pools as the reference backend (``revroute.pooling``) from
+less memory. Opt in with AUTODELPHIRF_POOL_BACKEND=compact_exact; the reference stays the default. Both
+backends build on ``revroute.pooling.shared`` (the algorithm contract and its pure computations); this
+package imports no reference module, and keeps only its own data structures, memory management and
+execution strategy. Its pools are checked against the reference's bit for bit (tests/test_compact_*):
 
 * implicit lag-group neighbourhoods (``clustering.LagNeighbours``) instead of explicit N_0 lists;
 * task references built on demand from integer group counts (``ExactPinballRisk.task_reference``);

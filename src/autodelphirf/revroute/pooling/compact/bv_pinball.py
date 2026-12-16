@@ -1,7 +1,7 @@
 """BV-Pinball-Q: quantile-specific bias--variance pooling after RevRoute's similarity stage.
 
-Replaces the fixed minimum pool size (``enforce_minimum_pool_rows``) with one partition per quantile
-level. The method uses one similarity structure and one loss:
+Builds one partition per quantile
+level (it replaced the earlier fixed minimum pool size). The method uses one similarity structure and one loss:
 
 * Who may share: the structural neighbours ``N_0`` (same lag in other locations, adjacent observed lags
   in the same location) and the stage-1 similarity pools, which are the starting partition.
@@ -28,30 +28,25 @@ the pools are bit-identical to it.
 """
 from __future__ import annotations
 
-from .. import bv_pinball as _ref
 from .settings import (DEFAULT_INITIATOR_EPISODES, stage2_initiator_episodes, stage2_prune,  # noqa: F401
-                       stage2_prune_check, stage2_state_dir)   # definitions identical to the reference module are taken from it
+                       stage2_prune_check, stage2_state_dir)
 import heapq
 import multiprocessing as mp
 
 import numpy as np
 import pandas as pd
 
-#: Quantile levels with their own partition.
-QUANTILE_LEVELS = _ref.QUANTILE_LEVELS
+# Shared with the reference backend (``revroute.pooling.shared``).
+from ..shared.bv_pinball import (warm_compiled_scoring, _delta_batch_dense, exact_delta_batch, _exact_delta_batch_numpy,
+                               exact_own_risk, _law_on, _own_risk_dense, pooled_kappa,
+                               QUANTILE_LEVELS, revision_targets, _risk_at, _risk_at_dense,
+                               round_targets, _running, _suggest_numba, _support_dense)  # noqa: F401
 
 
 def _lag_neighbours(nbrs):
     """``nbrs`` when it is the implicit lag-group neighbourhood (``clustering.LagNeighbours``)."""
     from .clustering import LagNeighbours
     return nbrs if isinstance(nbrs, LagNeighbours) else None
-
-
-# ------------------------------------------------------------------------------------- revision targets
-revision_targets = _ref.revision_targets
-
-
-round_targets = _ref.round_targets
 
 
 # ------------------------------------------------------------------------------- credibility kappa
@@ -173,9 +168,6 @@ def cdf_credibility(ys, nbrs, block=None, max_cells=500_000, groups=None):
     return kappa, {"W": W, "H_raw": H_raw, "H": H, "kappa": float(kappa), "grid": G,
                    "tasks_used": int(ok.sum()), "within_df": float(den_two),
                    "estimable": h_estimable}
-
-
-pooled_kappa = _ref.pooled_kappa
 
 
 # --------------------------------------------------------------------------------- exact-risk model
@@ -346,21 +338,6 @@ class ExactPinballRisk:
         return self._bound_cache[key]
 
 
-_running = _ref._running
-
-
-_law_on = _ref._law_on
-
-
-_risk_at = _ref._risk_at
-
-
-exact_own_risk = _ref.exact_own_risk
-
-
-exact_delta_batch = _ref.exact_delta_batch
-
-
 #: Skip the exact score of candidates that provably cannot change the greedy selection (Delta >= 0, or
 #: dominated by an earlier candidate's upper bound): see ``BoundScorer``, ``_needs_exact`` and ``settings``.
 #: ``PRUNE_CHECK`` also scores every pruned pair exactly and asserts.
@@ -430,22 +407,6 @@ def _needs_exact(lower, upper, exact_known):
     bound = np.minimum(np.minimum.accumulate(shifted), 0.0)
     skip = lower >= bound
     return ~skip & ~exact_known, skip
-
-
-_exact_delta_batch_numpy = _ref._exact_delta_batch_numpy
-
-
-# ----------------------------------------------------- dense representation (small grids)
-_support_dense = _ref._support_dense
-
-
-_risk_at_dense = _ref._risk_at_dense
-
-
-_own_risk_dense = _ref._own_risk_dense
-
-
-_delta_batch_dense = _ref._delta_batch_dense
 
 
 # ------------------------------------------------------------------------------------------ greedy
@@ -762,18 +723,11 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
 
 
 _JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator, mapped files) shared with forked workers
-_suggest_numba = _ref._suggest_numba
 
 
 def _warm_compiled_scoring():
-    """Compile the numba merge-scoring kernels (and run the betainc self-check) in this process, on a
-    throwaway two-task model, so forked workers inherit them instead of each compiling its own. The
-    kernels with scipy's function pointer cannot be cached on disk. No effect on any result."""
-    ys = [np.array([0.0, 1.0, 2.0]), np.array([0.5, 1.5, 2.5, 3.5])]
-    model = ExactPinballRisk(ys, [np.array([1]), np.array([0])], 1.0, representation="sparse")
-    if model.numba:
-        a, b = model.init_state(np.array([0])), model.init_state(np.array([1]))
-        exact_delta_batch(model, a, [b], 0.5)
+    """``shared.bv_pinball.warm_compiled_scoring`` with this backend's ``ExactPinballRisk``."""
+    warm_compiled_scoring(ExactPinballRisk)
 
 
 def _one_quantile(tau):
@@ -828,4 +782,5 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     return {float(t): r for t, r in zip(taus, results)}
 
 
-__all__ = _ref.__all__
+__all__ = ["QUANTILE_LEVELS", "ExactPinballRisk", "quantile_adaptive_partitions", "cdf_credibility", "round_targets",
+           "exact_delta_batch", "greedy_merge", "pooled_kappa", "revision_targets"]

@@ -20,6 +20,10 @@ def full_context_columns(frame) -> tuple[list[str], list[str]]:
 def attach_issued_context(cases: pd.DataFrame, prepared: pd.DataFrame) -> pd.DataFrame:
     keys = ["geo_value", "reference_date", "report_date", "lag"]
     numeric, categorical = full_context_columns(prepared)
+    if "log1p_scale" in cases:
+        # Cases on the log1p(x / a) scale already carry their numeric context on
+        # the scale of their cutoff (build_cases); the triangle's would not be.
+        numeric = [c for c in numeric if c not in cases]
     allowed = numeric + categorical
     state = prepared[keys + allowed].drop_duplicates(keys, keep="last")
     return cases.drop(columns=allowed, errors="ignore").merge(

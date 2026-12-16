@@ -1,0 +1,191 @@
+"""RevRoute pooling: the shared contract (``revroute.pooling.shared``), each backend against it, and the
+two backends against each other. File-level equivalence of the backends end to end:
+``test_compact_exact_pooling.test_learn_task_pools_files_equal_the_reference``."""
+import ast
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import autodelphirf.revroute.pooling as pooling
+from autodelphirf.revroute.pooling import bv_pinball as ref_bv, clustering as ref_cl, geometry as ref_geo
+from autodelphirf.revroute.pooling import plan as ref_plan
+from autodelphirf.revroute.pooling.compact import bv_pinball as cmp_bv, clustering as cmp_cl
+from autodelphirf.revroute.pooling.compact import geometry as cmp_geo, plan as cmp_plan
+from autodelphirf.revroute.pooling.compact.chunks import PreparedChunks
+from autodelphirf.revroute.pooling.shared import bv_pinball as sh_bv, clustering as sh_cl
+from autodelphirf.revroute.pooling.shared import geometry as sh_geo, plan as sh_plan
+
+ROOT = Path(pooling.__file__).parent
+TARGET_LAG = 8
+
+
+def _imports(path: Path) -> set[str]:
+    """Pooling modules a source file imports (relative imports resolved within the package)."""
+    package = path.parent.relative_to(ROOT).parts
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            base = list(package[:len(package) - (node.level - 1)]) if node.level > 1 else list(package)
+            if node.level - 1 > len(package):
+                continue      # above revroute.pooling: autodelphirf.core and friends
+            target = base + (node.module.split(".") if node.module else [])
+            if node.module is None:     # ``from . import x``: x is a module
+                found.update(".".join(target + [a.name]) for a in node.names)
+            elif (ROOT.joinpath(*target).is_dir() and
+                  all((ROOT.joinpath(*target) / f"{a.name}.py").exists() for a in node.names)):
+                found.update(".".join(target + [a.name]) for a in node.names)   # ``from .pkg import mod``
+            else:
+                found.add(".".join(target))
+    return found
+
+
+# ------------------------------------------------------------------------------- shared contract
+def test_shared_imports_neither_backend():
+    for path in (ROOT / "shared").glob("*.py"):
+        for module in _imports(path):
+            assert module.startswith("shared"), (path.name, module)
+
+
+def test_compact_imports_no_reference_module():
+    for path in (ROOT / "compact").glob("*.py"):
+        for module in _imports(path):
+            assert module.startswith(("compact", "shared")), (path.name, module)
+
+
+def test_the_reference_reaches_compact_only_through_the_public_dispatch():
+    for path in ROOT.glob("*.py"):
+        compact_imports = [m for m in _imports(path) if m.startswith("compact")]
+        if path.name == "plan.py":
+            assert compact_imports == ["compact.plan"]
+        else:
+            assert compact_imports == [], path.name
+
+
+@pytest.mark.parametrize("names, modules", [
+    (["EpisodeSummaryCache", "_robust_scale", "_summarize_episode"], (ref_geo, cmp_geo, sh_geo)),
+    (["SparseTaskGeometry", "structural_candidates", "cross_location_valley_search", "_dense_complete_linkage",
+      "_equal_value_complete_linkage", "DENSE_LINKAGE_MAX_TASKS"], (ref_cl, cmp_cl, sh_cl)),
+    (["QUANTILE_LEVELS", "revision_targets", "round_targets", "pooled_kappa", "exact_delta_batch",
+      "exact_own_risk"], (ref_bv, cmp_bv, sh_bv)),
+])
+def test_both_backends_use_the_shared_objects(names, modules):
+    for name in names:
+        assert len({id(getattr(m, name)) for m in modules}) == 1, name
+
+
+def test_pool_backend_validation(monkeypatch):
+    monkeypatch.delenv("AUTODELPHIRF_POOL_BACKEND", raising=False)
+    assert sh_plan.pool_backend() == "reference"
+    monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", "compact_exact")
+    assert sh_plan.pool_backend() == "compact_exact"
+    monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", "other")
+    with pytest.raises(ValueError, match="'reference' or 'compact_exact'"):
+        sh_plan.pool_backend()
+
+
+def _schedule(origins, days=20):
+    return pd.DataFrame({"test_date": pd.to_datetime(origins), "target_lag": TARGET_LAG, "training_days": days,
+                         "testing_days": 7, "target_column": "log_value_target_7dav"})
+
+
+def test_learn_pools_runs_any_backend_and_passes_its_extras(tmp_path):
+    """A fake backend: one location, two lags. ``learn_pools`` skips an origin without pools, passes the
+    backend's partition options, and writes its summary fields after the credibility fields."""
+    seen = []
+
+    def stage1(prepared, item, cutoff, workers, cache):
+        if cutoff == pd.Timestamp("2021-01-08"):
+            return None
+        ys = [np.array([0.0, 0.1, 0.2]), np.array([0.05, 0.3])]
+        return sh_plan.OriginPools(tasks=[("a", 0), ("a", 1)], labels=np.array([0, 1]), threshold=0.5, ys=ys,
+                                   nbrs=[np.array([1]), np.array([0])], lag_groups=np.array([0, 1]),
+                                   partition_options={"flag": cutoff.day}, summary={"backend_note": 7.0})
+
+    def partitions(labels, ys, nbrs, kappa, *, workers, flag):
+        seen.append(flag)
+        return {tau: (np.asarray(labels), {}) for tau in sh_bv.QUANTILE_LEVELS}
+
+    backend = sh_plan.PoolingBackend(stage1=stage1, credibility=ref_bv.cdf_credibility, partitions=partitions)
+    sh_plan.learn_pools(None, _schedule(["2021-01-08", "2021-01-15"]), tmp_path / "revroute_pools.csv", backend)
+    assert seen == [15]
+    pools = pd.read_csv(tmp_path / sh_plan.QUANTILE_POOLS_FILE)
+    assert pools.fold.unique().tolist() == [2] and sorted(pools.tau.unique()) == list(sh_bv.QUANTILE_LEVELS)
+    assert list(pools.columns) == ["fold", "cutoff", "geo_value", "lag", "pool", "threshold", "tau"]
+    summary = pd.read_csv(tmp_path / "revroute_pool_summary.csv")
+    columns = list(summary.columns)
+    assert columns.index("backend_note") == columns.index("kappa_full_borrowing") + 1
+    assert summary.pool_rule.tolist() == ["quantile_adaptive"]
+
+
+# ------------------------------------------------------------------------- each backend, and both
+def _triangle(seed=3, n_geo=6, days=45):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for g in range(n_geo):
+        for d in pd.date_range("2021-01-01", periods=days):
+            final = rng.normal(1.0, 0.3)
+            for lag in range(TARGET_LAG + 2):
+                rows.append({"geo_value": f"{g:05d}", "reference_date": d, "report_date": d + pd.Timedelta(days=lag),
+                             "lag": lag, "log_value_7dav": final - rng.exponential(0.2) * np.exp(-lag / 3),
+                             "log_value_target_7dav": final, "target_date": d + pd.Timedelta(days=TARGET_LAG),
+                             "genuine_event": bool(rng.random() > 0.2)})
+    return pd.DataFrame(rows)
+
+
+def _item(origin="2021-02-05"):
+    return next(_schedule([origin]).itertuples(index=False)), pd.Timestamp(origin)
+
+
+def test_reference_stage1_gives_explicit_structural_candidates():
+    item, cutoff = _item()
+    origin = ref_plan._reference_stage1(_triangle(), item, cutoff, 1, ref_geo.EpisodeSummaryCache())
+    assert isinstance(origin, sh_plan.OriginPools) and origin.partition_options == {} and origin.summary == {}
+    assert all(isinstance(n, np.ndarray) for n in origin.nbrs)
+    assert len(origin.tasks) == len(origin.labels) == len(origin.ys) == len(origin.nbrs) == len(origin.lag_groups)
+
+
+def test_compact_stage1_gives_implicit_candidates_and_its_options(monkeypatch):
+    monkeypatch.delenv("AUTODELPHIRF_STAGE2_SELECTIVE", raising=False)
+    item, cutoff = _item()
+    origin = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    assert isinstance(origin.nbrs, cmp_cl.LagNeighbours)
+    assert origin.partition_options == {"initiator": None} and origin.summary == {}
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_the_backends_give_the_same_stage1(tmp_path, chunked):
+    frame = _triangle()
+    item, cutoff = _item()
+    want = ref_plan._reference_stage1(frame, item, cutoff, 1, ref_geo.EpisodeSummaryCache())
+    prepared = frame
+    if chunked:
+        for geo_value, rows in frame.groupby("geo_value"):
+            rows.to_csv(tmp_path / f"{geo_value}.csv.gz", index=False)
+
+        def transform(f):
+            for c in ("reference_date", "report_date", "target_date"):
+                f[c] = pd.to_datetime(f[c])
+            return f
+        prepared = PreparedChunks(tmp_path, files_per_chunk=2, transform=transform)
+    got = cmp_plan._compact_stage1(prepared, item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    assert got.tasks == want.tasks
+    assert np.isclose(got.threshold, want.threshold, rtol=1e-12, atol=1e-12)
+    assert np.array_equal(got.labels, want.labels) and np.array_equal(got.lag_groups, want.lag_groups)
+    for a, b in zip(got.ys, want.ys):
+        np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+    for u in range(len(want.nbrs)):
+        assert np.array_equal(got.nbrs[u], want.nbrs[u])
+
+
+def test_the_public_entry_dispatches_by_backend(tmp_path, monkeypatch):
+    frame = _triangle()
+    schedule = _schedule(["2021-02-05", "2021-02-12"])
+    files = {}
+    for backend in ("reference", "compact_exact"):
+        monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", backend)
+        out = tmp_path / backend; out.mkdir()
+        ref_plan.learn_task_pools(frame, schedule, out / "revroute_pools.csv")
+        files[backend] = [(out / f).read_bytes() for f in (sh_plan.QUANTILE_POOLS_FILE, "revroute_pool_summary.csv")]
+    assert files["reference"] == files["compact_exact"]

@@ -15,7 +15,6 @@
   "value_type": "fraction",
   "preprocessing": {
     "target_lag": 60,
-    "confirm_target_lag": true,
     "temporal_resolution": "daily",
     "lag_terms": [1, 7],
     "training_days": 180,
@@ -36,7 +35,6 @@
   },
   "genuine_training": true,
   "genuine_testing": true,
-  "revroute_min_pool_rows": 200,
   "model_methods": [
     "baseline_null",
     "delphirf"

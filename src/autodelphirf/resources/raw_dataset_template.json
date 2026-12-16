@@ -17,6 +17,8 @@
     "temporal_resolution": null,
     "lag_terms": null,
     "training_days": null,
+    "log1p_scale": null,
+    "upper_bound": null,
     "smoothed": null,
     "smoothed_target": null,
     "weekday_groups": null,
@@ -31,8 +33,6 @@
   },
   "genuine_training": true,
   "genuine_testing": true,
-  "revroute_min_pool_rows": 200,
-  "revroute_pool_rule": "quantile_adaptive",
   "model_methods": [
     "baseline_null",
     "delphirf"

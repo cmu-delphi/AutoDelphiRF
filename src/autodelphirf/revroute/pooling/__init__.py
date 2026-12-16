@@ -1,4 +1,7 @@
-"""RevRoute task geometry, clustering, and pooling plans."""
+"""RevRoute task geometry, clustering, and pooling plans: the reference backend.
+
+Shared contract and pure computations: ``shared``; the memory-lean backend: ``compact``.
+"""
 
 from .clustering import sparse_task_pooling
 from .geometry import build_task_geometry

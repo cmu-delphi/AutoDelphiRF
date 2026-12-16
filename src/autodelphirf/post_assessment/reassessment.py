@@ -43,6 +43,8 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
+from ..core.defaults import parse_genuine_event
+
 __all__ = ["reassess", "age_counts", "evaluate_by_age", "average_precision",
            "run_reassessment", "write_reassessment"]
 
@@ -342,7 +344,8 @@ def run_reassessment(forecasts: pd.DataFrame, *, method: str = "delphirf",
     if missing:
         raise ValueError(f"reassessment forecasts missing columns: {sorted(missing)}")
     f = forecasts[(forecasts.method == method) &
-                  forecasts.genuine_event.fillna(False).astype(bool) &
+                  parse_genuine_event(forecasts.genuine_event,
+                                      source="forecast genuine_event") &
                   forecasts.model_available.fillna(False).astype(bool)].copy()
     if release_dates is not None:
         dates = pd.to_datetime(pd.Index(release_dates)).unique()

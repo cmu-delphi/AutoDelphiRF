@@ -42,13 +42,20 @@ preprocess <- DelphiRF::data_preprocessing
 # revision_start_lag: revision magnitudes are measured from the initial report
 # (l_min, Ch. 2), not from the lag-0 row that grid completion fills in.
 required_arguments <- c("ref_lag", "lagged_term_list", "value_type", "temporal_resol",
-                        "smoothed", "revision_start_lag", "real_reference_dates_only")
+                        "smoothed", "revision_start_lag", "real_reference_dates_only",
+                        "log1p_scale")
 missing_arguments <- setdiff(required_arguments, names(formals(preprocess)))
 if (length(missing_arguments) > 0) {
   stop("the available DelphiRF::data_preprocessing() does not accept: ",
        paste(missing_arguments, collapse = ", "),
        ". This is an older DelphiRF than AutoDelphiRF requires; install DelphiRF's main branch: ",
        "remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
+}
+
+# An upper bound on the predictions (preprocessing.upper_bound) needs a DelphiRF that takes it.
+if (!is.null(spec$upper_bound) && !("upper_bound" %in% names(formals(preprocess)))) {
+  stop("preprocessing.upper_bound needs a DelphiRF whose data_preprocessing() takes upper_bound; ",
+       "install DelphiRF's main branch: remotes::install_github('cmu-delphi/DelphiRF').", call. = FALSE)
 }
 
 normalize_weekly <- NULL
@@ -338,12 +345,26 @@ prepare_location <- function(i) {
   }
 
   prepared <- tryCatch(
-    do.call(preprocess, c(list(
+    # DelphiRF's value-column warnings (which columns value_type uses) are given
+    # once by Python (preparation.select_value_columns), not once per location here.
+    withCallingHandlers(do.call(preprocess, c(list(
       raw, value_col = value_cols, refd_col = reference_col, lag_col = "lag",
       ref_lag = spec$ref_lag, lagged_term_list = as.numeric(spec$lag_terms),
       value_type = spec$value_type, temporal_resol = spec$temporal_resol,
       smoothed = spec$smoothed,
-      target_as_of_date = max_report, real_reference_dates_only = TRUE))),
+      # NULL (adaptive) or a fixed scale a of z = log1p(x / a). Training resets the
+      # adaptive scale at each fold's cutoff, so the triangle's own is provisional.
+      log1p_scale = if (is.null(spec$log1p_scale)) NULL else as.numeric(spec$log1p_scale),
+      target_as_of_date = max_report, real_reference_dates_only = TRUE),
+      # Passed only when set, so the default needs no DelphiRF with upper_bound.
+      if (!is.null(spec$upper_bound)) list(upper_bound = as.numeric(spec$upper_bound)))),
+      warning = function(w) {
+        message <- conditionMessage(w)
+        if (startsWith(message, "value_type = \"") || startsWith(message, "For value_type = \"") ||
+            startsWith(message, "A one-column fraction is used directly")) {
+          invokeRestart("muffleWarning")
+        }
+      }),
     error = function(e) {
       message("  ", location, ": data_preprocessing() failed -- ", conditionMessage(e))
       NULL
@@ -354,6 +375,8 @@ prepare_location <- function(i) {
       reason = "data_preprocessing() produced no rows")))
   }
   prepared$geo_value <- location
+  # A fixed scale is never reset at a forecast origin (see core/log_scale.py).
+  prepared$log1p_scale_fixed <- !is.null(spec$log1p_scale)
   prepared <- drop_synthetic_reference_dates(prepared, raw)
 
   write_triangle(prepared, location)

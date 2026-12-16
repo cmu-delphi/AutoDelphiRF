@@ -137,10 +137,10 @@ def _mapping_frame(include_future_target=True):
 def test_prospective_quantile_mapping_is_end_to_end_and_does_not_use_future_targets():
     with_future = prospective_quantile_mapping(
         _mapping_frame(), ["delphirf"], strategy="location_lag",
-        minimum=2, working_scale="identity")
+        minimum=2)
     without_future = prospective_quantile_mapping(
         _mapping_frame(False), ["delphirf"], strategy="location_lag",
-        minimum=2, working_scale="identity")
+        minimum=2)
     current_date = pd.Timestamp("2024-01-10")
     left = with_future[with_future.report_date.eq(current_date)].iloc[0]
     right = without_future[without_future.report_date.eq(current_date)].iloc[0]
@@ -154,7 +154,7 @@ def test_prospective_quantile_mapping_is_end_to_end_and_does_not_use_future_targ
 def test_prospective_quantile_mapping_falls_back_to_base_with_too_little_history():
     mapped = prospective_quantile_mapping(
         _mapping_frame(False), ["delphirf"], strategy="location_lag",
-        minimum=20, working_scale="identity")
+        minimum=20)
     row = mapped[mapped.report_date.eq(pd.Timestamp("2024-01-10"))].iloc[0]
 
     assert row.calibration_source == "insufficient history"

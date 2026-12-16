@@ -15,8 +15,8 @@ import pandas as pd
 
 from ..pre_diagnosis.preparation import PreparationError, rscript_executable
 from ..core.county_mode import setting as county_setting
-from ..core.resources import resource_path
 from . import batched_fit
+from .fit_spec import FitSpec, ModelParameters
 
 
 def _preparation_metadata(prepared_dir: Path) -> dict:
@@ -56,7 +56,8 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
                     pools: Path | None = None, *, model_dir: Path | None = None,
                     model_mode: str = "train", issued_forecasts: Path | None = None,
                     unresolved_only: bool = False, latest_fold: int | None = None,
-                    origin_dir: Path | None = None, save_models: bool = True) -> tuple[Path, float, dict]:
+                    origin_dir: Path | None = None, save_models: bool = True,
+                    scale_releases: Path | None = None) -> tuple[Path, float, dict]:
     """Fit already-resolved method strategies with the installed DelphiRF package.
 
     Each origin's predictions are also written, as soon as its fits finish, to
@@ -73,21 +74,6 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     metadata = _preparation_metadata(config.prepared_dir)
     resolved = metadata["resolved_preprocessing"]
     raw = Path(metadata["raw_archive"]).resolve()
-    # Only the similarity-weighted comparator reads raw release profiles; every
-    # other method trains from the prepared triangle alone.
-    if "Similarity-weighted DelphiRF" in method_labels.values() and not raw.is_file():
-        raise PreparationError(
-            f"Similarity-weighted DelphiRF reads the raw archive, which no longer exists: {raw}")
-    names = ",".join(method_labels.values())
-    weekday_groups = json.dumps(
-        resolved.get("weekday_groups", resolved.get("onehot_weekdays", {})) or {})
-    # Older preparation.json files predate the explicit geo_col field and used
-    # geo_value by convention. Only an explicit null means --no-geo.
-    source_geo_col = resolved.get("geo_col", "geo_value")
-    training_geo_col = source_geo_col or "geo_value"
-    constant_geo = resolved.get("constant_geo", "single_location") if source_geo_col is None else ""
-    genuine_training = bool(getattr(config, "genuine_training", True))
-    genuine_testing = bool(getattr(config, "genuine_testing", True))
     if model_mode not in {"train", "auto"}:
         raise ValueError("model_mode must be 'train' or 'auto'")
     if not save_models and model_mode != "train":
@@ -98,61 +84,26 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
         model_dir.mkdir(parents=True, exist_ok=True)
     else:
         model_dir = Path(tempfile.mkdtemp(prefix="autodelphirf_models_"))
-    command = [rscript_executable(), str(resource_path("train_delphirf.R")),
-               str(config.prepared_dir), str(raw),
-               str(Path(config.prepared_dir) / config.schedule_file), str(output),
-               "--ref-col", resolved["reference_col"],
-               "--report-col", resolved["report_col"],
-               "--geo-col", training_geo_col, "--constant-geo", constant_geo,
-               "--value-col", resolved["value_cols"][0],
-               "--value-type", resolved["value_type"],
-               "--lag-terms", ",".join(map(str, resolved["lag_terms"])),
-               "--weekdays-json", weekday_groups, "--methods", names,
-               "--genuine-training", str(genuine_training).lower(),
-               "--genuine-testing", str(genuine_testing).lower(),
-               "--model-save-dir", str(model_dir), "--model-mode", model_mode,
-               "--save-models", "true" if save_models else "false",
-               "--taus", ".01,.025,.1,.25,.5,.75,.9,.975,.99"]
-    if len(resolved["value_cols"]) > 1:
-        command += ["--denom-col", resolved["value_cols"][1]]
-    if pools is not None:
-        command += ["--revroute-pools", str(pools),
-                    "--fit-cores", str(int(getattr(config, "revroute_fit_cores", 1)))]
-    # Always explicit, so the R driver never falls back on its own default.
-    revision_offset = bool(getattr(config, "delphirf_revision_offset", True))
-    command += ["--revision-offset", "true" if revision_offset else "false"]
-    naive_pivc = bool(getattr(config, "naive_delphirf_pivc", False))
-    command += ["--naive-pivc", "true" if naive_pivc else "false"]
-    if issued_forecasts is not None:
-        command += ["--issued-forecasts", str(issued_forecasts)]
-    if unresolved_only:
-        command += ["--unresolved-only", "true"]
-    # An update executes exactly one origin of the full calendar. R reads the
-    # full schedule file, so name that origin; otherwise every historical origin
-    # would be refitted or reloaded and predicted again.
-    if "fold_id" in schedule:
-        folds = pd.Series(schedule["fold_id"]).dropna().astype(int).unique()
-        if len(folds) != 1:
-            raise ValueError("a selected update schedule must contain exactly one origin")
-        command += ["--fold", str(int(folds[0]))]
-    if latest_fold is not None:
-        command += ["--latest-fold", str(int(latest_fold))]
-    if origin_dir is not None:
-        command += ["--origin-dir", str(origin_dir)]
+    spec = fit_spec(config, resolved, raw, output, method_labels, model_dir=model_dir,
+                    model_mode=model_mode, save_models=save_models, pools=pools,
+                    issued_forecasts=issued_forecasts, unresolved_only=unresolved_only,
+                    schedule=schedule, latest_fold=latest_fold, origin_dir=origin_dir,
+                    scale_releases=scale_releases)
+    command = spec.command()
     log_dir = Path(output).parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     log_path = log_dir / f"delphirf_{stamp}_{uuid4().hex[:8]}.log"
     batch_rows = county_setting("fit_batch_rows")
     batched = batch_rows is not None and batched_fit.eligible(
-        command, schedule, method_labels, pools, config.prepared_dir, model_mode=model_mode,
+        schedule, method_labels, pools, config.prepared_dir, model_mode=model_mode,
         unresolved_only=unresolved_only, issued_forecasts=issued_forecasts)
     began = perf_counter()
     returncode, batch_stats = 0, None
     try:
         if batched:   # county mode: one origin's fits in batches, each loading only its tasks' rows
             batch_stats = batched_fit.fit_in_batches(
-                command, config, schedule, pools, Path(output), origin_dir, batch_rows=int(batch_rows),
+                spec, config, schedule, pools, Path(output), origin_dir, batch_rows=int(batch_rows),
                 workers=int(county_setting("fit_batch_workers", 1)), log_dir=log_dir)
         else:
             with log_path.open("w", encoding="utf-8") as log:
@@ -177,4 +128,58 @@ def train_delphirf(config, prepared: pd.DataFrame, schedule: pd.DataFrame,
     return Path(output), seconds, provenance
 
 
-__all__ = ["train_delphirf", "warn_incomplete"]
+def model_parameters(config, resolved: dict) -> ModelParameters:
+    """The model parameters of every DelphiRF fit of a run: the prepared dataset's resolved
+    preprocessing (``preparation.json``) and the dataset config's fitting settings."""
+    weekday_groups = json.dumps(
+        resolved.get("weekday_groups", resolved.get("onehot_weekdays", {})) or {})
+    return ModelParameters(
+        value_type=resolved["value_type"],
+        denom_col=resolved["value_cols"][1] if len(resolved["value_cols"]) > 1 else None,
+        lag_terms=tuple(resolved["lag_terms"]), weekday_groups_json=weekday_groups,
+        genuine_training=bool(getattr(config, "genuine_training", True)),
+        genuine_testing=bool(getattr(config, "genuine_testing", True)),
+        # Scale a of log1p(x / a): fixed when preparation recorded a number, else
+        # adaptive, set by the R driver at each fold's cutoff.
+        log1p_scale=resolved.get("log1p_scale"),
+        revision_offset=bool(getattr(config, "delphirf_revision_offset", True)),
+        naive_extras_penalty=getattr(config, "naive_delphirf_extras_penalty", "fixed"),
+        revroute_extras_penalty=getattr(config, "revroute_delphirf_extras_penalty", "fixed"))
+
+
+def fit_spec(config, resolved: dict, raw: Path, output: Path, method_labels: dict[str, str], *,
+             model_dir: Path, model_mode: str, save_models: bool, pools: Path | None,
+             issued_forecasts: Path | None, unresolved_only: bool, schedule: pd.DataFrame,
+             latest_fold: int | None, origin_dir: Path | None,
+             scale_releases: Path | None = None) -> FitSpec:
+    """The ``train_delphirf.R`` call of a run (``models.fit_spec``); county mode's batches derive theirs
+    from it (``FitSpec.for_batch``)."""
+    # Older preparation.json files predate the explicit geo_col field and used
+    # geo_value by convention. Only an explicit null means --no-geo.
+    source_geo_col = resolved.get("geo_col", "geo_value")
+    # An update executes exactly one origin of the full calendar. R reads the
+    # full schedule file, so name that origin; otherwise every historical origin
+    # would be refitted or reloaded and predicted again.
+    fold = None
+    if "fold_id" in schedule:
+        folds = pd.Series(schedule["fold_id"]).dropna().astype(int).unique()
+        if len(folds) != 1:
+            raise ValueError("a selected update schedule must contain exactly one origin")
+        fold = int(folds[0])
+    # Every method trains from the prepared triangle alone; the raw archive's path is
+    # passed for the R script's fixed call shape and is not read.
+    return FitSpec(
+        rscript=rscript_executable(), prepared_dir=Path(config.prepared_dir), raw_archive=raw,
+        schedule_path=Path(config.prepared_dir) / config.schedule_file, output=Path(output),
+        reference_col=resolved["reference_col"], report_col=resolved["report_col"],
+        geo_col=source_geo_col or "geo_value",
+        constant_geo=resolved.get("constant_geo", "single_location") if source_geo_col is None else "",
+        value_col=resolved["value_cols"][0], methods=tuple(method_labels.values()),
+        model=model_parameters(config, resolved), model_save_dir=Path(model_dir),
+        model_mode=model_mode, save_models=save_models, revroute_pools=pools,
+        fit_cores=int(getattr(config, "revroute_fit_cores", 1)),
+        issued_forecasts=issued_forecasts, unresolved_only=unresolved_only, fold=fold,
+        latest_fold=latest_fold, origin_dir=origin_dir, scale_releases=scale_releases)
+
+
+__all__ = ["fit_spec", "model_parameters", "train_delphirf", "warn_incomplete"]

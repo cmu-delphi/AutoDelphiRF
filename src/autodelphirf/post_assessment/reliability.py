@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ..core.defaults import CALIBRATION_DEFAULTS, to_reporting_scale
-from ..comparators.red import ROUTED_TAUS
+from ..core.defaults import CALIBRATION_DEFAULTS, parse_stored_upper_bound, to_reporting_scale
+from ..core.quantiles import QUANTILE_TAUS
 from .scoring import wis
 
 DEFAULT_MINIMUM_HISTORY = CALIBRATION_DEFAULTS.get("minimum_history", 10)
@@ -191,28 +191,13 @@ def enforce_non_crossing(quantiles: np.ndarray, median_index: int) -> np.ndarray
     return out
 
 
-def empirical_cdf_rank(reference: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """``F_ref(x)`` by sorted-array binary search, vectorized over ``values``.
-
-    Spec Sec. 2.7: "evaluate the frozen reference CDFs by sorted-array lookup
-    or equivalent vectorized empirical-CDF evaluation; do not compare each
-    outer score against every reference observation in a row-wise loop."
-    ``side="right"`` reproduces ``mean(reference <= x)`` exactly.
-    """
-    reference = np.sort(np.asarray(reference, float)[np.isfinite(reference)])
-    values = np.asarray(values, float)
-    if not len(reference):
-        return np.full(values.shape, np.nan)
-    return np.searchsorted(reference, values, side="right") / len(reference)
-
-
 # ---------------------------------------------------------------------------
 # Prospective interval calibration from completed revisions
 # ---------------------------------------------------------------------------
 
-def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.ndarray = ROUTED_TAUS,
+def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.ndarray = QUANTILE_TAUS,
              minimum: int | None = None, adjacent_lag_radius: int | None = None) -> tuple[np.ndarray, str, int]:
-    """Asymmetric endpoint calibration at every routed quantile.
+    """Asymmetric endpoint calibration at every forecast quantile.
 
     For tau < 0.5:  A^- = q_tau - truth;  subtract max(Q_{1-tau}(A^-), 0).
     For tau > 0.5:  A^+ = truth - q_tau;  add      max(Q_tau(A^+), 0).
@@ -239,13 +224,26 @@ def calibrate(base: np.ndarray, row: pd.Series, history: pd.DataFrame, taus: np.
     return output, source, len(selected)
 
 
-def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[str], taus: np.ndarray = ROUTED_TAUS,
-                            minimum: int | None = None, adjacent_lag_radius: int | None = None,
-                            working_scale: str | None = None) -> pd.DataFrame:
+def _to_reporting(values, rows: pd.DataFrame):
+    """Return calibrated working-scale quantiles to the reporting scale.
+
+    Each row has its own scale (``log1p_scale``) and upper bound
+    (``upper_bound``; see ``core.defaults.to_reporting_scale``).
+    """
+    if "log1p_scale" not in rows:
+        raise ValueError("working-scale calibration requires each row's log1p_scale")
+    bound = (parse_stored_upper_bound(rows["upper_bound"],
+                                     source="calibration upper_bound")
+             if "upper_bound" in rows else None)
+    return to_reporting_scale(values, rows["log1p_scale"].to_numpy(float), upper_bound=bound)
+
+
+def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[str], taus: np.ndarray = QUANTILE_TAUS,
+                            minimum: int | None = None, adjacent_lag_radius: int | None = None) -> pd.DataFrame:
     """Calibrate each forecast from history whose targets exist by its own report date.
 
     ``long`` is a standardized long prediction table (see
-    ``autodelphirf.workflow.run.standardize_predictions``) with columns
+    ``autodelphirf.workflow.prediction_standardization.standardize_predictions``) with columns
     ``method``, ``fold``, ``cutoff``, ``target_date``, raw-scale ``truth`` and
     ``q{tau:g}``, and their working-scale companions. Endpoint corrections are
     *always* estimated on the working scale and only then inverse-transformed.
@@ -277,13 +275,6 @@ def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[
         subset = subset[subset.has_distribution]
     for method, data in subset.groupby("method", observed=True):
         has_working = ("truth_working" in data and all(c in data for c in work_columns))
-        transform = working_scale
-        if transform is None and "working_scale" in data:
-            values = data.working_scale.dropna().unique()
-            transform = values[0] if len(values) == 1 else None
-        if has_working and transform is None:
-            raise ValueError("working-scale calibration requires one resolved working_scale")
-        transform = transform or "identity"
         # One working-scale view of the whole method, built once rather than
         # copied per row.
         scale_columns = work_columns if has_working else raw_columns
@@ -309,7 +300,7 @@ def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[
             offset_matrix = np.vstack([offsets[k] for k in keys])
             base = test[scale_columns].to_numpy(float)
             calibrated_working = enforce_non_crossing(base + offset_matrix, median_index)
-            calibrated = (to_reporting_scale(calibrated_working, transform) if has_working
+            calibrated = (_to_reporting(calibrated_working, test) if has_working
                           else calibrated_working)
             entry = test.copy()
             entry["calibration_source"] = [sources[k] for k in keys]
@@ -318,8 +309,6 @@ def prospective_calibration(long: pd.DataFrame, methods: tuple[str, ...] | list[
                 entry[f"cal_q{tau:g}"] = calibrated[:, index]
                 entry[f"cal_q{tau:g}_working"] = calibrated_working[:, index]
             entry["cal_wis_reporting"] = wis(calibrated, entry.truth.to_numpy(float))
-            entry["cal_wis_working"] = wis(
-                calibrated_working, entry[truth_column].to_numpy(float))
             frames.append(entry)
     return (pd.concat(frames, ignore_index=True) if frames
             else long.iloc[:0].copy())
@@ -360,7 +349,7 @@ def _remap_quantiles(base: np.ndarray, source_levels: np.ndarray,
     anchors = np.r_[0., taus, 1.]
     base = np.asarray(base, float)
     # Constant extrapolation is deliberate: the fitted model supplies no
-    # information beyond its outer routed quantiles. Interpolation is
+    # information beyond its outer forecast quantiles. Interpolation is
     # vectorized across rows; only the nine target levels form the small axis.
     values = np.column_stack([base[:, 0], base, base[:, -1]])
     right = np.searchsorted(anchors, source_levels, side="right").clip(1, len(anchors) - 1)
@@ -417,9 +406,8 @@ def _pool_strata(test: pd.DataFrame, history: pd.DataFrame, assignments: pd.Data
 def prospective_quantile_mapping(
         long: pd.DataFrame, methods: tuple[str, ...] | list[str], *,
         strategy: str, pool_assignments: pd.DataFrame | None = None,
-        taus: np.ndarray = ROUTED_TAUS, minimum: int | None = None,
-        adjacent_lag_radius: int | None = None,
-        working_scale: str | None = None) -> pd.DataFrame:
+        taus: np.ndarray = QUANTILE_TAUS, minimum: int | None = None,
+        adjacent_lag_radius: int | None = None) -> pd.DataFrame:
     """Prospective monotone quantile mapping by location/lag or RevRoute pool.
 
     Only forecasts whose targets were observable at issuance enter a mapping.
@@ -445,13 +433,6 @@ def prospective_quantile_mapping(
     frames = []
     for method, data in subset.groupby("method", observed=True):
         has_working = "truth_working" in data and all(c in data for c in work_columns)
-        transform = working_scale
-        if transform is None and "working_scale" in data:
-            values = data.working_scale.dropna().unique()
-            transform = values[0] if len(values) == 1 else None
-        if has_working and transform is None:
-            raise ValueError("working-scale calibration requires one resolved working_scale")
-        transform = transform or "identity"
         columns = work_columns if has_working else raw_columns
         truth_column = "truth_working" if has_working else "truth"
         history_columns = list(dict.fromkeys(
@@ -495,7 +476,7 @@ def prospective_quantile_mapping(
             for key, index in positions.items():
                 calibrated_working[index] = _remap_quantiles(base[index], mapped[key], taus)
             calibrated_working = enforce_non_crossing(calibrated_working, median_index)
-            calibrated = (to_reporting_scale(calibrated_working, transform) if has_working
+            calibrated = (_to_reporting(calibrated_working, test) if has_working
                           else calibrated_working)
             entry = test.copy()
             entry["calibration_strategy"] = f"quantile_map_{strategy}"
@@ -505,17 +486,15 @@ def prospective_quantile_mapping(
                 entry[f"cal_q{tau:g}"] = calibrated[:, index]
                 entry[f"cal_q{tau:g}_working"] = calibrated_working[:, index]
             entry["cal_wis_reporting"] = wis(calibrated, entry.truth.to_numpy(float))
-            entry["cal_wis_working"] = wis(
-                calibrated_working, entry[truth_column].to_numpy(float))
             frames.append(entry)
     return pd.concat(frames, ignore_index=True) if frames else long.iloc[:0].copy()
 
 
 def pit_diagnostics(calibrations: dict[str, pd.DataFrame],
-                    taus: np.ndarray = ROUTED_TAUS) -> tuple[pd.DataFrame, pd.DataFrame]:
+                    taus: np.ndarray = QUANTILE_TAUS) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Quantile reliability and interval-censored PIT diagnostics.
 
-    Nine routed quantiles do not identify a continuous CDF.  Each PIT is
+    Nine forecast quantiles do not identify a continuous CDF.  Each PIT is
     therefore reported as the probability bin containing the observation plus
     its midpoint, rather than pretending an exact PIT value is available.
     """
@@ -562,7 +541,7 @@ def pit_diagnostics(calibrations: dict[str, pd.DataFrame],
         records = available[[c for c in identity if c in available]].copy()
         records["strategy"] = strategy
         records["pit_lower"] = lower_levels[below]
-        # A tie from routed quantiles k through m leaves every probability in
+        # A tie from forecast quantiles k through m leaves every probability in
         # the adjacent bins [tau_(k-1), tau_(m+1)] compatible with the
         # observation.  Using tau_m as the upper endpoint would widen only the
         # lower side and bias tied PIT midpoints downward.
@@ -586,7 +565,7 @@ COVERAGE_BOUNDARY_TOLERANCE = 1e-9
 
 
 def add_interval_columns(data: pd.DataFrame, levels: dict[int, tuple[int, int]], prefix: str = "",
-                         taus: np.ndarray = ROUTED_TAUS) -> pd.DataFrame:
+                         taus: np.ndarray = QUANTILE_TAUS) -> pd.DataFrame:
     """Coverage/width/miss-rate columns at nominal central levels.
 
     ``levels`` maps a nominal percent (e.g. 50, 80, 95) to the (lower,
@@ -600,7 +579,7 @@ def add_interval_columns(data: pd.DataFrame, levels: dict[int, tuple[int, int]],
         lower, upper = data[f"{prefix}q{lo:g}"], data[f"{prefix}q{hi:g}"]
         # Boundary equality must be decided at the scale of the data, not at
         # the last bit. A large share of forecasts are degenerate point masses
-        # (an already-final value has no remaining revision, so every routed
+        # (an already-final value has no remaining revision, so every forecast
         # quantile coincides) and for those the truth sits exactly ON the
         # endpoint. Base endpoints are stored raw, whereas calibrated ones are
         # back-transformed, so expm1(log1p(x)) differs from x by about one ulp

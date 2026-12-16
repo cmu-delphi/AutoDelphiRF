@@ -10,8 +10,7 @@ import autodelphirf.workflow.methods as methods
 
 
 def _config(**extra):
-    return SimpleNamespace(revroute_min_pool_rows=0, revroute_pool_rule="quantile_adaptive",
-                           revroute_pool_workers=1, revroute_pool_resolution=0.0,
+    return SimpleNamespace(revroute_pool_workers=1, revroute_pool_resolution=0.0,
                            backtest_by_origin=True, **extra)
 
 

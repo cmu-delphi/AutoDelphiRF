@@ -9,6 +9,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .log_scale import rescale_at_cutoff
+
 
 REBUILD = ("Rebuild it with the current version: `autodelphirf prepare` (or "
            "`autodelphirf run --archive ...`).")
@@ -57,17 +59,21 @@ def enforce_target_maturity(prepared: pd.DataFrame, as_of_date: pd.Timestamp) ->
 
 
 def rolling_completed_training(prepared: pd.DataFrame, cutoff: pd.Timestamp,
-                               training_days: int) -> pd.DataFrame:
+                               training_days: int, releases: pd.DataFrame | None = None) -> pd.DataFrame:
     """Select completed historical reference dates available at an origin.
 
     ``training_days`` is a trailing window on the stored target date, so a
     fallback value observed earlier stays unavailable as training truth until
     that date. Report-state features must also have been released by the
-    cutoff.
+    cutoff. ``releases`` supplies the releases the adaptive scales are
+    measured from when ``prepared`` holds only part of each location's history
+    (see ``core.log_scale.scales_at_cutoff``).
     """
     window_start = cutoff - pd.Timedelta(days=training_days)
     target_date = pd.to_datetime(prepared.target_date)
     eligible = target_date.gt(window_start) & target_date.le(cutoff)
     if "report_date" in prepared:
         eligible &= prepared.report_date <= cutoff
-    return prepared[eligible].copy()
+    # On a log1p(x / a) triangle, the rows' log features are on their
+    # locations' scales at this cutoff (core.log_scale).
+    return rescale_at_cutoff(prepared[eligible].copy(), prepared, cutoff, releases)

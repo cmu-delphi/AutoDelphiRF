@@ -63,16 +63,55 @@ def test_fraction_signal_accepts_one_precomputed_rate_column(tmp_path, archive_c
     assert spec.value_cols == ("value",)
 
 
-def test_fraction_signal_rejects_more_than_two_value_columns(tmp_path, archive_csv):
-    with pytest.raises(PreparationError, match="one precomputed rate column or two columns"):
-        build_spec("d", archive_csv, tmp_path / "out", value_type="fraction",
-                   value_cols=("value", "numerator", "denominator"))
+def _value_column_warnings(call):
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = call()
+    return result, [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
 
 
-def test_count_signal_rejects_two_value_columns(tmp_path, archive_csv):
-    with pytest.raises(PreparationError, match="exactly one --value-col"):
-        build_spec("d", archive_csv, tmp_path / "out", value_type="count",
-                   value_cols=("numerator", "denominator"))
+def test_value_type_selects_the_value_columns_as_delphirf_does(tmp_path, archive_csv):
+    # DelphiRF's rule and wording: "count" uses the first column; "fraction" one
+    # column directly, or the first two as numerator and denominator.
+    frame = pd.read_csv(archive_csv)
+    frame["numerator"] = (frame.value / 10).round()
+    frame["denominator"] = (frame.value * 3).round()
+    archive = tmp_path / "columns.csv"
+    frame.to_csv(archive, index=False)
+
+    def spec(value_type, columns):
+        return _value_column_warnings(lambda: build_spec(
+            "d", archive, tmp_path / "out", value_type=value_type, value_cols=columns,
+            target_lag=21))
+
+    count, messages = spec("count", ("numerator", "denominator"))
+    assert count.value_cols == ("numerator",)
+    assert messages == ['value_type = "count" uses only the first value_col; '
+                        "the remaining columns are ignored."]
+    count, messages = spec("count", ("value",))
+    assert count.value_cols == ("value",) and messages == []
+    numerator_denominator = ('For value_type = "fraction", "numerator" is the numerator and '
+                             '"denominator" is the denominator.')
+    fraction, messages = spec("fraction", ("numerator", "denominator"))
+    assert fraction.value_cols == ("numerator", "denominator")
+    assert messages == [numerator_denominator]
+    # More than two: the first two, and the same numerator/denominator warning.
+    fraction, messages = spec("fraction", ("numerator", "denominator", "value"))
+    assert fraction.value_cols == ("numerator", "denominator")
+    assert messages == ['value_type = "fraction" uses only the first two value_col entries.',
+                        numerator_denominator]
+    rate, messages = spec("fraction", ("value",))
+    assert rate.value_cols == ("value",)
+    assert messages == ["A one-column fraction is used directly as the supplied ratio or "
+                        "percentage; it is not rescaled or bounded."]
+    # With a bound, the warning says values above it are capped (DelphiRF's wording).
+    rate, messages = _value_column_warnings(lambda: build_spec(
+        "d", archive, tmp_path / "out", value_type="fraction", value_cols=("value",),
+        target_lag=21, upper_bound=100))
+    assert messages == ["A one-column fraction is used directly as the supplied ratio or "
+                        "percentage; it is not rescaled, and values above upper_bound = 100 "
+                        "are capped."]
 
 
 def test_unknown_value_type_is_rejected(tmp_path, archive_csv):
@@ -247,11 +286,11 @@ def test_the_written_config_loads_and_points_at_the_triangle(tmp_path, archive_c
 
     spec = build_spec("mine", archive_csv, tmp_path / "work" / "mine", target_lag=21)
     config_path = write_dataset_config(spec, tmp_path / "work" / "mine.json",
-                                       ("baseline_null", "red"))
+                                       ("baseline_null", "naive_delphirf"))
     config = load_dataset_config(config_path)
     assert config.name == "mine"
     assert config.prepared_dir == spec.output_dir
-    assert config.prediction_layers == ("baseline_null", "red")
+    assert config.model_methods == ("baseline_null", "naive_delphirf")
     # The weekday groups and lag terms live only in preparation.json.
     assert config.revision_profile is None
     assert "revision_profile" not in json.loads(config_path.read_text())
@@ -266,7 +305,7 @@ def test_generated_config_paths_are_relative_so_the_directory_can_be_moved(
     work = tmp_path / "work"
     spec = build_spec("mine", archive_csv, work / "mine", target_lag=21)
     spec.output_dir.mkdir(parents=True)
-    config_path = write_dataset_config(spec, work / "mine.json", ("red",))
+    config_path = write_dataset_config(spec, work / "mine.json", ("naive_delphirf",))
     assert not json.loads(config_path.read_text())["prepared_dir"].startswith("/")
 
     moved = tmp_path / "moved"

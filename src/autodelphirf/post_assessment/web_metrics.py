@@ -3,11 +3,40 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 
 _LOCATION_METRICS = {"ae": "absolute_error", "wis": "wis_reporting",
                      "ae_pct": "relative_error_pct", "wis_pct": "relative_wis_pct"}
+
+
+def _group_means(data: pd.DataFrame, keys: list[str], columns: dict[str, str]) -> pd.DataFrame:
+    """Each group's mean of every column (NaN skipped), one row per group in sorted key order, as
+    ``data.groupby(keys, observed=True).agg(name=(source, "mean"))`` lays it out.
+
+    pandas' grouped mean is not a function of the group's rows alone: the same rows can get a
+    different last bit depending on which other groups share the frame. The web tables of a chunked
+    backtest are assembled from location chunks, so they would differ from the whole-data tables.
+    Here each group's sum is ``np.add.reduceat`` over the rows sorted stably by group: a sum of the
+    group's own non-missing values in frame order, which depends on nothing else. The means agree
+    with pandas' to rounding (a few 1e-16 relative)."""
+    grouped = data.groupby(keys, observed=True, sort=True)
+    index = grouped.size().index
+    codes = grouped.ngroup().fillna(-1).to_numpy(np.int64)   # -1 (NaN from pandas): a missing key
+    out = index.to_frame(index=False)
+    for name, source in columns.items():
+        values = data[source].to_numpy(float)
+        rows = np.flatnonzero((codes >= 0) & ~np.isnan(values))
+        rows = rows[np.argsort(codes[rows], kind="stable")]
+        means = np.full(len(index), np.nan)
+        if len(rows):
+            group = codes[rows]
+            starts = np.r_[0, np.flatnonzero(group[1:] != group[:-1]) + 1]
+            sums = np.add.reduceat(values[rows], starts)
+            means[group[starts]] = sums / np.diff(np.r_[starts, len(rows)])
+        out[name] = means
+    return out
 
 
 def _within_location(data: pd.DataFrame, groups: list[str]) -> pd.DataFrame | None:
@@ -16,9 +45,7 @@ def _within_location(data: pd.DataFrame, groups: list[str]) -> pd.DataFrame | No
     present = {name: source for name, source in _LOCATION_METRICS.items() if source in data}
     if not present or "geo_value" not in data:
         return None
-    return (data.groupby(groups + ["geo_value"], observed=True)
-            .agg(**{name: (source, "mean") for name, source in present.items()})
-            .reset_index())
+    return _group_means(data, groups + ["geo_value"], present)
 
 
 def _across_locations(within_location: pd.DataFrame | None, groups: list[str]) -> pd.DataFrame:
@@ -71,9 +98,11 @@ def _early_lag_location_parts(data: pd.DataFrame, maximum_lag: int = 14) -> dict
         if usable.empty:
             continue
         summary = (usable.groupby(["geo_value", "method"], observed=True)[source]
-                   .agg(n="size", mean="mean", std="std", median="median",
+                   .agg(n="size", std="std", median="median",
                         q10=lambda values: values.quantile(.1),
                         q90=lambda values: values.quantile(.9)).reset_index())
+        # The mean from each location's own rows (``_group_means``), so location chunks give the same.
+        summary.insert(3, "mean", _group_means(usable, ["geo_value", "method"], {"mean": source})["mean"])
         summary["metric"] = metric
         summary["maximum_lag"] = int(maximum_lag)
         summaries[metric] = summary

@@ -13,7 +13,7 @@ import pytest
 from autodelphirf.core.config import DatasetConfig, load_dataset_config
 
 MINIMAL = {"name": "d", "prepared_dir": "input", "output_dir": "out",
-           "prediction_layers": ["red"]}
+           "model_methods": ["naive_delphirf"]}
 
 
 def write_config(path, **overrides):
@@ -24,7 +24,7 @@ def write_config(path, **overrides):
 
 # --- required fields ------------------------------------------------------
 
-@pytest.mark.parametrize("dropped", ["name", "prepared_dir", "output_dir", "prediction_layers"])
+@pytest.mark.parametrize("dropped", ["name", "prepared_dir", "output_dir", "model_methods"])
 def test_each_required_field_is_reported_by_name_when_missing(tmp_path, dropped):
     payload = {k: v for k, v in MINIMAL.items() if k != dropped}
     path = tmp_path / "d.json"
@@ -40,7 +40,7 @@ def test_several_missing_fields_are_reported_together(tmp_path):
     with pytest.raises(ValueError) as error:
         load_dataset_config(path)
     message = str(error.value)
-    assert "output_dir" in message and "prepared_dir" in message and "prediction_layers" in message
+    assert "output_dir" in message and "prepared_dir" in message and "model_methods" in message
 
 
 def test_absent_file_raises_file_not_found(tmp_path):
@@ -110,8 +110,8 @@ def test_defaults_match_the_documented_contract(tmp_path):
     assert config.schedule_file == "test_dates.csv"
     assert config.genuine_training is True
     assert config.genuine_testing is True
-    assert config.uncertainty_layer is True
-    assert config.working_scale is None      # derived from the triangle, not declared
+    assert config.calibration_assessment is True
+    assert not hasattr(config, "working_scale")
     assert config.initial_lag is None
     assert config.comparator_method_column == "method"
     assert config.comparator_prediction_column == "prediction"
@@ -148,12 +148,12 @@ def test_unknown_keys_are_ignored_so_comments_are_possible(tmp_path):
     assert load_dataset_config(path).name == "d"
 
 
-def test_prediction_layers_become_an_immutable_tuple(tmp_path):
+def test_model_methods_become_an_immutable_tuple(tmp_path):
     config = load_dataset_config(write_config(tmp_path / "d.json",
-                                              prediction_layers=["baseline_null", "red"]))
-    assert config.prediction_layers == ("baseline_null", "red")
+                                              model_methods=["baseline_null", "naive_delphirf"]))
+    assert config.model_methods == ("baseline_null", "naive_delphirf")
     with pytest.raises((AttributeError, TypeError)):
-        config.prediction_layers.append("x")
+        config.model_methods.append("x")
 
 
 def test_config_is_frozen_so_a_run_cannot_mutate_its_own_settings(tmp_path):
@@ -163,24 +163,23 @@ def test_config_is_frozen_so_a_run_cannot_mutate_its_own_settings(tmp_path):
         config.name = "changed"
 
 
-def test_empty_prediction_layers_loads_and_defers_to_the_pipeline(tmp_path):
+def test_empty_model_methods_loads_and_defers_to_the_pipeline(tmp_path):
     """An empty list is structurally valid; the run reports having nothing to do."""
-    config = load_dataset_config(write_config(tmp_path / "d.json", prediction_layers=[]))
-    assert config.prediction_layers == ()
+    config = load_dataset_config(write_config(tmp_path / "d.json", model_methods=[]))
+    assert config.model_methods == ()
 
 
-def test_uncertainty_layer_can_be_switched_off(tmp_path):
-    config = load_dataset_config(write_config(tmp_path / "d.json", uncertainty_layer=False))
-    assert config.uncertainty_layer is False
+def test_calibration_assessment_can_be_switched_off(tmp_path):
+    config = load_dataset_config(write_config(tmp_path / "d.json", calibration_assessment=False))
+    assert config.calibration_assessment is False
 
 
 
-def test_working_scale_uses_delphirf_names(tmp_path):
-    for scale in ("log_value", "log_ratio"):
-        assert load_dataset_config(write_config(tmp_path / f"{scale}.json",
-                                                working_scale=scale)).working_scale == scale
-    with pytest.raises(ValueError, match="working_scale must be 'log_value' or 'log_ratio'"):
-        load_dataset_config(write_config(tmp_path / "bad.json", working_scale="log1p"))
-    # The former field name is rejected with a message that says what to do.
-    with pytest.raises(ValueError, match="renamed to 'working_scale'"):
-        load_dataset_config(write_config(tmp_path / "old.json", value_transform="log1p"))
+def test_dataset_files_no_longer_choose_the_working_scale(tmp_path):
+    # DelphiRF always models log1p(x / a); a stated scale is refused with what to do.
+    for field in ("working_scale", "value_transform"):
+        with pytest.raises(ValueError, match=f"{field!r} is no longer used"):
+            load_dataset_config(write_config(tmp_path / f"{field}.json", **{field: "log_value"}))
+    # Even a null value: the field is gone, and unknown fields are refused.
+    with pytest.raises(ValueError, match="'working_scale' is no longer used"):
+        load_dataset_config(write_config(tmp_path / "null.json", working_scale=None))

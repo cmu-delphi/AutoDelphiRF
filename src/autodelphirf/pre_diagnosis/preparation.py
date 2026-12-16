@@ -4,15 +4,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import warnings
 
+import numpy as np
 import pandas as pd
 
-from ..core.defaults import DEFAULT_REVROUTE_POOL_RULE, REVROUTE_POOL_RULES, check_pool_resolution
+from ..core.settings import CASE_SELECTION_SETTINGS, RAW_SETTINGS, default, read_settings
 from ..core.io import read_csv
 from .diagnosis import WEEKDAYS, weekday_groups_from_share
 from .archive import (CLEANING_CONTRACT_VERSION, DEFAULT_TRAINING_WINDOW_DAYS,
@@ -46,10 +49,6 @@ DEFAULT_FIRST_ORIGIN_OFFSET_DAYS = 60
 #: and a target; they are reported in ``skipped_locations.csv``, not dropped
 #: silently.
 DEFAULT_MIN_LOCATION_ROWS = 100
-#: Smallest number of training rows a RevRoute pool may have; smaller pools are
-#: merged into their nearest neighbouring pool. Chosen in the minimum-pool
-#: trial (ILINet, NHSN, NSSP COVID-19, NSSP influenza): 200 beat 0 and 100.
-DEFAULT_REVROUTE_MIN_POOL_ROWS = 200
 
 #: Rows read to diagnose the archive. The diagnosis needs the whole revision
 #: history, so this is a guard against an accidental multi-gigabyte read
@@ -177,26 +176,30 @@ class PreparationSpec:
     #: Train on, and forecast and score, only rows with a release actually
     #: reported at that lag (DelphiRF's ``genuine_event``). False keeps rows the
     #: daily grid carries forward; predictions record ``genuine_event`` either way.
-    genuine_training: bool = True
-    genuine_testing: bool = True
-    #: Smallest number of training rows a RevRoute pool may have (0: no minimum).
-    revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS
-    #: RevRoute second-stage rule ("quantile_adaptive" or "min_rows"); frozen by the first run.
-    revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE
+    genuine_training: bool = default("genuine_training")
+    genuine_testing: bool = default("genuine_testing")
     #: Processes for per-quantile pooling and for per-quantile DelphiRF fits of one origin.
-    revroute_pool_workers: int = 1
-    revroute_fit_cores: int = 1
+    revroute_pool_workers: int = default("revroute_pool_workers")
+    revroute_fit_cores: int = default("revroute_fit_cores")
     #: Rounding step of the quantile_adaptive targets (fraction of their spread; 0: exact); frozen.
-    revroute_pool_resolution: float = 0.0
+    revroute_pool_resolution: float = default("revroute_pool_resolution")
     #: Backtest one origin at a time, writing each origin's predictions as it finishes (runtime only).
-    backtest_by_origin: bool = False
+    backtest_by_origin: bool = default("backtest_by_origin")
     #: DelphiRF fits the remaining revision Z* - Z_l with Z_l as a fixed offset (changes results).
-    delphirf_revision_offset: bool = True
-    #: Naive DelphiRF uses PIVC: the pivotal penalty on the extra predictors and clipping of
-    #: their forecast-time values (changes results; RevRoute pools are not affected).
-    naive_delphirf_pivc: bool = False
+    delphirf_revision_offset: bool = default("delphirf_revision_offset")
+    #: Method-specific penalties on DelphiRF's extra predictors ("fixed" or "pivotal").
+    naive_delphirf_extras_penalty: str = default("naive_delphirf_extras_penalty")
+    revroute_delphirf_extras_penalty: str = default("revroute_delphirf_extras_penalty")
     #: Processes preparing locations in parallel (runtime only; not part of the R spec).
-    prepare_workers: int = 1
+    prepare_workers: int = default("prepare_workers")
+    #: Scale a of DelphiRF's working scale z = log1p(x / a) (changes results). None is
+    #: adaptive: each location's median positive release, reset at every forecast origin
+    #: from the releases reported by then. A positive number fixes a.
+    log1p_scale: float | None = None
+    #: Upper bound of the reporting-scale predictions (DelphiRF's upper_bound). None keeps DelphiRF's
+    #: default: 1 for two value columns, none for one. A positive number (e.g. 100 for a percentage)
+    #: bounds every location's predictions.
+    upper_bound: float | None = None
 
     def to_r_spec(self) -> dict:
         """The JSON handed to the R bridge (paths as strings, no provenance)."""
@@ -220,6 +223,8 @@ class PreparationSpec:
             "as_of_date": self.as_of_date,
             "write_cleaned_releases": bool(self.write_cleaned_releases),
             "raw_contract_version": CLEANING_CONTRACT_VERSION,
+            "log1p_scale": self.log1p_scale,
+            "upper_bound": self.upper_bound,
         }
 
 
@@ -289,11 +294,16 @@ def standardize_raw_archive(raw_csv: Path, *, geo_col: str | None, reference_col
         "reference_date": frame[reference_col],
         "report_date": frame[report_col],
         "geo_value": (frame[geo_col].astype(str) if geo_col else "single_location")})
-    if value_type == "fraction" and len(value_cols) == 2:
+    if value_type == "fraction" and len(value_cols) >= 2:
+        # The fraction DelphiRF models, num / max(denom, num, 1). A release without a
+        # positive denominator is unusable under the shared cleaning contract (as in
+        # prepare_triangle.R) and stays missing here, so both audits count it alike.
         numerator = pd.to_numeric(frame[value_cols[0]], errors="coerce")
         denominator = pd.to_numeric(frame[value_cols[1]], errors="coerce")
-        work["value"] = numerator / denominator.where(denominator > 0)
+        work["value"] = (numerator / np.maximum(np.maximum(denominator, numerator), 1)
+                         ).where(denominator > 0)
     else:
+        # One value column (with "count", the first) is used as given, whatever it measures.
         work["value"] = pd.to_numeric(frame[value_cols[0]], errors="coerce")
     return work, dropped_locations, input_rows
 
@@ -303,9 +313,10 @@ def diagnose_archive(raw_csv: Path, *, geo_col: str | None, reference_col: str,
                      user_target_lag: int | None = None, as_of_date=None) -> dict:
     """Diagnose a raw archive, returning :func:`diagnose_raw_archive`'s report.
 
-    A fraction signal is diagnosed on the ratio it models, not on its
+    A two-column signal is diagnosed on the fraction it models, not on its
     numerator: the revision behaviour of a rate is the thing RevRoute routes
-    on, and numerator and denominator revise on their own schedules.
+    on, and numerator and denominator revise on their own schedules. One value
+    column is diagnosed as given.
     """
     work, dropped_locations, input_rows = standardize_raw_archive(
         raw_csv, geo_col=geo_col, reference_col=reference_col, report_col=report_col,
@@ -375,6 +386,54 @@ def retraining_calendar(report_date_min, report_date_max, retrain_days: int,
             "history_days_at_first_origin": int((origins[0] - first_report).days)}
 
 
+def _positive_or_none(name: str, value, default: str) -> float | None:
+    """A finite positive number as a float, or None (``default`` says what None means)."""
+    if value is None:
+        return None
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        raise PreparationError(f"{name} must be a positive number, or null for {default}, "
+                               f"got {value!r}")
+    return float(value)
+
+
+def _r_format(value: float) -> str:
+    """A number to 7 significant digits, as R's ``format()`` prints usual bounds (100, 1, 0.5)."""
+    return f"{value:.7g}"
+
+
+def select_value_columns(value_cols, value_type: str,
+                         upper_bound: float | None = None) -> tuple[tuple[str, ...], list[str]]:
+    """The value columns DelphiRF's ``data_preprocessing()`` uses, and its warnings, word for word.
+
+    ``"count"`` uses the first column. ``"fraction"`` uses one column directly
+    as a ratio or percentage, or the first two as numerator and denominator.
+    The warnings are given once here; the R bridge does not repeat them for
+    every location.
+    """
+    value_cols = tuple(value_cols)
+    if not value_cols:
+        raise PreparationError("value_col must name at least one column.")
+    messages = []
+    if value_type == "count":
+        if len(value_cols) > 1:
+            messages.append('value_type = "count" uses only the first value_col; '
+                            "the remaining columns are ignored.")
+        return value_cols[:1], messages
+    if len(value_cols) > 2:
+        messages.append('value_type = "fraction" uses only the first two value_col entries.')
+        value_cols = value_cols[:2]
+    if len(value_cols) == 1:
+        lead = "A one-column fraction is used directly as the supplied ratio or percentage; "
+        messages.append(lead + ("it is not rescaled or bounded." if upper_bound is None else
+                                f"it is not rescaled, and values above upper_bound = "
+                                f"{_r_format(upper_bound)} are capped."))
+    else:
+        messages.append(f'For value_type = "fraction", "{value_cols[0]}" is the numerator and '
+                        f'"{value_cols[1]}" is the denominator.')
+    return value_cols, messages
+
+
 def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str = "reference_date",
                report_col: str = "report_date", value_cols: tuple[str, ...] = ("value",),
                geo_col: str | None = "geo_value", value_type: str = "count",
@@ -386,18 +445,20 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
                end_date: str | None = None, triangle_format: str = "csv",
                min_location_rows: int = DEFAULT_MIN_LOCATION_ROWS,
                weekday_groups: dict | None = None,
-               confirm_target_lag: bool = False,
                as_of_date: str | None = None,
                smoothed_target: bool | None = None,
-               genuine_training: bool = True,
-               genuine_testing: bool = True,
-               revroute_min_pool_rows: int = DEFAULT_REVROUTE_MIN_POOL_ROWS,
-               revroute_pool_rule: str = DEFAULT_REVROUTE_POOL_RULE, revroute_pool_workers: int = 1,
-               revroute_fit_cores: int = 1, revroute_pool_resolution: float = 0.0,
-               backtest_by_origin: bool = False,
-               delphirf_revision_offset: bool = True,
-               naive_delphirf_pivc: bool = False,
-               prepare_workers: int = 1) -> PreparationSpec:
+               genuine_training: bool = default("genuine_training"),
+               genuine_testing: bool = default("genuine_testing"),
+               revroute_pool_workers: int = default("revroute_pool_workers"),
+               revroute_fit_cores: int = default("revroute_fit_cores"),
+               revroute_pool_resolution: float = default("revroute_pool_resolution"),
+               backtest_by_origin: bool = default("backtest_by_origin"),
+               delphirf_revision_offset: bool = default("delphirf_revision_offset"),
+               naive_delphirf_extras_penalty: str = default("naive_delphirf_extras_penalty"),
+               revroute_delphirf_extras_penalty: str = default("revroute_delphirf_extras_penalty"),
+               prepare_workers: int = default("prepare_workers"),
+               log1p_scale: float | None = None,
+               upper_bound: float | None = None) -> PreparationSpec:
     """Diagnose the archive and resolve every preprocessing argument.
 
     A keyword left at ``None`` is diagnosed from the archive; a keyword given
@@ -407,38 +468,28 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
     """
     if value_type not in VALUE_TYPES:
         raise PreparationError(f"value_type must be one of {VALUE_TYPES}, got {value_type!r}")
-    for flag, value in (("genuine_training", genuine_training), ("genuine_testing", genuine_testing)):
-        if not isinstance(value, bool):
-            raise PreparationError(f"{flag} must be true or false, got {value!r}")
-    if (isinstance(revroute_min_pool_rows, bool) or not isinstance(revroute_min_pool_rows, int)
-            or revroute_min_pool_rows < 0):
-        raise PreparationError("revroute_min_pool_rows must be a nonnegative integer, "
-                               f"got {revroute_min_pool_rows!r}")
-    if revroute_pool_rule not in REVROUTE_POOL_RULES:
-        raise PreparationError(f"revroute_pool_rule must be one of {list(REVROUTE_POOL_RULES)}, "
-                               f"got {revroute_pool_rule!r}")
-    for setting, value in (("revroute_pool_workers", revroute_pool_workers),
-                           ("revroute_fit_cores", revroute_fit_cores),
-                           ("prepare_workers", prepare_workers)):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise PreparationError(f"{setting} must be a positive integer, got {value!r}")
-    if not isinstance(backtest_by_origin, bool):
-        raise PreparationError(f"backtest_by_origin must be true or false, got {backtest_by_origin!r}")
-    for flag, value in (("delphirf_revision_offset", delphirf_revision_offset),
-                        ("naive_delphirf_pivc", naive_delphirf_pivc)):
-        if not isinstance(value, bool):
-            raise PreparationError(f"{flag} must be true or false, got {value!r}")
+    given = dict(genuine_training=genuine_training, genuine_testing=genuine_testing,
+                 revroute_pool_workers=revroute_pool_workers, revroute_fit_cores=revroute_fit_cores,
+                 revroute_pool_resolution=revroute_pool_resolution,
+                 backtest_by_origin=backtest_by_origin,
+                 delphirf_revision_offset=delphirf_revision_offset,
+                 naive_delphirf_extras_penalty=naive_delphirf_extras_penalty,
+                 revroute_delphirf_extras_penalty=revroute_delphirf_extras_penalty,
+                 prepare_workers=prepare_workers)
     try:
-        revroute_pool_resolution = check_pool_resolution(revroute_pool_resolution)
+        settings = read_settings(given, RAW_SETTINGS)
     except ValueError as error:
         raise PreparationError(str(error)) from None
-    if value_type == "fraction" and len(value_cols) not in (1, 2):
-        raise PreparationError(
-            "a fraction signal needs either one precomputed rate column or two columns, "
-            "numerator then denominator: --value-col rate, or "
-            "--value-col numerator --value-col denominator")
-    if value_type == "count" and len(value_cols) != 1:
-        raise PreparationError("a count signal takes exactly one --value-col")
+    log1p_scale = _positive_or_none("log1p_scale", log1p_scale, "the adaptive scale")
+    upper_bound = _positive_or_none("upper_bound", upper_bound,
+                                    "DelphiRF's default (1 for two value columns, none for one)")
+    # value_type selects the value columns, as DelphiRF does: "count" uses the
+    # first; "fraction" one column directly, or the first two as numerator and
+    # denominator, modelled as num / max(denom, num, 1). Everything downstream
+    # (cleaning, diagnosis, the triangle) sees only the selected columns.
+    value_cols, messages = select_value_columns(value_cols, value_type, upper_bound)
+    for message in messages:
+        warnings.warn(message, UserWarning, stacklevel=2)
     if (start_date is None) != (end_date is None):
         raise PreparationError("--start-date and --end-date must be given together")
     if target_lag is not None and not 1 <= int(target_lag) <= MAX_OBSERVED_LAG_DAYS:
@@ -465,13 +516,6 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         raise PreparationError(
             f"target_lag must be between 1 and {MAX_OBSERVED_LAG_DAYS} days; "
             "later raw observations are outside the modelled revision horizon.")
-    if confirm_target_lag:
-        if target_lag is None:
-            raise PreparationError(
-                "confirm_target_lag was set without a target_lag to confirm; there is nothing "
-                "to confirm when the target lag comes from the diagnosis.")
-        overrides.append("target_lag_confirmed")
-
     if temporal_resol is None:
         temporal_resol = diagnosis["temporal_resolution"]
     else:
@@ -574,16 +618,10 @@ def build_spec(name: str, raw_csv: Path, output_dir: Path, *, reference_col: str
         experiment_end_date=experiment_end_date, triangle_format=triangle_format,
         min_location_rows=int(min_location_rows),
         as_of_date=None if as_of_date is None else str(pd.Timestamp(as_of_date).date()),
-        genuine_training=genuine_training, genuine_testing=genuine_testing,
-        revroute_min_pool_rows=revroute_min_pool_rows,
-        revroute_pool_rule=revroute_pool_rule, revroute_pool_workers=revroute_pool_workers,
-        revroute_fit_cores=revroute_fit_cores, revroute_pool_resolution=revroute_pool_resolution,
-        backtest_by_origin=backtest_by_origin,
-        delphirf_revision_offset=delphirf_revision_offset,
-        naive_delphirf_pivc=naive_delphirf_pivc,
-        prepare_workers=prepare_workers,
+        log1p_scale=log1p_scale, upper_bound=upper_bound,
+        **settings,
         overrides=tuple(dict.fromkeys(overrides)),
-        diagnosis={**diagnosis, "user_confirmed_target_lag": bool(confirm_target_lag),
+        diagnosis={**diagnosis, "user_confirmed_target_lag": target_lag is not None,
                    "final_target_lag": resolved_lag})
 
 
@@ -651,7 +689,7 @@ def run_r_bridge(spec: PreparationSpec, on_output=None, should_stop=None) -> Non
 
 
 def write_dataset_config(spec: PreparationSpec, config_path: Path,
-                         prediction_layers: tuple[str, ...]) -> Path:
+                         model_methods: tuple[str, ...]) -> Path:
     """Write the dataset JSON naming the triangle this spec just built.
 
     Paths are written relative to the JSON itself, matching how
@@ -674,18 +712,9 @@ def write_dataset_config(spec: PreparationSpec, config_path: Path,
         "prepared_dir": relative(spec.output_dir),
         "output_dir": relative(spec.output_dir.parent / "results"),
         "schedule_file": "test_dates.csv",
-        "genuine_training": spec.genuine_training,
-        "genuine_testing": spec.genuine_testing,
-        "revroute_min_pool_rows": spec.revroute_min_pool_rows,
-        "revroute_pool_rule": spec.revroute_pool_rule,
-        "revroute_pool_workers": spec.revroute_pool_workers,
-        "revroute_fit_cores": spec.revroute_fit_cores,
-        "revroute_pool_resolution": spec.revroute_pool_resolution,
-        "backtest_by_origin": spec.backtest_by_origin,
-        "delphirf_revision_offset": spec.delphirf_revision_offset,
-        "naive_delphirf_pivc": spec.naive_delphirf_pivc,
-        "model_methods": list(prediction_layers),
-        "prediction_layers": list(prediction_layers),
+        # The run settings a preparation decides (core.settings); preparing in parallel is not one.
+        **{name: getattr(spec, name) for name in RAW_SETTINGS if name != "prepare_workers"},
+        "model_methods": list(model_methods),
         "method_params": {},
         "comparator_file": None,
         "comparator_methods": {},
@@ -708,7 +737,7 @@ def _archive_identity(path: Path) -> dict:
             "sha256": digest.hexdigest()}
 
 
-def prepare_dataset(spec: PreparationSpec, *, prediction_layers: tuple[str, ...],
+def prepare_dataset(spec: PreparationSpec, *, model_methods: tuple[str, ...],
                     config_path: Path | None = None, on_output=None, should_stop=None) -> Path:
     """Build the triangle, record provenance, and write the dataset config.
 
@@ -727,13 +756,8 @@ def prepare_dataset(spec: PreparationSpec, *, prediction_layers: tuple[str, ...]
         "raw_archive_state": _archive_identity(spec.raw_csv),
         "resolved_preprocessing": spec.to_r_spec(),
         "user_overrides": list(spec.overrides),
-        "case_selection": {"genuine_training": spec.genuine_training,
-                           "genuine_testing": spec.genuine_testing,
-                           "revroute_min_pool_rows": spec.revroute_min_pool_rows,
-                           "revroute_pool_rule": spec.revroute_pool_rule,
-                           "revroute_pool_resolution": spec.revroute_pool_resolution,
-                           "delphirf_revision_offset": spec.delphirf_revision_offset,
-                           "naive_delphirf_pivc": spec.naive_delphirf_pivc},
+        # The settings a deployment's first run freezes (core.settings).
+        "case_selection": {name: getattr(spec, name) for name in CASE_SELECTION_SETTINGS},
         "diagnosis": spec.diagnosis,
         # Both stages' cleaning audits. Their retained rows differ by scope
         # (lag bound, as-of date, experiment window), which each records.
@@ -744,4 +768,4 @@ def prepare_dataset(spec: PreparationSpec, *, prediction_layers: tuple[str, ...]
     (spec.output_dir / "preparation.json").write_text(
         json.dumps(provenance, indent=2, default=str) + "\n")
     config_path = config_path or (spec.output_dir.parent / f"{spec.name}.json")
-    return write_dataset_config(spec, config_path, prediction_layers)
+    return write_dataset_config(spec, config_path, model_methods)

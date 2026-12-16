@@ -61,7 +61,7 @@ def test_web_run_saves_score_tables_and_keeps_results(tmp_path, monkeypatch):
     called = {}
     def fake_pipeline(config, **kwargs):
         called.update(kwargs)
-    monkeypatch.setattr("autodelphirf.workflow.run.run_pipeline", fake_pipeline)
+    monkeypatch.setattr("autodelphirf.workflow.pipeline.run_pipeline", fake_pipeline)
     session._run({"reference_col": "reference_date", "report_col": "report_date",
                   "value_cols": ["value"]})
     assert session.job.state == "done"
@@ -457,7 +457,7 @@ def test_a_failing_job_is_reported_rather_than_raised(session, archive_bytes):
     """The page needs the error as data; the traceback goes to the terminal."""
     session.store_archive("a.csv", archive_bytes)
     session.start({"reference_col": "reference_date", "report_col": "report_date",
-                   "value_cols": ["value"], "layers": ["no_such_layer"]})
+                   "value_cols": ["value"], "model_methods": ["no_such_layer"]})
     for _ in range(100):
         if session.job.state in ("done", "failed"):
             break
@@ -565,11 +565,10 @@ def test_the_layer_list_only_offers_registered_layers(server):
     by_name = {layer["name"]: layer for layer in layers}
     assert "similarity_weighted_delphirf" not in by_name
     assert by_name["naive_delphirf"]["label"] == "Naive DelphiRF"
-    assert "small reporting lags are modeled separately" in by_name["naive_delphirf"]["description"]
+    assert "each reporting lag separately" in by_name["naive_delphirf"]["description"]
     assert by_name["global_delphirf"]["label"] == "Global DelphiRF"
     assert "combines all locations and reporting lags" in by_name["global_delphirf"]["description"]
-    assert "sparse reporting histories" in by_name["red"]["description"]
-    assert "weekly data" in by_name["red"]["description"]
+    assert "red" not in by_name
 
 
 def test_status_before_any_run_is_idle(server):

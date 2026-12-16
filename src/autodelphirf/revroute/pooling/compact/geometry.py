@@ -1,37 +1,17 @@
 """Task geometry for location and reporting-lag pooling."""
 from __future__ import annotations
 
-from .. import geometry as _ref   # definitions identical to the reference module are taken from it
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
+from ....core.defaults import parse_genuine_event
 
-_robust_scale = _ref._robust_scale
-
-
-_positive_median = _ref._positive_median
-
-
-_exact_median = _ref._exact_median
-
-
-_profile_statistics = _ref._profile_statistics
-
-_suffix_medians = _ref._suffix_medians
-
-
-_suffix_profile_statistics = _ref._suffix_profile_statistics
-
-
-EpisodeSummary = _ref.EpisodeSummary
-
-
-_summarize_episode = _ref._summarize_episode
-
-
-EpisodeSummaryCache = _ref.EpisodeSummaryCache
+# Shared with the reference backend (``revroute.pooling.shared``).
+from ..shared.geometry import (EpisodeSummary, EpisodeSummaryCache, _exact_median, _positive_median,
+                             _profile_statistics, _robust_scale, _suffix_medians,
+                             _suffix_profile_statistics, _summarize_episode)  # noqa: F401
 
 
 @dataclass
@@ -56,7 +36,6 @@ class TaskGeometry:
     # Each case row's reference date (days since 1970-01-01, int32): the episodes of a task's rows, for the
     # support of a pool (unique location x reference date), read by opt-in selective Stage 2 only.
     case_days: np.ndarray | None = None
-
 
 
 def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
@@ -114,7 +93,8 @@ def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="lo
         return None
     cases = training[(training.lag < target_lag)].copy()
     if train_genuine_events_only and "genuine_event" in cases:
-        cases = cases[cases.genuine_event.fillna(False).astype(bool)]
+        cases = cases[parse_genuine_event(cases.genuine_event,
+                                          source="training genuine_event")]
     cases = cases.dropna(subset=[value_column, target_column]).drop_duplicates(
         ["geo_value", "reference_date", "lag"], keep="last").reset_index(drop=True)
     if cases.empty:

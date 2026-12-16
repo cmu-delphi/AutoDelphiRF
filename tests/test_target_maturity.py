@@ -17,7 +17,7 @@ from autodelphirf.post_assessment.reliability import eligible_history
 from autodelphirf.pre_diagnosis.preparation import build_spec, run_r_bridge
 from autodelphirf.workflow.operational import (append_forecast_ledger, read_forecast_ledger,
                                                refresh_forecast_ledger_truth)
-from autodelphirf.workflow.run import build_cases
+from autodelphirf.workflow.case_construction import build_cases
 
 from conftest import archive_frame
 from test_end_to_end import requires_delphirf
@@ -118,7 +118,7 @@ def ledger_row(truth):
         "provisional_value": [180.], "predicted_remaining_revision": [16.],
         "truth": [np.nan if truth is None else truth], "truth_working": [np.nan if truth is None else np.log1p(truth)],
         "absolute_error": [np.nan if truth is None else abs(truth - 196.)],
-        "q0.5": [196.]})
+        "q0.5": [196.], "log1p_scale": [1.0]})
 
 
 def matured_triangle(value):
@@ -126,7 +126,7 @@ def matured_triangle(value):
         "geo_value": ["aa"], "reference_date": pd.to_datetime(["2022-03-28"]),
         "report_date": pd.to_datetime(["2022-04-04"]),
         "target_date": pd.to_datetime(["2022-04-04"]),     # stored at preparation: t + L
-        "log_value_target": [np.log1p(value)]})
+        "value_target": [value], "log_value_target": [np.log1p(value)]})
 
 
 def test_ledger_never_keeps_a_provisional_truth(tmp_path):
@@ -134,7 +134,7 @@ def test_ledger_never_keeps_a_provisional_truth(tmp_path):
     append_forecast_ledger(ledger_row(189.), tmp_path)
     # Refreshed on 04-02, the target date 04-04 has not come: no truth.
     early = refresh_forecast_ledger_truth(
-        matured_triangle(189.), "log_value_target", "log_value", tmp_path,
+        matured_triangle(189.), "log_value_target", tmp_path,
         as_of_date=pd.Timestamp("2022-04-02"))
     saved = read_forecast_ledger(tmp_path)
     assert early["withheld_rows"] == 1
@@ -142,7 +142,7 @@ def test_ledger_never_keeps_a_provisional_truth(tmp_path):
     assert saved.loc[0, "target_date"] == pd.Timestamp("2022-04-04")
     # Refreshed on 04-10, the lag-7 value 195 is the truth.
     late = refresh_forecast_ledger_truth(
-        matured_triangle(195.), "log_value_target", "log_value", tmp_path,
+        matured_triangle(195.), "log_value_target", tmp_path,
         as_of_date=pd.Timestamp("2022-04-10"))
     saved = read_forecast_ledger(tmp_path)
     assert late["resolved_rows"] == 1
@@ -154,7 +154,7 @@ def test_ledger_never_keeps_a_provisional_truth(tmp_path):
 def test_ledger_refresh_corrects_a_stored_wrong_truth(tmp_path):
     append_forecast_ledger(ledger_row(189.), tmp_path)
     result = refresh_forecast_ledger_truth(
-        matured_triangle(195.), "log_value_target", "log_value", tmp_path,
+        matured_triangle(195.), "log_value_target", tmp_path,
         as_of_date=pd.Timestamp("2022-04-10"))
     assert result["corrected_rows"] == 1
     assert read_forecast_ledger(tmp_path).loc[0, "truth"] == pytest.approx(195.)

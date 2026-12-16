@@ -15,7 +15,7 @@ the rows flow through memory:
    row-limited batches (county mode). Each origin's predictions are kept as ``run`` keeps them
    (``_delphirf_predictions.csv.gz.by_origin/origin_NNN.csv.gz``) and split by location chunk.
 3. **Assessment** (over the finished origins): for each location chunk, its whole prepared history and
-   its DelphiRF predictions go through ``run``'s case construction, replay and standardization
+   its DelphiRF predictions go through ``run``'s case construction and standardization
    (``run.issue_forecasts``): every case and score depends only on its own location. The method
    comparison bootstrap and the web tables are assembled from the chunks in ``run``'s order, so they are
    identical to ``run``'s.
@@ -42,6 +42,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.county_mode import active as county_mode_active
+from ..core.log_scale import released_by
 from ..core.io import describe_skipped_locations, read_csv, read_skipped_locations, triangle_files
 from ..core.history import enforce_target_maturity, target_as_of_date, validate_target_dates
 from ..core.config import write_resolved_config
@@ -52,7 +53,7 @@ from ..models.revroute_delphirf import PRIMARY_METHOD_ID, PRIMARY_METHODS, prepa
 from ..post_assessment.inference import pair_differences
 from ..post_assessment.web_metrics import combine_web_metric_parts, web_metric_parts, write_web_tables
 from ..pre_diagnosis.diagnosis import combine_diagnosis, diagnosis_parts
-from . import run as R
+from . import assessment_pipeline as A, case_construction as C, pipeline as P, prediction_standardization as S
 from .methods import _pool_options, _stitch
 
 #: Location files per pooling chunk (stage-1 task summaries), and per assessment chunk.
@@ -73,7 +74,7 @@ def _log(output: Path, line: str) -> None:
 
 def _typed(frame: pd.DataFrame) -> pd.DataFrame:
     """Lag dtypes and dates, as ``run`` sets them on the loaded triangle."""
-    frame = R.normalize_lag_dtypes(frame)
+    frame = C.normalize_lag_dtypes(frame)
     for column in ("reference_date", "report_date", "target_date"):
         frame[column] = pd.to_datetime(frame[column])
     return frame
@@ -134,6 +135,24 @@ def write_slice(files: list[Path], destination: Path, start: pd.Timestamp, end: 
     return kept
 
 
+def scale_releases(files: list[Path], cutoff: pd.Timestamp) -> pd.DataFrame:
+    """Every location's genuine releases reported by ``cutoff`` (``geo_value``, ``value_raw``), the
+    releases its adaptive scale at that origin is measured from (``core.log_scale.released_by``). A
+    slice drops the releases before its training window, so they are read here from the whole prepared
+    files, ``value_raw`` as written, so every reader parses the same text."""
+    frames = []
+    for path in files:
+        header = list(pd.read_csv(path, nrows=0).columns)
+        columns = [c for c in ("geo_value", "report_date", "genuine_event", "value_raw") if c in header]
+        frame = pd.read_csv(path, usecols=columns, dtype={"geo_value": str, "value_raw": str})
+        if "geo_value" not in frame:
+            frame["geo_value"] = path.name.split(".")[0]
+        if "genuine_event" not in frame:
+            frame["genuine_event"] = False
+        frames.append(released_by(frame, cutoff))
+    return pd.concat(frames, ignore_index=True)
+
+
 def _split_predictions(part: Path, chunk_of_geo: dict, destination: Path) -> None:
     """One origin's DelphiRF predictions, as text, one file per assessment chunk."""
     destination.mkdir(parents=True, exist_ok=True)
@@ -178,7 +197,7 @@ def _stitch_streaming(sources: list[Path], target: Path) -> None:
 def _assess_chunk(index, files, schedule, config, params, as_of, comparator_parts, comparator_columns,
                   work, predictions_dir):
     prepared = enforce_target_maturity(_load(files), as_of)
-    cases = R.build_cases(prepared, schedule, config.genuine_testing)
+    cases = C.build_cases(prepared, schedule, config.genuine_testing)
     result = {"cases": 0, "cutoffs": [], "timing": None, "web": None}
     if cases.empty:
         return result
@@ -187,15 +206,15 @@ def _assess_chunk(index, files, schedule, config, params, as_of, comparator_part
     if not comparator.is_file():   # no DelphiRF row for these locations: an empty file with the columns
         pd.DataFrame(columns=comparator_columns).to_csv(comparator, index=False)
     chunk_config = replace(config, comparator_file=comparator)
-    wide, long, timing = R.issue_forecasts(cases, prepared, schedule, chunk_config, params)
+    wide, long, timing = P.issue_forecasts(cases, prepared, schedule, chunk_config, params)
     del prepared, cases
     comparator.unlink()
     long.to_csv(predictions_dir / f"chunk_{index:04d}.csv.gz", index=False, compression="gzip")
     scored = long[long.truth.notna()]
-    assessment = R._genuine_event_rows(scored)
+    assessment = C.genuine_event_rows(scored)
     # Bootstrap differences, by subset and comparison, split by origin: the whole-data table sorts by
     # (fold, geo_value, ...), so origin by origin, chunk by chunk, they are its rows in its order.
-    point_pairs, distribution_pairs, subsets = R.bootstrap_comparisons(config)
+    point_pairs, distribution_pairs, subsets = A.bootstrap_comparisons(config)
     arrays = {}
     for subset, max_lag in subsets:
         data = assessment if max_lag is None else assessment[assessment.lag <= max_lag]
@@ -263,9 +282,7 @@ def _unsupported(config, files, schedule: pd.DataFrame) -> list[str]:
     reasons = []
     if not files or any(path.suffix == ".parquet" for path in files):
         reasons.append("the chunked backtest reads one CSV file per location")
-    if "red" in config.prediction_layers:
-        reasons.append("RED compares every location with every other")
-    others = [method for method in config.prediction_layers
+    others = [method for method in config.model_methods
               if method in DELPHIRF_METHODS and method not in PRIMARY_METHODS]
     if others:
         reasons.append(f"the chunked backtest fits RevRoute DelphiRF only, not {others}")
@@ -338,7 +355,7 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
     if reasons:
         raise ValueError("the chunked backtest cannot run this dataset: " + "; ".join(reasons))
     preparation = read_autodelphirf_preparation(config.prepared_dir)
-    R.check_cleaning_contract(config, preparation)
+    C.check_cleaning_contract(config, preparation)
     skipped = read_skipped_locations(config.prepared_dir)
     if not skipped.empty:
         print(f"{len(skipped)} location(s) were skipped during preparation and are not forecast or "
@@ -346,12 +363,12 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
         print("\n".join(describe_skipped_locations(skipped)), flush=True)
     ensure_analysis_contract(config.prepared_dir, output)
     header = read_csv(files[0], nrows=0)
-    config = replace(config, working_scale=R.check_working_scale(header, config))
+    S.check_scaled(header, config)
     _reset_if_stale(output, work, _run_key(config, files, config.prepared_dir / config.schedule_file))
     schedule = schedule.sort_values("test_date", kind="stable").reset_index(drop=True)
     total = len(schedule)
-    modeling_profile = R.modeling_profile_of(config, preparation)
-    target_lag = R.resolve_run_target_lag(config, schedule, preparation, output)
+    modeling_profile = C.modeling_profile_of(config, preparation)
+    target_lag = C.resolve_run_target_lag(config, schedule, preparation, output)
     as_of = target_as_of_date(schedule)
     assess_groups = [files[i:i + assess_chunk_locations] for i in range(0, len(files), assess_chunk_locations)]
     diagnosis_file = work / "diagnosis.pkl"
@@ -385,7 +402,7 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
 
     # 2. origins ---------------------------------------------------------------------------------
     stage = perf_counter()
-    labels = {method: DELPHIRF_METHODS[method] for method in config.prediction_layers
+    labels = {method: DELPHIRF_METHODS[method] for method in config.model_methods
               if method in DELPHIRF_METHODS}
     trained = output / "_delphirf_predictions.csv.gz"
     origin_dir = Path(str(trained) + ".by_origin")
@@ -425,10 +442,18 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 kept = sum(pool.map(write_slice, groups, [slice_dir] * len(groups),
                                     [start] * len(groups), [end] * len(groups)))
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                releases = pd.concat(list(pool.map(scale_releases, groups, [cutoff] * len(groups))),
+                                     ignore_index=True)
+            # In the triangles' own format, so R reads it with the same parser.
+            releases_path = slice_dir.with_name(
+                f"origin_{k + 1:03d}.scale_releases.csv" + (".gz" if files[0].name.endswith(".gz") else ""))
+            releases.to_csv(releases_path, index=False)
             sliced = perf_counter() - began
             from ..revroute.pooling.compact.chunks import PreparedChunks
             prepared = PreparedChunks(slice_dir, files_per_chunk=pool_chunk_locations,
-                                      transform=_Transform(as_of))
+                                      transform=_Transform(as_of),
+                                      scale_releases=(cutoff, releases_path))
             config_k = replace(config, prepared_dir=slice_dir)
             current_pools = origin_dir / f"origin_{k + 1:03d}.pools.csv"
             state_dir = output / "stage2_states"
@@ -447,12 +472,13 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
                 _, fit_seconds, provenance = train_delphirf(
                     config_k, None, schedule.iloc[[k]].assign(fold_id=k + 1), labels, part,
                     pools=current_pools, model_dir=model_dir, latest_fold=total, origin_dir=origin_dir,
-                    save_models=save_models)
+                    save_models=save_models, scale_releases=releases_path)
             if state_dir.is_dir() and not any(state_dir.iterdir()):
                 state_dir.rmdir()
             _split_predictions(part, chunk_of_geo, work / "predictions" / f"origin_{k + 1:03d}")
             current_pools.unlink(missing_ok=True)
             shutil.rmtree(slice_dir)
+            releases_path.unlink(missing_ok=True)
             seconds = {"slice": sliced, "pools": pooled, "delphirf": fit_seconds,
                        "total": perf_counter() - began}
             (origin_dir / f"origin_{k + 1:03d}.done.json").write_text(json.dumps(
@@ -501,8 +527,8 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
                          comparator_quantile_template="q{tau:g}")
     write_resolved_config(config, output / "resolved_config.json")
     manifest = {"dataset": config.name, "chunked_backtest": True, "origins_finished": [k + 1 for k in finished],
-                "origins": len(finished), "methods": list(config.prediction_layers),
-                "evaluation_scale": "reporting", "working_scale": config.working_scale,
+                "origins": len(finished), "methods": list(config.model_methods),
+                "evaluation_scale": "reporting",
                 "delphirf_provenance": provenance, "models_saved": save_models,
                 "county_mode": county_record, "delphirf_seconds": delphirf_seconds,
                 "origin_seconds": {record["origin"]: record["seconds"] for record in records},
@@ -516,7 +542,7 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
     # 3. assessment ------------------------------------------------------------------------------
     stage = perf_counter()
     assessed = schedule.iloc[finished].assign(fold_id=[k + 1 for k in finished])
-    params = R.forecast_params(config, assessed, target_lag)
+    params = C.forecast_params(config, assessed, target_lag)
     predictions_dir = output / "predictions_by_location"
     if predictions_dir.exists():
         shutil.rmtree(predictions_dir)
@@ -541,11 +567,11 @@ def run_county_backtest(config, *, first_origin: int | None = None, last_origin:
               if timings else pd.DataFrame())
     if post_assessment:     # as `run`: the method comparison and the web tables are the post-assessment
         differences = _bootstrap_differences(assess_work, n, [k + 1 for k in finished])
-        R.method_comparison_bootstrap(None, config, differences=differences).to_csv(
+        A.method_comparison_bootstrap(None, config, differences=differences).to_csv(
             output / "bootstrap_pairwise_comparisons.csv", index=False)
         write_web_tables(combine_web_metric_parts([result["web"] for result in results
                                                    if result["web"] is not None]), output)
-    R.write_runtime_tables(output, timing, params, config, tuple(labels), delphirf_seconds)
+    P.write_runtime_tables(output, timing, params, config, tuple(labels), delphirf_seconds)
     raw_update = recorded_archive_state(config.prepared_dir, output)
     shutil.rmtree(assess_work)
     stages.append({"stage": "assessment", "seconds": perf_counter() - stage})

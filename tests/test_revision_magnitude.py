@@ -27,8 +27,9 @@ def test_a_stream_first_reported_at_lag_1_measures_revisions_from_lag_1(tmp_path
     row = triangle[(triangle.reference_date == "2022-02-15") & (triangle.lag == 3)].iloc[0]
     # Reference date 02-08 (k = 38), now at lag 10, against its lag-1 report.
     assert row.value_7dav_start_lag7 == 100 + 38 + 3
+    a = row.log1p_scale                                   # the triangle's scale, log1p(x / a)
     assert np.isclose(row.log_delta_value_7dav_lag7,
-                      np.log(100 + 38 + 24 + 1) - np.log(100 + 38 + 3 + 1))
+                      np.log1p((100 + 38 + 24) / a) - np.log1p((100 + 38 + 3) / a))
     # The feature is a revision magnitude, no longer a copy of the level feature.
     assert not np.allclose(triangle.log_delta_value_7dav_lag7.dropna(),
                            triangle.log_value_7dav_lag7[triangle.log_delta_value_7dav_lag7.notna()])

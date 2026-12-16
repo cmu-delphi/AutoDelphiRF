@@ -10,7 +10,7 @@ import pytest
 import autodelphirf.pre_diagnosis.diagnosis as diagnosis
 from autodelphirf.core.config import load_dataset_config
 from autodelphirf.pre_diagnosis.archive import diagnose_raw_archive
-from autodelphirf.workflow.run import run_pipeline
+from autodelphirf.workflow.pipeline import run_pipeline
 
 
 def episode(reference, releases):
@@ -61,7 +61,9 @@ def prepared_only_dataset(tmp_path, *, target_lag):
                          "target_date": reference + pd.Timedelta(days=7), "lag": lag,
                          "target_lag": 7, "log_value_7dav": np.log1p(50. + lag),
                          "log_value_target_7dav": np.log1p(60.),
-                         "log_delta_value_7dav_lag7": 0., "genuine_event": True})
+                         "log_delta_value_7dav_lag7": 0., "genuine_event": True,
+                         "log1p_scale": 1.0, "value_raw": 50. + lag, "value_7dav": 50. + lag,
+                         "value_target_7dav": 60.})
     pd.DataFrame(rows).to_csv(prepared / "aa.csv", index=False)
     schedule = {"test_date": ["2024-02-01"], "experiment_end_date": ["2024-02-08"],
                 "target_as_of_date": ["2024-02-16"],
@@ -78,7 +80,7 @@ def prepared_only_dataset(tmp_path, *, target_lag):
     config = tmp_path / "prepared.json"
     config.write_text(json.dumps({
         "name": "prepared", "prepared_dir": str(prepared), "output_dir": str(tmp_path / "out"),
-        "model_methods": ["baseline_null"], "prediction_layers": ["baseline_null"]}))
+        "model_methods": ["baseline_null"]}))
     return load_dataset_config(config)
 
 

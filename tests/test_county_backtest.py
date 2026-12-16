@@ -9,7 +9,7 @@ from autodelphirf.app import cli
 from autodelphirf.core.config import load_dataset_config
 from autodelphirf.workflow import county_backtest
 from autodelphirf.workflow.county_backtest import run_county_backtest
-from autodelphirf.workflow.run import run_pipeline
+from autodelphirf.workflow.pipeline import run_pipeline
 
 from test_skipped_and_duplicates import archive_frame
 
@@ -135,8 +135,8 @@ def test_chunked_backtest_choice(runs):
     use, reasons = county_backtest.chunked_backtest_choice(on, calibration=True)
     assert not use and "calibration" in reasons[0]
     use, reasons = county_backtest.chunked_backtest_choice(
-        replace(on, prediction_layers=tuple(on.prediction_layers) + ("red",)))
-    assert not use and "RED" in reasons[0]
+        replace(on, model_methods=tuple(on.model_methods) + ("naive_delphirf",)))
+    assert not use and "RevRoute DelphiRF only" in reasons[0]
 
 
 def test_a_rerun_with_other_settings_starts_over(runs, tmp_path, capsys):

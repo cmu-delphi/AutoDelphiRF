@@ -138,7 +138,7 @@ def test_the_diagnose_button_is_wired_idempotently(script):
 
 
 def test_custom_target_lag_continues_to_method_settings(script):
-    assert "acceptLag(value, false)" in script
+    assert "acceptLag(value)" in script
     accept_lag = script.split("function acceptLag", 1)[1].split("function initSchedule", 1)[0]
     assert "show('card-schedule')" in accept_lag
     assert "show('card-methods')" in accept_lag
@@ -321,7 +321,7 @@ def test_target_lag_figure_and_table_support_linked_exploration_and_selection(sc
     assert "updateGuide(point)" in script
     assert "$('custom-lag-input').value = point.lag" in script
     assert "$('completion-use-lag').addEventListener('click'" in script
-    assert "acceptLag(requested, false)" in script
+    assert "acceptLag(requested)" in script
 
 
 def test_diagnosis_names_both_date_axis_cadences(script):
@@ -388,10 +388,10 @@ def test_method_selector_uses_current_names_and_explanations_even_before_server_
     assert "naive_delphirf: 'Naive DelphiRF'" in script
     assert "global_delphirf: 'Global DelphiRF'" in script
     assert "The primary AutoDelphiRF method" in script
-    assert "small reporting lags are modeled separately" in script
+    assert "Fits each location and each reporting lag separately" in script
     assert "combines all locations and reporting lags" in script
-    assert "sparse reporting histories" in script
-    assert "WEB_HIDDEN_METHODS.has(layer.name)" in script
+    assert "sparse reporting histories" not in script
+    assert "similarity_weighted_delphirf" not in script
 
 
 def test_archive_terms_and_value_shapes_are_explained_in_plain_language(html):

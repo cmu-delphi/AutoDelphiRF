@@ -9,68 +9,61 @@ optional dependency: without it, or with ``AUTODELPHIRF_NUMBA=0``, the pure-nump
 """
 from __future__ import annotations
 
-from .. import _merge_kernels as _ref   # definitions identical to the reference module are taken from it
-import os
-
 import numpy as np
 
-try:  # optional
-    if os.environ.get("AUTODELPHIRF_NUMBA", "1") == "0":
-        raise ImportError("disabled by AUTODELPHIRF_NUMBA=0")
-    import numba
-    AVAILABLE = True
-except Exception:  # pragma: no cover - not installed, disabled, or an install that fails to load
-    import numba
-    AVAILABLE = False
+# The shared kernels (``revroute.pooling.shared._merge_kernels``), bound here so this backend's compiled
+# functions can call them; the numba probe (installed, AUTODELPHIRF_NUMBA) is the shared one.
+from ..shared import _merge_kernels as _shared
+from ..shared._merge_kernels import AVAILABLE, numba  # noqa: F401
 
 
 if AVAILABLE:
-    _pairwise = _ref._pairwise
+    _pairwise = _shared._pairwise
 
-    _numpy_sum = _ref._numpy_sum
+    _numpy_sum = _shared._numpy_sum
 
     from numba.core import cgutils as _cgutils
     from numba.extending import intrinsic as _intrinsic
 
-    _as_voidptr = _ref._as_voidptr
+    _as_voidptr = _shared._as_voidptr
 
-    _view_i64 = _ref._view_i64
+    _view_i64 = _shared._view_i64
 
-    _view_f64 = _ref._view_f64
+    _view_f64 = _shared._view_f64
 
-    _running_at = _ref._running_at
+    _running_at = _shared._running_at
 
-    _windows = _ref._windows
+    _windows = _shared._windows
 
-    _F_at = _ref._F_at
+    _F_at = _shared._F_at
 
-    _first_reaching = _ref._first_reaching
+    _first_reaching = _shared._first_reaching
 
-    _window_one = _ref._window_one
-
-
-    _risk_sums = _ref._risk_sums
+    _window_one = _shared._window_one
 
 
-    _windows_bsearch_views = _ref._windows_bsearch_views
+    _risk_sums = _shared._risk_sums
 
-    _risk_sums_views = _ref._risk_sums_views
+
+    _windows_bsearch_views = _shared._windows_bsearch_views
+
+    _risk_sums_views = _shared._risk_sums_views
 
     # scipy's compiled betainc (the function behind the scipy.special.betainc ufunc), callable from numba.
     try:
         import ctypes as _ctypes
         from numba.extending import get_cython_function_address as _cython_address
-        _betainc_c = _ref._betainc_c
+        _betainc_c = _shared._betainc_c
         HAVE_C_BETAINC = True
     except Exception:  # pragma: no cover - a scipy without the exported function
         HAVE_C_BETAINC = False
 
     if HAVE_C_BETAINC:
-        _betainc_many = _ref._betainc_many
+        _betainc_many = _shared._betainc_many
 
-        _clip01 = _ref._clip01
+        _clip01 = _shared._clip01
 
-        _delta_fused = _ref._delta_fused
+        _delta_fused = _shared._delta_fused
 
     @numba.njit(cache=True)
     def _prev_union(idxA, idxC, b):
@@ -167,17 +160,17 @@ if AVAILABLE:
                 sumA[c] = sa_; sumC[c] = sc_; supA[c] = ha_; supC[c] = hc_
 
 
-    pairs_to_bits = _ref.pairs_to_bits
+    pairs_to_bits = _shared.pairs_to_bits
 
-    rows_to_bits = _ref.rows_to_bits
+    rows_to_bits = _shared.rows_to_bits
 
-    symmetrize_bits = _ref.symmetrize_bits
+    symmetrize_bits = _shared.symmetrize_bits
 
-    bit_linkage_roots = _ref.bit_linkage_roots
+    bit_linkage_roots = _shared.bit_linkage_roots
 
-    equal_value_linkage_roots = _ref.equal_value_linkage_roots
+    equal_value_linkage_roots = _shared.equal_value_linkage_roots
 
-    first_occurrence_mask = _ref.first_occurrence_mask
+    first_occurrence_mask = _shared.first_occurrence_mask
 
     @numba.njit(cache=True)
     def _row_find(nbr, s, e, x):
@@ -374,25 +367,25 @@ if AVAILABLE:
 else:
     HAVE_C_BETAINC = False
 
-_SCRATCH = _ref._SCRATCH
+_SCRATCH = _shared._SCRATCH
 
 
-_fused_available = _ref._fused_available
+_fused_available = _shared._fused_available
 
 
-_scratch = _ref._scratch
+_scratch = _shared._scratch
 
 
-_scipy_betainc = _ref._scipy_betainc
+_scipy_betainc = _shared._scipy_betainc
 
 
-_viewable = _ref._viewable
+_viewable = _shared._viewable
 
 
-_addresses = _ref._addresses
+_addresses = _shared._addresses
 
 
-delta_batch_sparse = _ref.delta_batch_sparse
+delta_batch_sparse = _shared.delta_batch_sparse
 
 
 #: Window runs per bound in ``delta_bounds_table`` (each costs one betainc).

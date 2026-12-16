@@ -182,11 +182,36 @@ and denominator columns. A file without a geography column can be explicitly
 treated as a single-location dataset; it can pool information across lags but
 not across locations.
 
+`--value-type` selects the value columns, as DelphiRF does:
+
+- `count` uses the first value column as given. With more columns it warns that
+  the rest are ignored.
+- `fraction` uses one value column directly as a ratio or percentage, or the
+  first two as numerator and denominator (non-negative counts). With more than
+  two it warns that only the first two are used, and with two it warns which
+  column is the numerator and which the denominator. Two columns are forecast as
+  `num / max(denom, num, 1)`; their seven-day averages, lags and targets are
+  built per component first.
+
+Values and forecasts stay within the range the data can take. They are never
+negative. Numerator/denominator fractions are at most 1; a single value column
+has no upper limit unless you set one with `preprocessing.upper_bound` (or
+`--upper-bound`), for example `100` for data reported as percentages. Reported
+values above the limit are capped at it before modelling, with a warning, and
+every forecast quantile is capped at it. An update keeps the first run's limit.
+
+DelphiRF models each value as `z = log1p(x / a)` and returns `a * expm1(z)`.
+By default `a` is adaptive: for each location and forecast origin, the median
+positive value of the releases reported by that origin, so later releases never
+affect it and the forecasts do not depend on the unit of measurement. Set
+`preprocessing.log1p_scale` (or `--log1p-scale`) to fix it; an update keeps the
+first run's choice.
+
 ## Additional command-line options
 
 When they are not supplied by the user, AutoDelphiRF diagnoses the reporting
 cadence, revision feature lags, training-window length, and retraining calendar.
-The selected target lag is always supplied or confirmed by the user.
+The selected target lag is always supplied by the user after reviewing the diagnosis.
 
 For custom column names, replace the example file and column names below with
 the names in your archive:
@@ -272,6 +297,17 @@ The per-quantile pools are written to `revroute_pools_by_quantile.csv`;
 `revroute_pools.csv` holds the median's pools, which the pool summaries and
 assessments use.
 
+`"model_methods"` lists the methods to run. The default,
+`["baseline_null", "delphirf"]`, is RevRoute (stage 1 and stage 2 pooling)
+followed by one DelphiRF fit per pool, plus the latest value as a reference.
+Two DelphiRF comparators can be added:
+
+- `"naive_delphirf"`: one DelphiRF fit per location and per lag, for every lag
+  below the target lag (training rows within one day of the lag, DelphiRF's
+  usual `lag_pad`); no pooling across locations or lags.
+- `"global_delphirf"`: one DelphiRF fit per origin over all locations and all
+  lags, with location indicators.
+
 These top-level fields control RevRoute training and forecasting:
 
 - `"genuine_training": true` trains only on genuine events, the rows with a
@@ -293,17 +329,22 @@ These top-level fields control RevRoute training and forecasting:
   setting is always passed to DelphiRF explicitly, and an update keeps the first
   run's. It needs a DelphiRF with `revision_offset`. On NHSN it changed the
   weighted interval score by less than 0.1%.
-- `"naive_delphirf_pivc": true` (default `false`) fits the Naive DelphiRF
-  comparator with PIVC: DelphiRF's pivotal penalty on the extra predictors
+- `"naive_delphirf_extras_penalty"` and
+  `"revroute_delphirf_extras_penalty"` independently select `"fixed"` (the
+  default) or `"pivotal"` for the two DelphiRF methods. Pivotal uses PIVC on
+  the extra predictors
   (`log_delta_value_7dav_lag*`, `W*_issue`; `extras_penalty = "pivotal"`,
   `extras_c = 1.1`, after Belloni and Chernozhukov 2011,
   doi:10.1214/10-AOS827) and clipping of their forecast-time values to the
   training 0.5%/99.5% quantiles (`extras_clip`). With one shared lasso penalty
   these features are effectively unpenalized and single-location fits overfit
-  them; PIVC improved Naive DelphiRF by 4-11% in our checks (NHSN, NSSP, CHNG
-  held-out counties, state ILINet). RevRoute pools are not affected (PIVC did
-  not help pooled fits). It changes results, needs a DelphiRF with
-  `extras_penalty`, and an update keeps the first run's setting.
+  them. PIVC improved Naive DelphiRF by 4-11% in our checks (NHSN, NSSP, CHNG
+  held-out counties, state ILINet); it did not improve RevRoute in those checks,
+  so RevRoute still defaults to `"fixed"`. The setting applies only to the
+  DelphiRF fitting step: RevRoute's pools (stage 1 and stage 2) are built the
+  same either way, and Global DelphiRF always uses `"fixed"`.
+  Either setting changes model fits, needs a DelphiRF with `extras_penalty`, and
+  an update keeps the first run's settings.
 - `"prepare_workers"` (default `1`) prepares that many locations in parallel
   (forked processes; not on Windows). It changes only the runtime: every
   location's triangle is the same as when the locations are prepared in turn.
@@ -509,7 +550,7 @@ working-scale 10th, 50th, and 90th percentiles of 1.0, 1.5, and 2.0. On
 January 8, a new forecast for the same location and reference date has median
 2.3. The new median exceeds the earlier 90th percentile, so the 7-day decision
 is flagged; its normalized jump is `(2.3 - 1.5) / (2.0 - 1.0) = 0.8`.
-On a `log1p` working scale, the earlier reporting-scale interval is approximately
+On the working scale `log1p(x / a)` with `a = 1`, the earlier reporting-scale interval is approximately
 `[1.72, 6.39]`. A later target value of 7 makes its retrospective interval-miss
 label 1. The target value does not enter the flag or jump calculation:
 

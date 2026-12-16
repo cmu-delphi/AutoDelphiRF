@@ -43,12 +43,12 @@ def test_the_provisional_value_is_on_the_targets_smoothing_level():
 def test_revroute_trajectories_use_the_targets_smoothing_level(tmp_path, monkeypatch):
     seen = {}
 
-    class Geometry:
-        tasks = [("aa", 1)]
+    class Seen(Exception):
+        pass
 
     def fake_pooling(training, target_lag, **kwargs):
         seen.update(kwargs)
-        return Geometry(), [0], .1, None, None
+        raise Seen  # the arguments are all this test needs
 
     monkeypatch.setattr(pooling_plan, "rolling_completed_training",
                         lambda prepared, cutoff, days: prepared)
@@ -56,8 +56,8 @@ def test_revroute_trajectories_use_the_targets_smoothing_level(tmp_path, monkeyp
     schedule = pd.DataFrame({"test_date": pd.to_datetime(["2022-03-01"]),
                              "training_days": [180], "target_lag": [14],
                              "target_column": ["log_value_target"]})
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, tmp_path / "pools.csv", min_pool_rows=0,
-                                  pool_rule="min_rows")
+    with pytest.raises(Seen):
+        pooling_plan.learn_task_pools(pd.DataFrame(), schedule, tmp_path / "pools.csv")
     assert seen["target_column"] == "log_value_target"
     assert seen["value_column"] == "log_value_raw"
 
@@ -82,25 +82,32 @@ def test_01_and_1_are_different_locations_in_diagnosis(tmp_path):
 
 
 def test_preserved_pools_keep_leading_zeros(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autodelphirf.revroute.pooling.bv_pinball import QUANTILE_LEVELS
+    from autodelphirf.revroute.pooling.clustering import SparseTaskGeometry
+
     output = tmp_path / "revroute_pools.csv"
-    pd.DataFrame({"fold": [1], "cutoff": ["2026-01-02"], "geo_value": ["01"],
-                  "lag": [1], "pool": [17], "threshold": [.2]}).to_csv(output, index=False)
+    quantile_file = tmp_path / "revroute_pools_by_quantile.csv"
+    n = len(QUANTILE_LEVELS)
+    pd.DataFrame({"fold": [1] * n, "cutoff": ["2026-01-02"] * n, "geo_value": ["01"] * n,
+                  "lag": [1] * n, "pool": [17] * n, "threshold": [.2] * n,
+                  "tau": QUANTILE_LEVELS}).to_csv(quantile_file, index=False)
     pd.DataFrame({"fold": [1], "cutoff": ["2026-01-02"], "represented_tasks": [1]}).to_csv(
         tmp_path / "revroute_pool_summary.csv", index=False)
-
-    class Geometry:
-        tasks = [("06", 2)]
-
+    tasks = [("06", 2), ("06", 3)]
+    geometry = SparseTaskGeometry(tasks, np.arange(2.0).reshape(2, 1), [np.zeros(3)] * 2, np.zeros(2))
+    prototypes = SimpleNamespace(rows=[np.arange(5), np.arange(5)])
     monkeypatch.setattr(pooling_plan, "rolling_completed_training",
                         lambda prepared, cutoff, days: prepared)
     monkeypatch.setattr(pooling_plan, "sparse_task_pooling",
-                        lambda *args, **kwargs: (Geometry(), [3], .4, None, None))
+                        lambda *args, **kwargs: (geometry, np.array([0, 1]), .4, None, prototypes))
+    monkeypatch.setattr(pooling_plan, "revision_targets",
+                        lambda *args, **kwargs: [np.linspace(0, .1, 5), np.linspace(.2, .3, 5)])
     schedule = pd.DataFrame({"test_date": pd.to_datetime(["2026-01-02", "2026-01-09"]),
                              "training_days": [30, 30], "target_lag": [28, 28],
                              "target_column": ["target", "target"]})
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=0,
-                                  preserve_existing=True, pool_rule="min_rows")
-    assert read_csv(output).geo_value.tolist() == ["01", "06"]
+    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, preserve_existing=True)
+    assert sorted(set(read_csv(quantile_file).geo_value)) == ["01", "06"]
 
 
 @requires_delphirf
@@ -159,23 +166,6 @@ def test_a_specified_target_lag_skips_the_target_lag_diagnosis():
     assert report.resolved_target_lag == 21
 
 
-def test_red_learns_remaining_revision_on_the_targets_smoothing_level():
-    from autodelphirf.comparators.red_routing import build_curve_routing
-    rows = []
-    for reference in pd.date_range("2022-01-01", periods=12):
-        for lag in range(0, 7):
-            rows.append({"geo_value": "aa", "reference_date": reference, "lag": lag,
-                         "genuine_event": True,
-                         "log_value_raw": np.log1p(50. + 5 * lag),
-                         "log_value_7dav": np.log1p(1000.),
-                         "log_value_target": np.log1p(90.),
-                         "log_value_target_7dav": np.log1p(2000.)})
-    route = build_curve_routing(pd.DataFrame(rows), target_lag=7,
-                                target_column="log_value_target", initial_lag=0)
-    expected = np.log1p(90.) - np.log1p(50. + 5 * route.donors.lag.to_numpy())
-    assert np.allclose(route.donors.real_remaining_revision.to_numpy(), expected)
-
-
 def test_a_smoothed_target_keeps_the_seven_day_averaging(make_archive, tmp_path):
     spec = build_spec("x", make_archive(max_lag=70), tmp_path / "x", target_lag=14,
                       smoothed_target=True)
@@ -210,18 +200,20 @@ def test_a_fraction_with_a_smoothed_target_runs_end_to_end(tmp_path):
     predictions = read_csv(work / "results" / "predictions.csv.gz",
                            parse_dates=["reference_date", "report_date"])
     scored = predictions[predictions.method.eq("baseline_null") & predictions.truth.notna()]
-    joined = scored.merge(triangle[keys + ["log_value_target_7dav", "log_value_7dav"]],
+    joined = scored.merge(triangle[keys + ["value_target_7dav", "value_7dav"]],
                           on=keys, how="inner")
     assert len(joined) == len(scored) > 0
-    assert np.allclose(joined.truth_working, joined.log_value_target_7dav)
-    assert np.allclose(joined.prediction_working, joined.log_value_7dav)
+    # The working scale is log1p(x / a), with each case's scale a at its origin.
+    assert np.allclose(joined.truth_working, np.log1p(joined.value_target_7dav / joined.log1p_scale))
+    assert np.allclose(joined.prediction_working, np.log1p(joined.value_7dav / joined.log1p_scale))
     model = predictions[predictions.method.eq("delphirf")]
     assert model.model_available.all()
     available = model[model.prediction_working.notna()]
     assert len(available) > 0
-    # A numerator/denominator target is a log ratio, so DelphiRF—not Python—
-    # returns exp(working) on the reporting scale.
-    assert np.allclose(available.prediction, np.exp(available.prediction_working))
+    # A numerator/denominator fraction num / max(denom, num, 1) is modelled as
+    # log1p(x / a) like any value, and DelphiRF returns a * expm1(working) in [0, 1].
+    assert np.allclose(available.prediction, np.clip(
+        available.log1p_scale * np.expm1(available.prediction_working), 0, 1))
 
 
 @requires_delphirf
@@ -238,8 +230,11 @@ def test_a_one_column_rate_is_inverse_transformed_once_by_delphirf(tmp_path):
     model = predictions[
         predictions.method.eq("delphirf") & predictions.prediction_working.notna()]
     assert len(model) > 0
-    # A precomputed rate is still one value column and uses log(value + 1).
-    assert np.allclose(model.prediction, np.expm1(model.prediction_working))
+    # One value column is modelled as given, log1p(x / a), and returned once,
+    # non-negative with no upper bound.
+    assert model.upper_bound.isna().all()
+    assert np.allclose(model.prediction,
+                       np.maximum(model.log1p_scale * np.expm1(model.prediction_working), 0))
 
 
 @requires_delphirf

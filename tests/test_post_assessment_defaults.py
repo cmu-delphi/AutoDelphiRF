@@ -2,7 +2,7 @@
 import pandas as pd
 
 from autodelphirf.app.cli import build_parser, main
-from autodelphirf.workflow import run as workflow_run
+from autodelphirf.workflow import assessment_pipeline as assessment
 
 
 def _calls(monkeypatch):
@@ -15,31 +15,31 @@ def _calls(monkeypatch):
                                          "calibration_comparison", "interval_calibration",
                                          "quantile_reliability", "pit_diagnostics", "bootstrap")}
 
-    monkeypatch.setattr(workflow_run, "run_reliability_and_calibration", fake_reliability)
-    monkeypatch.setattr(workflow_run, "method_comparison_bootstrap",
+    monkeypatch.setattr(assessment, "run_reliability_and_calibration", fake_reliability)
+    monkeypatch.setattr(assessment, "method_comparison_bootstrap",
                         lambda long, config: pd.DataFrame({"comparison": ["delphirf - baseline"]}))
     return calls
 
 
 def test_by_default_neither_calibration_nor_pit_is_computed(monkeypatch):
     calls = _calls(monkeypatch)
-    out = workflow_run.run_post_assessment(pd.DataFrame(), config=None)
+    out = assessment.run_post_assessment(pd.DataFrame(), config=None)
     assert calls == []
-    assert all(out[name].empty for name in workflow_run.CALIBRATION_OUTPUTS + workflow_run.PIT_OUTPUTS)
+    assert all(out[name].empty for name in assessment.CALIBRATION_OUTPUTS + assessment.PIT_OUTPUTS)
     assert out["bootstrap"].comparison.tolist() == ["delphirf - baseline"]
 
 
 def test_pit_alone_uses_the_pit_mode(monkeypatch):
     calls = _calls(monkeypatch)
-    out = workflow_run.run_post_assessment(pd.DataFrame(), config=None, pit=True)
+    out = assessment.run_post_assessment(pd.DataFrame(), config=None, pit=True)
     assert calls == ["pit"]
-    assert all(out[name].empty for name in workflow_run.CALIBRATION_OUTPUTS)
+    assert all(out[name].empty for name in assessment.CALIBRATION_OUTPUTS)
     assert not out["pit_diagnostics"].empty and not out["bootstrap"].empty
 
 
 def test_calibration_without_pit_drops_the_pit_tables(monkeypatch):
     calls = _calls(monkeypatch)
-    out = workflow_run.run_post_assessment(pd.DataFrame(), config=None, calibration=True)
+    out = assessment.run_post_assessment(pd.DataFrame(), config=None, calibration=True)
     assert calls == ["full"]
     assert not out["calibration"].empty
     assert out["pit_diagnostics"].empty and out["quantile_reliability"].empty

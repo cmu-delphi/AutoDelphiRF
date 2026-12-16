@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..comparators.red import ROUTED_TAUS
+from ..core.quantiles import QUANTILE_TAUS
 
 
-def wis(q: np.ndarray, truth: np.ndarray, taus: np.ndarray = ROUTED_TAUS) -> np.ndarray:
+def wis(q: np.ndarray, truth: np.ndarray, taus: np.ndarray = QUANTILE_TAUS) -> np.ndarray:
     """DelphiRF weighted interval score: twice the mean pinball loss.
 
     This is a direct vectorization of ``DelphiRF::weighted_interval_score``.

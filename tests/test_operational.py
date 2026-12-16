@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -58,6 +59,36 @@ def test_a_contract_frozen_with_target_lag_tolerances_names_them(tmp_path):
         ensure_analysis_contract(prepared, results)
 
 
+def test_the_scale_a_is_frozen_by_the_first_run(tmp_path):
+    # Changing a would put an update's forecasts on another working scale than
+    # the deployment's, so it is part of the analysis contract.
+    raw = tmp_path / "raw.csv"
+    raw.write_text("geo_value,reference_date,report_date,value\n")
+    results = tmp_path / "results"
+    prepared = preparation(tmp_path, raw, log1p_scale=None)
+    assert ensure_analysis_contract(prepared, results)["settings"]["log1p_scale"] is None
+    preparation(tmp_path, raw, log1p_scale=5.0)
+    with pytest.raises(ValueError, match=r"\['log1p_scale'\]"):
+        ensure_analysis_contract(prepared, results)
+    # A contract frozen before the field existed lacks it: the default (None) is no change.
+    contract = json.loads((results / "analysis_contract.json").read_text())
+    del contract["settings"]["log1p_scale"]
+    (results / "analysis_contract.json").write_text(json.dumps(contract))
+    preparation(tmp_path, raw, log1p_scale=None)
+    ensure_analysis_contract(prepared, results)
+
+
+def test_the_upper_bound_is_frozen_by_the_first_run(tmp_path):
+    raw = tmp_path / "raw.csv"
+    raw.write_text("geo_value,reference_date,report_date,value\n")
+    results = tmp_path / "results"
+    prepared = preparation(tmp_path, raw, upper_bound=100.0)
+    assert ensure_analysis_contract(prepared, results)["settings"]["upper_bound"] == 100.0
+    preparation(tmp_path, raw, upper_bound=None)
+    with pytest.raises(ValueError, match=r"\['upper_bound'\]"):
+        ensure_analysis_contract(prepared, results)
+
+
 def test_raw_archive_state_detects_an_unchanged_or_updated_file(tmp_path):
     raw = tmp_path / "raw.csv"
     rows = pd.DataFrame({
@@ -87,7 +118,7 @@ def forecast(value=11., truth=None):
         "lag": [1], "prediction": [value], "prediction_working": [2.4],
         "provisional_value": [10.], "predicted_remaining_revision": [1.],
         "truth": [truth], "absolute_error": [None if truth is None else abs(truth-value)],
-        "q0.5": [value],
+        "q0.5": [value], "log1p_scale": [1.0],
     })
 
 
@@ -104,11 +135,16 @@ def test_forecast_ledger_is_idempotent_and_allows_truth_to_arrive(tmp_path):
 
 
 def test_operational_pooling_preserves_issued_origins(tmp_path, monkeypatch):
+    from autodelphirf.revroute.pooling.bv_pinball import QUANTILE_LEVELS
+    from autodelphirf.revroute.pooling.clustering import SparseTaskGeometry
+
     output = tmp_path / "revroute_pools.csv"
     pd.DataFrame({
-        "fold": [1], "cutoff": ["2026-01-02"], "geo_value": ["a"],
-        "lag": [1], "pool": [17], "threshold": [.2],
-    }).to_csv(output, index=False)
+        "fold": [1] * len(QUANTILE_LEVELS), "cutoff": ["2026-01-02"] * len(QUANTILE_LEVELS),
+        "geo_value": ["a"] * len(QUANTILE_LEVELS), "lag": [1] * len(QUANTILE_LEVELS),
+        "pool": [17] * len(QUANTILE_LEVELS), "threshold": [.2] * len(QUANTILE_LEVELS),
+        "tau": QUANTILE_LEVELS,
+    }).to_csv(tmp_path / "revroute_pools_by_quantile.csv", index=False)
     pd.DataFrame({
         "fold": [1], "cutoff": ["2026-01-02"], "represented_tasks": [1],
     }).to_csv(tmp_path / "revroute_pool_summary.csv", index=False)
@@ -117,24 +153,23 @@ def test_operational_pooling_preserves_issued_origins(tmp_path, monkeypatch):
         "training_days": [30, 30], "target_lag": [28, 28],
         "target_column": ["target", "target"],
     })
-
-    class Geometry:
-        tasks = [("b", 2)]
+    tasks = [("b", 2), ("b", 3)]
+    geometry = SparseTaskGeometry(tasks, np.arange(2.0).reshape(2, 1), [np.zeros(3)] * 2, np.zeros(2))
+    prototypes = SimpleNamespace(rows=[np.arange(5), np.arange(5)])
 
     calls = []
     monkeypatch.setattr(pooling_plan, "rolling_completed_training",
                         lambda prepared, cutoff, days:
                         calls.append(cutoff) or prepared)
     monkeypatch.setattr(pooling_plan, "sparse_task_pooling",
-                        lambda *args, **kwargs: (Geometry(), [3], .4, None, None))
-    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, min_pool_rows=0,
-                                  preserve_existing=True, pool_rule="min_rows")
-    saved = pd.read_csv(output)
+                        lambda *args, **kwargs: (geometry, np.array([0, 1]), .4, None, prototypes))
+    monkeypatch.setattr(pooling_plan, "revision_targets",
+                        lambda *args, **kwargs: [np.linspace(0, .1, 5), np.linspace(.2, .3, 5)])
+    pooling_plan.learn_task_pools(pd.DataFrame(), schedule, output, preserve_existing=True)
+    saved = pd.read_csv(tmp_path / "revroute_pools_by_quantile.csv")
     assert calls == [pd.Timestamp("2026-01-09")]
-    assert saved[["cutoff", "pool"]].to_dict("records") == [
-        {"cutoff": "2026-01-02", "pool": 17},
-        {"cutoff": "2026-01-09", "pool": 3},
-    ]
+    assert saved[saved.cutoff == "2026-01-02"].pool.unique().tolist() == [17]
+    assert sorted(saved.cutoff.unique()) == ["2026-01-02", "2026-01-09"]
 
 
 def test_update_selects_only_latest_applicable_origin(tmp_path):
@@ -205,11 +240,11 @@ def test_truth_refresh_scores_ledger_without_regenerating_predictions(tmp_path):
         "geo_value": ["a"], "reference_date": pd.to_datetime(["2026-01-01"]),
         "report_date": pd.to_datetime(["2026-01-29"]),
         "target_date": pd.to_datetime(["2026-01-29"]),
-        "target": [float(np.log1p(12.))],
+        "value_target": [12.],
     })
     prepared["target_lag"] = 28
     result = refresh_forecast_ledger_truth(
-        prepared, "target", "log_value", tmp_path, as_of_date=pd.Timestamp("2026-01-29"))
+        prepared, "log_value_target", tmp_path, as_of_date=pd.Timestamp("2026-01-29"))
     saved = read_forecast_ledger(tmp_path)
     assert result["resolved_rows"] == 1
     assert saved.loc[0, "prediction"] == 11

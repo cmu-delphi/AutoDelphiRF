@@ -7,23 +7,21 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from autodelphirf.comparators.red_prediction import replay
+from autodelphirf.models.fit_spec import training_r_source
 from autodelphirf.workflow.methods import (DELPHIRF_METHODS,
                                            train_requested_delphirf as train_delphirf)
 from autodelphirf.models.revroute_delphirf import PRIMARY_METHOD_ID
-from autodelphirf.workflow.run import build_cases
+from autodelphirf.workflow.case_construction import build_cases, cases_by_origin
 from autodelphirf.post_assessment.inference import primary_comparison_pairs
 from autodelphirf.core.registry import DEFAULT_LAYERS, PREDICTION_LAYERS
 from autodelphirf.core.resources import resource_path
 
 
-def test_red_implementation_lives_only_with_comparators():
-    from autodelphirf.comparators.red_prediction import replay as comparator_replay
-    from autodelphirf.comparators.red_routing import compute_weights as comparator_weights
-
-    assert comparator_replay.__module__ == "autodelphirf.comparators.red_prediction"
-    assert comparator_weights.__module__ == "autodelphirf.comparators.red_routing"
-    revroute = Path(__file__).parents[1] / "src" / "autodelphirf" / "revroute"
+def test_red_and_similarity_weighted_comparators_are_removed():
+    package = Path(__file__).parents[1] / "src" / "autodelphirf"
+    assert not list((package / "comparators").glob("red*.py"))
+    assert not (package / "resources" / "similarity_pooling.R").exists()
+    revroute = package / "revroute"
     assert not (revroute / "prediction.py").exists()
     assert not (revroute / "routing.py").exists()
 
@@ -41,7 +39,7 @@ def test_workflow_dispatches_primary_and_comparator_owned_methods():
 
     assert PRIMARY_METHODS == {"delphirf": "RevRoute DelphiRF"}
     assert set(COMPARATOR_DELPHIRF_METHODS) == {
-        "naive_delphirf", "similarity_weighted_delphirf", "global_delphirf"}
+        "naive_delphirf", "global_delphirf"}
     assert DELPHIRF_METHODS == {**PRIMARY_METHODS, **COMPARATOR_DELPHIRF_METHODS}
 
 
@@ -52,8 +50,8 @@ def test_primary_dispatch_builds_revroute_pools_without_comparator_adapter(tmp_p
     captured = {}
     rules = {}
 
-    def fake_pools(prepared, schedule, output, min_pool_rows, pool_rule, pool_workers, pool_resolution):
-        rules.update(pool_rule=pool_rule, pool_workers=pool_workers, pool_resolution=pool_resolution)
+    def fake_pools(prepared, schedule, output, pool_workers, pool_resolution):
+        rules.update(pool_workers=pool_workers, pool_resolution=pool_resolution)
         return pools
 
     monkeypatch.setattr(dispatcher, "prepare_revroute_delphirf", fake_pools)
@@ -64,18 +62,18 @@ def test_primary_dispatch_builds_revroute_pools_without_comparator_adapter(tmp_p
 
     monkeypatch.setattr(dispatcher, "train_delphirf", fake_backend)
     _, _, provenance = dispatcher.train_requested_delphirf(
-        SimpleNamespace(revroute_min_pool_rows=0), pd.DataFrame(), pd.DataFrame(), ("delphirf",),
+        SimpleNamespace(), pd.DataFrame(), pd.DataFrame(), ("delphirf",),
         tmp_path / "predictions.csv.gz")
     assert captured == {"labels": {"delphirf": "RevRoute DelphiRF"}, "pools": pools, "save_models": True}
     assert provenance["primary_method_id"] == "revroute_delphirf"
-    # A config without the pooling options keeps the minimum pool size.
-    assert rules == {"pool_rule": "min_rows", "pool_workers": 1, "pool_resolution": 0.0}
+    # A config without the pooling options uses one worker and exact pooling.
+    assert rules == {"pool_workers": 1, "pool_resolution": 0.0}
 
 
 def test_revroute_backend_does_not_enter_delphirf_lag_band_loop():
-    source = resource_path("train_delphirf.R").read_text()
+    source = training_r_source()
     primary = source.index('if ("RevRoute DelphiRF" %in% requested_methods)')
-    lag_bands = source.index("for (group in lag_groups)")
+    lag_bands = source.index("for (test_lag in test_lags)")
     assert primary < lag_bands
     primary_block = source[primary:lag_bands]
     assert "fit_one(pool_train, pool_test" in primary_block
@@ -83,27 +81,30 @@ def test_revroute_backend_does_not_enter_delphirf_lag_band_loop():
 
 
 def test_revroute_trains_pools_without_immediate_forecast_rows():
-    source = resource_path("train_delphirf.R").read_text()
+    source = training_r_source()
     assert "untested_pools <- if (keep_models) setdiff" in source   # only when models are kept
     assert "train_only = TRUE" in source
     assert "make_predictions = !train_only" in source
 
 
-def test_similarity_weights_are_anchored_at_each_forecast_origin():
-    source = resource_path("train_delphirf.R").read_text()
+def test_recency_weights_are_anchored_at_each_forecast_origin():
+    source = training_r_source()
     # One set of anchors per origin, from all data reported by the cutoff and kept per location.
     # Only the five columns the DelphiRF helper reads cross its data-frame boundary.
-    assert 'anchor_source <- all_data[report_date <= cutoff, ..anchor_columns]' in source
+    # The triangle at the cutoff, on its locations' working scales there (see --log1p-scale).
+    assert 'fold_data <- scale_at_cutoff(all_data, window$cutoff)' in source
+    assert 'anchors <- origin_anchors(window$cutoff, fold_data)' in source
+    assert 'anchor_source <- frame[report_date <= cutoff, ..anchor_columns]' in source
     assert 'anchors <- DelphiRF::create_weight_anchors(anchor_source, cutoff, by = "geo_value")' in source
     assert 'by = "geo_value")' in source
     assert "DelphiRF::add_weights_related(as.data.frame(train), anchors)" in source
-    assert source.count("anchors = anchors") == 5
+    assert source.count("anchors = anchors") == 4
     assert "add_weights_related(fe$train)" not in source
 
 
 def test_scheduled_retraining_is_not_gated_by_new_forecast_cases():
     source = (Path(__file__).parents[1] / "src" / "autodelphirf" /
-              "workflow" / "run.py").read_text()
+              "workflow" / "pipeline.py").read_text()
     assert "retraining_required or not incremental_cases.empty" in source
 
 
@@ -111,7 +112,7 @@ def test_default_is_revroute_pooling_plus_real_delphirf():
     assert PRIMARY_METHOD_ID == "revroute_delphirf"
     assert DEFAULT_LAYERS == ("baseline_null", "delphirf")
     assert set(DELPHIRF_METHODS) == {
-        "delphirf", "naive_delphirf", "similarity_weighted_delphirf", "global_delphirf"}
+        "delphirf", "naive_delphirf", "global_delphirf"}
     assert set(DELPHIRF_METHODS) <= set(PREDICTION_LAYERS)
 
 
@@ -123,17 +124,17 @@ def test_default_postforecast_comparison_uses_the_carry_forward_reference():
 
 
 def test_r_backend_calls_the_installed_delphirf_package():
-    source = resource_path("train_delphirf.R").read_text()
+    source = training_r_source()
     assert "library(DelphiRF)" in source
     assert "DelphiRF::revision_forecast" in source
-    assert "DelphiRF::prospective_pooling_plan" not in source
-    assert "prospective_pooling_plan(" in source
+    assert "prospective_pooling_plan" not in source
+    assert "Similarity-weighted DelphiRF" not in source
     assert "observation_weights_col" not in source
     assert "pkgload::load_all" not in source
 
 
 def test_r_training_accepts_targets_observable_on_the_origin_date():
-    source = resource_path("train_delphirf.R").read_text()
+    source = training_r_source()
     # The stored target date is used as is; it is never rebuilt per fold.
     assert "report_date <= cutoff & target_date <= cutoff" in source
     assert "target_date > cutoff - schedule$training_days[[fold]]" in source
@@ -141,7 +142,7 @@ def test_r_training_accepts_targets_observable_on_the_origin_date():
 
 
 def test_r_training_filters_genuine_rows_independently():
-    source = resource_path("train_delphirf.R").read_text()
+    source = training_r_source()
     assert 'genuine_training <- get_bool_flag("genuine-training", TRUE)' in source
     assert 'genuine_testing <- get_bool_flag("genuine-testing", TRUE)' in source
     assert "if (genuine_training) training <- training[genuine_event == TRUE]" in source
@@ -173,16 +174,12 @@ def test_test_window_can_vary_by_schedule_row():
     assert cases.groupby("fold").size().to_dict() == {1: 2, 2: 4}
 
 
-def test_replay_uses_each_folds_training_days(monkeypatch):
-    seen = []
-    monkeypatch.setattr("autodelphirf.comparators.red_prediction.rolling_completed_training",
-                        lambda prepared, cutoff, days:
-                        seen.append(days) or prepared)
-    cases = pd.DataFrame({"fold": [1, 2], "cutoff": pd.to_datetime(["2024-01-01", "2024-02-01"]),
+def test_cases_by_origin_uses_each_folds_training_days():
+    cases = pd.DataFrame({"fold": [2, 1], "cutoff": pd.to_datetime(["2024-02-01", "2024-01-01"]),
                           "geo_value": ["x", "x"], "lag": [1, 1], "Null": [0., 0.]})
-    prepared = pd.DataFrame({"lag": [1]})
-    replay(cases, prepared, {1: 30, 2: 90}, include_red=False, target_lag=28)
-    assert seen == [30, 90]
+    wide, timing = cases_by_origin(cases, {1: 30, 2: 90})
+    assert wide.fold.tolist() == [1, 2]
+    assert timing.training_days.tolist() == [30, 90]
 
 
 def test_delphirf_training_builds_an_installed_package_command(tmp_path, monkeypatch):
@@ -309,7 +306,7 @@ def test_single_location_training_passes_a_string_geo_and_constant_label(tmp_pat
 
 
 def test_r_backend_builds_model_groups_from_canonical_weekday_columns():
-    source = resource_path("train_delphirf.R").read_text()
+    source = training_r_source()
     assert 'canonical_weekdays <- c("Mon", "Tue", "Wed", "Thurs", "Fri", "Sat", "Sun")' in source
     assert "add_weekday_groups(all_data, weekday_groups)" in source
     assert "setdiff(base, canonical)" in source

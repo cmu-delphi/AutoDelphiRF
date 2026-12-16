@@ -211,7 +211,7 @@ first run's choice.
 
 When they are not supplied by the user, AutoDelphiRF diagnoses the reporting
 cadence, revision feature lags, training-window length, and retraining calendar.
-The selected target lag is always supplied or confirmed by the user.
+The selected target lag is always supplied by the user after reviewing the diagnosis.
 
 For custom column names, replace the example file and column names below with
 the names in your archive:

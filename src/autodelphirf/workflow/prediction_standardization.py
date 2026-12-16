@@ -12,7 +12,7 @@ import pandas as pd
 
 from ..comparators.schema import validate_comparator_file
 from ..core.config import DatasetConfig
-from ..core.defaults import to_reporting_scale, within_bounds
+from ..core.defaults import parse_stored_upper_bound, to_reporting_scale, within_bounds
 from ..core.io import read_csv
 from ..core.log_scale import is_scaled
 from ..core.quantiles import QUANTILE_TAUS
@@ -63,7 +63,7 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
     log1p_scale = frame["log1p_scale"].to_numpy(float)
     # DelphiRF's bound on reporting-scale values: 1 for a two-column fraction, none
     # (NaN) for one value column, whatever it measures.
-    upper_bound = (pd.to_numeric(frame["upper_bound"], errors="coerce").to_numpy(float)
+    upper_bound = (parse_stored_upper_bound(frame["upper_bound"], source="case upper_bound")
                    if "upper_bound" in frame else None)
 
     def reporting(values, rows=slice(None)):
@@ -95,13 +95,10 @@ def _method_rows(wide: pd.DataFrame, method: str, point: np.ndarray, quantiles: 
                           else np.full(len(frame), np.nan))
     out.update(dataset=config.name, prediction_scale="reporting", method=method, truth=truth_raw, prediction=point_raw,
                absolute_error=np.abs(truth_raw - point_raw), has_distribution=has_distribution)
-    # Working-scale companions. Evaluation is reported on BOTH scales: the
-    # original reporting scale (primary) and the model's own working scale.
-    # They rank methods differently whenever errors scale with level -- raw AE
-    # is dominated by high-volume locations, working-scale AE weights locations
-    # roughly equally -- so neither alone is the whole picture. Taken from the
-    # untransformed inputs directly, so these are exact rather than a
-    # back-transformation.
+    # Working-scale companions retained for calibration, reassessment and
+    # diagnostics. Reported WIS and comparison metrics use the reporting scale.
+    # These come from the untransformed inputs directly, so they are exact
+    # rather than a back-transformation.
     out["truth_working"] = truth_working
     out["prediction_working"] = point
     out["absolute_error_working"] = np.abs(truth_working - point)

@@ -56,6 +56,34 @@ def within_bounds(values, upper_bound=None):
     return np.where(np.isnan(values), np.nan, bounded)
 
 
+def parse_stored_upper_bound(values, *, source="upper_bound"):
+    """Read a stored bound without hiding a corrupt artifact.
+
+    Missing values mean no bound. Every other value must already be numeric,
+    finite and positive; numeric-looking strings are rejected just as they are
+    by DelphiRF's preprocessing contract.
+    """
+    import math
+    import numbers
+
+    import numpy as np
+    import pandas as pd
+
+    raw = np.asarray(values, dtype=object)
+    parsed = np.empty(raw.shape, dtype=float)
+    for index, value in np.ndenumerate(raw):
+        if pd.isna(value):
+            parsed[index] = np.nan
+        elif (isinstance(value, bool) or not isinstance(value, numbers.Real)
+              or not math.isfinite(float(value)) or float(value) <= 0):
+            raise ValueError(
+                f"{source} must contain only positive finite numbers or missing values; "
+                f"got {value!r}")
+        else:
+            parsed[index] = float(value)
+    return parsed
+
+
 def to_reporting_scale(values, log1p_scale, upper_bound=None):
     """Invert DelphiRF's working scale ``z = log1p(x / a)`` as ``a * expm1(z)``.
 

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from autodelphirf.core.defaults import to_reporting_scale
+from autodelphirf.core.defaults import parse_stored_upper_bound, to_reporting_scale
 from autodelphirf.core.history import rolling_completed_training
 from autodelphirf.core.quantiles import QUANTILE_TAUS
 from autodelphirf.core.log_scale import adaptive_log1p_scale, rescale, scales_at_cutoff
@@ -62,6 +62,14 @@ def test_reporting_scale_is_a_times_expm1_bounded_by_the_row():
     assert np.isnan(to_reporting_scale(np.array([np.nan]), [1.0]))[0]
     with pytest.raises(ValueError, match="log1p_scale"):
         to_reporting_scale(np.array([1.0]), None)
+
+
+def test_stored_upper_bounds_are_strictly_numeric_positive_or_missing():
+    np.testing.assert_equal(parse_stored_upper_bound(pd.Series([1, 2.5, np.nan])),
+                            [1.0, 2.5, np.nan])
+    for bad in ("100", -1, 0, np.inf, True):
+        with pytest.raises(ValueError, match="positive finite numbers"):
+            parse_stored_upper_bound(pd.Series([bad]), source="test upper_bound")
 
 
 def test_scales_at_a_cutoff_use_only_the_releases_reported_by_then():

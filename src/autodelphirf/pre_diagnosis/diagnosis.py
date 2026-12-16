@@ -57,24 +57,13 @@ def weekday_groups_from_share(weekday_share: dict, temporal_resolution: str) -> 
     return groups
 
 
-def derive_revision_profile(prepared: pd.DataFrame) -> dict:
-    """Derive reporting-calendar settings from the observed revision process.
-
-    Diagnoses the *revision* process, not the publication schedule: these
-    archives are re-issued daily whether or not anything changed, so raw
-    report dates say "every weekday" for every dataset. Only genuine revision
-    events carry the reporting calendar.
-
-    Returns the weekday one-hot groups and revision-lag terms that the
-    preprocessing recipe should use, plus the evidence behind them.
-    """
-    return combine_revision_profile([revision_profile_parts(prepared)])
-
-
 def revision_profile_parts(prepared: pd.DataFrame) -> dict | str:
-    """What :func:`derive_revision_profile` needs from a group of whole locations: genuine report
-    weekdays (counts), revision gaps (counts by days), rows and genuine rows; or the unavailable
-    status."""
+    """Revision-profile evidence from a group of whole locations.
+
+    Returns genuine report weekdays, revision-gap counts, rows and genuine
+    rows, or an unavailable status; :func:`combine_revision_profile` combines
+    evidence from disjoint location groups.
+    """
     if "report_date" not in prepared or "genuine_event" not in prepared:
         return "unavailable: needs report_date and genuine_event"
     flags = prepared.genuine_event.fillna(False).astype(bool)
@@ -92,7 +81,7 @@ def revision_profile_parts(prepared: pd.DataFrame) -> dict | str:
 
 
 def combine_revision_profile(parts: list) -> dict:
-    """:func:`derive_revision_profile` from the parts of disjoint location groups."""
+    """Derive reporting-calendar settings from disjoint location-group evidence."""
     unavailable = [part for part in parts if isinstance(part, str)]
     if unavailable:
         return {"status": unavailable[0]}

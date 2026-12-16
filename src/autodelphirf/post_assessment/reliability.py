@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ..core.defaults import CALIBRATION_DEFAULTS, to_reporting_scale
+from ..core.defaults import CALIBRATION_DEFAULTS, parse_stored_upper_bound, to_reporting_scale
 from ..core.quantiles import QUANTILE_TAUS
 from .scoring import wis
 
@@ -191,21 +191,6 @@ def enforce_non_crossing(quantiles: np.ndarray, median_index: int) -> np.ndarray
     return out
 
 
-def empirical_cdf_rank(reference: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """``F_ref(x)`` by sorted-array binary search, vectorized over ``values``.
-
-    Spec Sec. 2.7: "evaluate the frozen reference CDFs by sorted-array lookup
-    or equivalent vectorized empirical-CDF evaluation; do not compare each
-    outer score against every reference observation in a row-wise loop."
-    ``side="right"`` reproduces ``mean(reference <= x)`` exactly.
-    """
-    reference = np.sort(np.asarray(reference, float)[np.isfinite(reference)])
-    values = np.asarray(values, float)
-    if not len(reference):
-        return np.full(values.shape, np.nan)
-    return np.searchsorted(reference, values, side="right") / len(reference)
-
-
 # ---------------------------------------------------------------------------
 # Prospective interval calibration from completed revisions
 # ---------------------------------------------------------------------------
@@ -247,7 +232,8 @@ def _to_reporting(values, rows: pd.DataFrame):
     """
     if "log1p_scale" not in rows:
         raise ValueError("working-scale calibration requires each row's log1p_scale")
-    bound = (pd.to_numeric(rows["upper_bound"], errors="coerce").to_numpy(float)
+    bound = (parse_stored_upper_bound(rows["upper_bound"],
+                                     source="calibration upper_bound")
              if "upper_bound" in rows else None)
     return to_reporting_scale(values, rows["log1p_scale"].to_numpy(float), upper_bound=bound)
 

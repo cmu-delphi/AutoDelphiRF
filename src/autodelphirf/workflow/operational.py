@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.quantiles import QUANTILE_TAUS
-from ..core.defaults import to_reporting_scale
+from ..core.defaults import parse_stored_upper_bound, to_reporting_scale
 from ..core.io import read_csv
 from ..post_assessment.scoring import wis
 
@@ -370,8 +370,9 @@ def refresh_forecast_ledger_truth(prepared: pd.DataFrame, target_column: str,
         shift = pd.to_numeric(ledger.loc[positions, "log1p_scale"], errors="coerce").to_numpy(float)
         target = joined.loc[positions, target_column].to_numpy(float)
         truth_working = np.log1p(target / shift)
-        bound = (pd.to_numeric(ledger.loc[positions, "upper_bound"], errors="coerce")
-                 .to_numpy(float) if "upper_bound" in ledger else None)
+        bound = (parse_stored_upper_bound(ledger.loc[positions, "upper_bound"],
+                                         source="forecast-ledger upper_bound")
+                 if "upper_bound" in ledger else None)
         truth_raw = to_reporting_scale(truth_working, shift, upper_bound=bound)
         ledger.loc[positions, "truth_working"] = truth_working
         ledger.loc[positions, "truth"] = truth_raw

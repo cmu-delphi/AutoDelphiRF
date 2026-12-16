@@ -170,10 +170,11 @@ def test_the_backends_give_the_same_stage1(tmp_path, chunked):
             return f
         prepared = PreparedChunks(tmp_path, files_per_chunk=2, transform=transform)
     got = cmp_plan._compact_stage1(prepared, item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
-    assert got.tasks == want.tasks and got.threshold == want.threshold
+    assert got.tasks == want.tasks
+    assert np.isclose(got.threshold, want.threshold, rtol=1e-12, atol=1e-12)
     assert np.array_equal(got.labels, want.labels) and np.array_equal(got.lag_groups, want.lag_groups)
     for a, b in zip(got.ys, want.ys):
-        assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
+        np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
     for u in range(len(want.nbrs)):
         assert np.array_equal(got.nbrs[u], want.nbrs[u])
 

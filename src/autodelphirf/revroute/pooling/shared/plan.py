@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from .bv_pinball import pooled_kappa, round_targets
+from .bv_pinball import pooled_kappa, round_targets, suggest_numba
 from .geometry import EpisodeSummaryCache
 from ....core.defaults import DEFAULT_REVROUTE_POOL_RESOLUTION, REVROUTE_POOL_RULE, check_pool_resolution
 from ....core.io import read_csv
@@ -69,6 +69,22 @@ class PoolingBackend:
     partitions: Callable
 
 
+def estimated_tasks(prepared, schedule: pd.DataFrame) -> int:
+    """Locations x lags (0..target lag), an upper bound on the tasks pooled at one origin.
+
+    This intentionally uses information already available before Stage 1: unique locations in an
+    in-memory frame, or the one-triangle-file-per-location contract of ``PreparedChunks``. Some
+    location-lag pairs may not become tasks, so this estimate is suitable for an early performance
+    hint but not for progress accounting."""
+    if schedule is None or len(schedule) == 0 or "target_lag" not in schedule:
+        return 0
+    if isinstance(prepared, pd.DataFrame):
+        locations = prepared["geo_value"].nunique() if "geo_value" in prepared else 0
+    else:
+        locations = len(getattr(prepared, "files", ()))
+    return int(locations) * (int(schedule["target_lag"].max()) + 1)
+
+
 def learn_pools(prepared, schedule: pd.DataFrame, output: Path, backend: PoolingBackend,
                 *, preserve_existing: bool = False, pool_workers: int = 1,
                 pool_resolution: float = DEFAULT_REVROUTE_POOL_RESOLUTION,
@@ -78,6 +94,7 @@ def learn_pools(prepared, schedule: pd.DataFrame, output: Path, backend: Pooling
     ``revroute.pooling.plan.learn_task_pools`` for the contract of the files)."""
     pool_resolution = check_pool_resolution(pool_resolution)
     output = Path(output)
+    suggest_numba(estimated_tasks(prepared, schedule), estimated=True)
     quantile_path = output.with_name(QUANTILE_POOLS_FILE)
     current_output = Path(current_output) if current_output is not None else None
     # The task-level pool file: one partition per quantile (its tau = 0.5 rows are the median pools).

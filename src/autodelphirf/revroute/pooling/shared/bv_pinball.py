@@ -271,23 +271,38 @@ def _delta_batch_dense(model, sa, scs, tau):
     return out
 
 
-#: Above this many tasks on the sparse representation, suggest installing numba (once per process).
+#: Above this many potential tasks, mention the optional compiled kernels once per process. This is
+#: deliberately a rough threshold: it changes only when the advice appears, never the pooling path.
 NUMBA_SUGGEST_TASKS = 5000
 
 
 _SUGGESTED = False
 
 
-def _suggest_numba(model, tasks):
-    """A one-time hint for large pooling problems that would run faster with the optional numba."""
+def suggest_numba(tasks, estimated=False):
+    """A one-time hint for large pooling problems that would run faster with the optional Numba.
+
+    ``estimated`` marks the locations-by-lags upper bound available before pooling starts. In large
+    runs the old Stage 2-only hint arrived after preparation and Stage 1, when it was too late to
+    restart cheaply with the optional dependency installed."""
     global _SUGGESTED
     from . import _merge_kernels
-    if _SUGGESTED or model.dense or _merge_kernels.AVAILABLE or tasks < NUMBA_SUGGEST_TASKS:
-        return
+    if _SUGGESTED or _merge_kernels.AVAILABLE or tasks < NUMBA_SUGGEST_TASKS:
+        return False
     _SUGGESTED = True
-    print(f"Note: BV-Pinball-Q pooling has {tasks:,} tasks here. Installing the optional numba "
-          "package (pip install 'autodelphirf[fast]') compiles its merge scoring, with identical "
-          "pools, and can shorten long runs considerably.", flush=True)
+    count = (f"up to {tasks:,} potential (location, lag) tasks" if estimated
+             else f"{tasks:,} tasks")
+    print(f"Note: RevRoute pooling has {count} per origin and Numba acceleration is not available. "
+          "Installing the optional dependency (pip install 'autodelphirf[fast]') enables compiled "
+          "pooling kernels, with identical pools, and can shorten long runs considerably. If you "
+          "set AUTODELPHIRF_NUMBA=0, remove it to enable an existing Numba installation.", flush=True)
+    return True
+
+
+def _suggest_numba(model, tasks):
+    """The Stage 2 check: only the sparse representation uses the compiled merge scoring."""
+    if not model.dense:
+        suggest_numba(tasks)
 
 
 def warm_compiled_scoring(risk_model):

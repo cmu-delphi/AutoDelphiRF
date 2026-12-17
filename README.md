@@ -27,7 +27,7 @@ upload data or run models.
 
 - Python 3.10 or newer
 - R and `Rscript`
-- The R package [DelphiRF](https://github.com/cmu-delphi/DelphiRF/tree/refactor-clean)
+- The R package [DelphiRF](https://github.com/cmu-delphi/DelphiRF)
 - The R packages `jsonlite` and `data.table`
 - Optional: the R package `arrow`, only for `--triangle-format parquet`
 
@@ -52,8 +52,20 @@ Create a Python virtual environment and install AutoDelphiRF from GitHub:
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install "autodelphirf @ git+https://github.com/cmu-delphi/AutoDelphiRF.git@dev"
+python -m pip install "autodelphirf @ git+https://github.com/cmu-delphi/AutoDelphiRF.git"
 ```
+
+For datasets with many locations or reporting lags, install the optional
+compiled pooling kernels as well:
+
+```bash
+python -m pip install "autodelphirf[fast] @ git+https://github.com/cmu-delphi/AutoDelphiRF.git"
+```
+
+The `fast` extra installs Numba. It can substantially shorten RevRoute pooling
+on large datasets without changing the learned pools or forecasts. AutoDelphiRF
+prints a note before pooling when the problem is large enough to benefit and
+the acceleration is unavailable.
 
 Use an installed Python 3.10 or newer to create the environment (replace
 `python3.10` in these commands if your interpreter has another name).
@@ -63,7 +75,7 @@ AutoDelphiRF in a new terminal session.
 Or install an editable copy for development:
 
 ```bash
-git clone -b dev https://github.com/cmu-delphi/AutoDelphiRF.git
+git clone https://github.com/cmu-delphi/AutoDelphiRF.git
 cd AutoDelphiRF
 python3.10 -m venv .venv
 source .venv/bin/activate

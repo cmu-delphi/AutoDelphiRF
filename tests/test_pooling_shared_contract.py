@@ -189,3 +189,42 @@ def test_the_public_entry_dispatches_by_backend(tmp_path, monkeypatch):
         ref_plan.learn_task_pools(frame, schedule, out / "revroute_pools.csv")
         files[backend] = [(out / f).read_bytes() for f in (sh_plan.QUANTILE_POOLS_FILE, "revroute_pool_summary.csv")]
     assert files["reference"] == files["compact_exact"]
+
+
+def test_a_large_problem_suggests_numba_before_pooling_starts(tmp_path, monkeypatch, capsys):
+    """Without Numba acceleration, the upper-bound hint precedes Stage 1, once per process."""
+    from autodelphirf.revroute.pooling.shared import _merge_kernels
+    monkeypatch.setattr(_merge_kernels, "AVAILABLE", False)
+    monkeypatch.setattr(sh_bv, "_SUGGESTED", False)
+    lags = TARGET_LAG + 1
+    locations = -(-sh_bv.NUMBA_SUGGEST_TASKS // lags)
+    frame = pd.DataFrame({"geo_value": [f"{i:05d}" for i in range(locations)]})
+    schedule = _schedule(["2021-01-08"])
+    assert sh_plan.estimated_tasks(frame, schedule) == locations * lags
+    chunked = type("Chunks", (), {"files": [Path(f"{i}.csv") for i in range(locations)]})()
+    assert sh_plan.estimated_tasks(chunked, schedule) == locations * lags
+    assert sh_plan.estimated_tasks(frame.head(1), schedule) < sh_bv.NUMBA_SUGGEST_TASKS
+
+    hints_before_stage1 = []
+
+    def stage1(prepared, item, cutoff, workers, cache):
+        hints_before_stage1.append(capsys.readouterr().out)
+        return None
+
+    backend = sh_plan.PoolingBackend(stage1=stage1, credibility=ref_bv.cdf_credibility, partitions=None)
+    with pytest.raises(ValueError, match="could not learn"):      # the fake Stage 1 pools nothing
+        sh_plan.learn_pools(frame, schedule, tmp_path / "a" / "revroute_pools.csv", backend)
+    assert len(hints_before_stage1) == 1
+    first_hint = hints_before_stage1[0]
+    assert "up to" in first_hint
+    assert "Numba acceleration is not available" in first_hint
+    assert "numba is not installed" not in first_hint
+    with pytest.raises(ValueError, match="could not learn"):      # the fake Stage 1 pools nothing
+        sh_plan.learn_pools(frame, schedule, tmp_path / "b" / "revroute_pools.csv", backend)
+    assert hints_before_stage1 == [first_hint, ""]         # once per process
+
+    monkeypatch.setattr(sh_bv, "_SUGGESTED", False)
+    assert not sh_bv.suggest_numba(frame.head(1).shape[0] * lags, estimated=True)
+    monkeypatch.setattr(_merge_kernels, "AVAILABLE", True)
+    assert not sh_bv.suggest_numba(10 * sh_bv.NUMBA_SUGGEST_TASKS)
+    assert capsys.readouterr().out == ""

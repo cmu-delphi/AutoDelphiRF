@@ -44,11 +44,20 @@ class PreparedChunks:
             raise ValueError(f"scale releases are for {recorded}, not the cutoff {cutoff}")
         return read_csv(path)
 
+    def __len__(self) -> int:
+        """The number of chunks."""
+        return -(-len(self.files) // self.files_per_chunk)
+
+    def chunk(self, k: int) -> pd.DataFrame:
+        """Chunk ``k`` (0-based): its files read and concatenated in order, then transformed."""
+        start = int(k) * self.files_per_chunk
+        frame = pd.concat([read_csv(path) for path in self.files[start:start + self.files_per_chunk]],
+                          ignore_index=True)
+        return self.transform(frame) if self.transform is not None else frame
+
     def chunks(self):
-        for start in range(0, len(self.files), self.files_per_chunk):
-            frame = pd.concat([read_csv(path) for path in self.files[start:start + self.files_per_chunk]],
-                              ignore_index=True)
-            yield self.transform(frame) if self.transform is not None else frame
+        for k in range(len(self)):
+            yield self.chunk(k)
 
 
 __all__ = ["PreparedChunks"]

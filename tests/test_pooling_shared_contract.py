@@ -154,8 +154,9 @@ def test_compact_stage1_gives_implicit_candidates_and_its_options(monkeypatch):
     assert origin.partition_options == {"initiator": None} and origin.summary == {}
 
 
-@pytest.mark.parametrize("chunked", [False, True])
-def test_the_backends_give_the_same_stage1(tmp_path, chunked):
+@pytest.mark.parametrize("chunked, workers", [(False, 1), (True, 1), (True, 3)])
+def test_the_backends_give_the_same_stage1(tmp_path, chunked, workers):
+    """Chunked: the location chunks summarized one at a time or in ``workers`` processes."""
     frame = _triangle()
     item, cutoff = _item()
     want = ref_plan._reference_stage1(frame, item, cutoff, 1, ref_geo.EpisodeSummaryCache())
@@ -169,7 +170,7 @@ def test_the_backends_give_the_same_stage1(tmp_path, chunked):
                 f[c] = pd.to_datetime(f[c])
             return f
         prepared = PreparedChunks(tmp_path, files_per_chunk=2, transform=transform)
-    got = cmp_plan._compact_stage1(prepared, item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    got = cmp_plan._compact_stage1(prepared, item, cutoff, workers, cmp_geo.EpisodeSummaryCache())
     assert got.tasks == want.tasks
     assert np.isclose(got.threshold, want.threshold, rtol=1e-12, atol=1e-12)
     assert np.array_equal(got.labels, want.labels) and np.array_equal(got.lag_groups, want.lag_groups)
@@ -260,3 +261,35 @@ def test_the_timing_line_without_per_quantile_stats():
     line = sh_plan.stage_timing(pd.Timestamp("2021-06-01"), 30.0, 1.0, 7200.0, {0.5: {"merges": 3}})
     assert line.startswith("RevRoute pooling time at 2021-06-01: stage 1 30 s, credibility 1 s, stage 2 120.0 min; ")
     assert "peak memory" in line and "[" not in line
+
+
+def test_chunk_summaries_in_parallel_equal_the_serial_ones(tmp_path):
+    frame = _triangle()
+    for geo_value, rows in frame.groupby("geo_value"):
+        rows.to_csv(tmp_path / f"{geo_value}.csv.gz", index=False)
+
+    def transform(f):
+        for c in ("reference_date", "report_date", "target_date"):
+            f[c] = pd.to_datetime(f[c])
+        return f
+    prepared = PreparedChunks(tmp_path, files_per_chunk=1, transform=transform)
+    assert len(prepared) == frame.geo_value.nunique() == len(list(prepared.chunks()))
+    item, cutoff = _item()
+    options = dict(target_column=str(item.target_column), value_column=cmp_plan.provisional_column(item.target_column),
+                   train_genuine_events_only=True)
+    serial = cmp_plan.chunk_summaries(prepared, cutoff, int(item.training_days), TARGET_LAG, None, options)
+    parallel = cmp_plan.chunk_summaries(prepared, cutoff, int(item.training_days), TARGET_LAG, None, options,
+                                        workers=3)
+
+    def same(a, b):
+        if isinstance(a, dict):
+            return isinstance(b, dict) and a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, (list, tuple)):
+            return type(a) is type(b) and len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        if isinstance(a, np.ndarray):
+            return isinstance(b, np.ndarray) and a.dtype == b.dtype and a.tobytes() == b.tobytes() \
+                and a.shape == b.shape
+        if isinstance(a, (pd.DataFrame, pd.Series)):
+            return a.equals(b)
+        return a == b or (a != a and b != b)
+    assert len(serial) == len(parallel) and all(same(a, b) for a, b in zip(serial, parallel))

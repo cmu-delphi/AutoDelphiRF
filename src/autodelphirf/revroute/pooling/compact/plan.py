@@ -8,7 +8,9 @@ else -- preserved pools, credibility pooling, files, checkpoints, progress -- is
 """
 from __future__ import annotations
 
+import multiprocessing as mp
 from pathlib import Path
+
 import pandas as pd
 
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility,  # noqa: F401
@@ -18,6 +20,32 @@ from .geometry import EpisodeSummaryCache, assemble_task_geometry, task_summarie
 from ..shared.plan import QUANTILE_POOLS_FILE, OriginPools, PoolingBackend, learn_pools  # noqa: F401
 from ....core.history import rolling_completed_training
 from ....core.defaults import DEFAULT_REVROUTE_POOL_RESOLUTION, provisional_column
+
+
+_SUMMARY_JOB = None  # (prepared, cutoff, training days, target lag, releases, options), shared with forked workers
+
+
+def _chunk_summary(k):
+    prepared, cutoff, training_days, target_lag, releases, options = _SUMMARY_JOB
+    return task_summaries(rolling_completed_training(prepared.chunk(k), cutoff, training_days, releases),
+                          target_lag, episode_cache=EpisodeSummaryCache(), **options)
+
+
+def chunk_summaries(prepared, cutoff, training_days: int, target_lag: int, releases, options, workers: int = 1):
+    """The task summaries of every location chunk of ``prepared``, in chunk order. Each chunk is read and
+    summarized on its own (the summaries are computed within each location), so ``workers`` > 1 reads and
+    summarizes that many chunks at a time in forked processes, with the same summaries; memory then holds
+    up to ``workers`` chunks at once."""
+    global _SUMMARY_JOB
+    count = len(prepared)
+    _SUMMARY_JOB = (prepared, cutoff, int(training_days), int(target_lag), releases, options)
+    try:
+        if workers > 1 and count > 1 and "fork" in mp.get_all_start_methods():
+            with mp.get_context("fork").Pool(min(int(workers), count)) as pool:
+                return pool.map(_chunk_summary, range(count), chunksize=1)
+        return [_chunk_summary(k) for k in range(count)]
+    finally:
+        _SUMMARY_JOB = None
 
 
 def _compact_stage1(prepared, item, cutoff: pd.Timestamp, pool_workers: int, episode_cache) -> OriginPools | None:
@@ -34,11 +62,9 @@ def _compact_stage1(prepared, item, cutoff: pd.Timestamp, pool_workers: int, epi
         # A chunk may hold only part of each location's history (the chunked backtest's slice);
         # its scales are then measured from the releases it was given (core.log_scale).
         releases = prepared.releases_at(cutoff)
-        prototypes = assemble_task_geometry([
-            task_summaries(rolling_completed_training(chunk, cutoff, int(item.training_days),
-                                                      releases),
-                           int(item.target_lag), episode_cache=EpisodeSummaryCache(), **summary_options)
-            for chunk in prepared.chunks()])
+        prototypes = assemble_task_geometry(chunk_summaries(
+            prepared, cutoff, int(item.training_days), int(item.target_lag), releases, summary_options,
+            workers=pool_workers))
         built = sparse_task_pooling(None, int(item.target_lag), workers=pool_workers,
                                     prototypes=prototypes) if prototypes is not None else None
     else:

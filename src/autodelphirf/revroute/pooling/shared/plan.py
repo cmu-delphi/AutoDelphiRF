@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from .bv_pinball import pooled_kappa, round_targets, suggest_numba
+from .bv_pinball import STAGE2_TIMINGS, peak_memory_gb, pooled_kappa, round_targets, suggest_numba
 from .geometry import EpisodeSummaryCache
 from ....core.defaults import DEFAULT_REVROUTE_POOL_RESOLUTION, REVROUTE_POOL_RULE, check_pool_resolution
 from ....core.io import read_csv
@@ -31,6 +31,37 @@ APPEND_PRESERVED = True
 #: Seconds between progress lines, and between checkpoint writes of the pool files, during a backtest.
 PROGRESS_SECONDS = 10.0
 CHECKPOINT_SECONDS = 60.0
+
+#: Origins whose pooling takes at least this many seconds also print where the time went.
+TIMING_SECONDS = 60.0
+
+
+def _duration(seconds: float) -> str:
+    return f"{seconds:.0f} s" if seconds < 120 else f"{seconds / 60:.1f} min"
+
+
+def stage_timing(cutoff, stage1_seconds, credibility_seconds, stage2_seconds, quantile_stats,
+                 timings=None) -> str:
+    """One line on where an origin's pooling time and memory went: stage 1 (task summaries and
+    linkage), the credibility statistics, and stage 2 (its state setup and each quantile's greedy
+    merge, run in parallel, with merges and pair evaluations). ``timings``: the backend's stage-2
+    measurements (``STAGE2_TIMINGS``), if it records them. Reporting only; it never changes pools."""
+    parts = [f"stage 1 {_duration(stage1_seconds)}", f"credibility {_duration(credibility_seconds)}",
+             f"stage 2 {_duration(stage2_seconds)}"]
+    timed = (timings or {}).get("quantiles") or {}
+    if timed:
+        setup = timings.get("setup_seconds")
+        detail = ([f"state setup {_duration(setup)}"] if setup is not None else []) + [
+            f"q{tau:g} {_duration(t['seconds'])} ({quantile_stats.get(tau, {}).get('merges', 0):,} merges, "
+            f"{quantile_stats.get(tau, {}).get('pair_evaluations', 0):,} pair evaluations)"
+            for tau, t in sorted(timed.items())]
+        parts[-1] += " [" + "; ".join(detail) + "]"
+        workers = max(t.get("peak_memory_gb", 0.0) for t in timed.values())
+        memory = f"peak memory {peak_memory_gb():.1f} GB (main), {workers:.1f} GB (largest stage-2 worker)"
+    else:
+        memory = f"peak memory {peak_memory_gb():.1f} GB"
+    return f"RevRoute pooling time at {cutoff.date()}: " + ", ".join(parts) + f"; {memory}"
+
 
 #: The pooling backends: ``reference`` (``revroute.pooling``) and ``compact_exact``
 #: (``revroute.pooling.compact``, the same pools from less memory).
@@ -260,6 +291,7 @@ def learn_pools(prepared, schedule: pd.DataFrame, output: Path, backend: Pooling
         # The backend's stage 1 at this origin; it returns only the compact extracts stage 2 needs, so its
         # training frame and geometry objects are released before the larger risk states are allocated.
         origin = backend.stage1(prepared, item, cutoff, pool_workers, episode_cache)
+        stage1_seconds = perf_counter() - origin_started
         if origin is None:
             continue
         task_values, labels, threshold = origin.tasks, origin.labels, origin.threshold
@@ -269,7 +301,9 @@ def learn_pools(prepared, schedule: pd.DataFrame, output: Path, backend: Pooling
         ys, delta = round_targets(ys, pool_resolution)
         partition_options, summary_fields = origin.partition_options, origin.summary
         del origin
+        credibility_started = perf_counter()
         kappa_origin, info = backend.credibility(ys, nbrs, groups=lag_groups)
+        credibility_seconds = perf_counter() - credibility_started
         # Pool W and the untruncated H over the origins of this origin's
         # training window, in calendar order, then truncate once.
         window_days = int(item.training_days)
@@ -277,7 +311,10 @@ def learn_pools(prepared, schedule: pd.DataFrame, output: Path, backend: Pooling
         window = sorted((c, w, h) for c, w, h in kappa_history
                         if cutoff - pd.Timedelta(days=window_days) < c <= cutoff)
         kappa = pooled_kappa([(w, h) for _, w, h in window])
+        stage2_started = perf_counter()
+        STAGE2_TIMINGS.clear()
         partitions = backend.partitions(labels, ys, nbrs, kappa, workers=pool_workers, **partition_options)
+        stage2_seconds = perf_counter() - stage2_started
         quantile_labels = {tau: part for tau, (part, _) in partitions.items()}
         labels = quantile_labels[0.5]
         kappa_record = {
@@ -350,6 +387,10 @@ def learn_pools(prepared, schedule: pd.DataFrame, output: Path, backend: Pooling
             print(f"RevRoute pools: origin {position} of {shown_total} ({cutoff.date()}): "
                   f"{represented_tasks} tasks{detail}; {now - origin_started:.0f} s "
                   f"(total {(now - started) / 60:.1f} min)", flush=True)
+            if now - origin_started >= TIMING_SECONDS:
+                print(stage_timing(cutoff, stage1_seconds, credibility_seconds, stage2_seconds,
+                                   {tau: stats for tau, (_, stats) in partitions.items()}, STAGE2_TIMINGS),
+                      flush=True)
         if now - last_checkpoint >= CHECKPOINT_SECONDS and position < total:
             last_checkpoint = now
             write(final=False)

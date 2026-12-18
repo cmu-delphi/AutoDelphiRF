@@ -32,13 +32,14 @@ from .settings import (DEFAULT_INITIATOR_EPISODES, stage2_initiator_episodes, st
                        stage2_prune_check, stage2_state_dir)
 import heapq
 import multiprocessing as mp
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
 
 # Shared with the reference backend (``revroute.pooling.shared``).
 from ..shared.bv_pinball import (warm_compiled_scoring, _delta_batch_dense, exact_delta_batch, _exact_delta_batch_numpy,
-                               exact_own_risk, _law_on, _own_risk_dense, pooled_kappa,
+                               exact_own_risk, peak_memory_gb, STAGE2_TIMINGS, _law_on, _own_risk_dense, pooled_kappa,
                                QUANTILE_LEVELS, revision_targets, _risk_at, _risk_at_dense,
                                round_targets, _running, _suggest_numba, _support_dense)  # noqa: F401
 
@@ -734,10 +735,13 @@ def _one_quantile(tau):
     labels, nbrs, rows_of, model, initial_states, initiator, (state_dir, _mapped) = _JOB
     prune = PRUNE_NONNEGATIVE or stage2_prune()     # stage2_prune: county mode or the environment
     scorer = BoundScorer(model, tau) if (prune and getattr(model, "numba", False)) else None
-    return greedy_merge(labels, nbrs, rows_of,
-                        lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
-                        model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
-                        initiator=initiator, state_dir=state_dir)
+    started = perf_counter()
+    out, stats = greedy_merge(labels, nbrs, rows_of,
+                              lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
+                              model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
+                              initiator=initiator, state_dir=state_dir)
+    # Timing and memory for the progress line (``shared.plan``), returned beside the deterministic stats.
+    return out, stats, {"seconds": perf_counter() - started, "peak_memory_gb": peak_memory_gb()}
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
@@ -761,12 +765,14 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     # Opt-in (AUTODELPHIRF_STAGE2_STATE_DIR): the stage-1 pools' states (``_mapped_initial_states``) and
     # each quantile's merged states (``_MappedArena``) in memory-mapped files there instead of in memory;
     # sparse states only. Same values.
+    setup_started = perf_counter()
     directory = stage2_state_dir()
     mapped = None
     if directory is not None and not model.dense:
         initial_states, mapped = _mapped_initial_states(model, _members_by_label(labels), directory)
     else:
         initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
+    setup_seconds = perf_counter() - setup_started
     _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator,
             (directory if mapped is not None else None, mapped))
     try:
@@ -779,7 +785,10 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
             results = [_one_quantile(t) for t in taus]
     finally:
         _JOB = None
-    return {float(t): r for t, r in zip(taus, results)}
+    STAGE2_TIMINGS.clear()
+    STAGE2_TIMINGS.update(setup_seconds=setup_seconds,
+                          quantiles={float(t): timing for t, (_, _, timing) in zip(taus, results)})
+    return {float(t): (out, stats) for t, (out, stats, _) in zip(taus, results)}
 
 
 __all__ = ["QUANTILE_LEVELS", "ExactPinballRisk", "quantile_adaptive_partitions", "cdf_credibility", "round_targets",

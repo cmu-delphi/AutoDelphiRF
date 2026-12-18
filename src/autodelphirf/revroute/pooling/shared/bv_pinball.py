@@ -276,6 +276,21 @@ def _delta_batch_dense(model, sa, scs, tau):
 NUMBA_SUGGEST_TASKS = 5000
 
 
+#: Where the last stage 2 in this process spent its time, for the progress line (``shared.plan``):
+#: ``setup_seconds`` and, per quantile, ``seconds`` and ``peak_memory_gb``. Written by a backend that
+#: measures it (the compact one), kept apart from the partition stats so those stay deterministic.
+STAGE2_TIMINGS: dict = {}
+
+
+def peak_memory_gb() -> float:
+    """Peak resident memory of this process in GB (a stage-2 worker measures its own). Reported in
+    progress lines only; nothing depends on it."""
+    import resource
+    import sys
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return usage / (1024 ** 3 if sys.platform == "darwin" else 1024 ** 2)  # bytes on macOS, KB on Linux
+
+
 _SUGGESTED = False
 
 

@@ -228,3 +228,35 @@ def test_a_large_problem_suggests_numba_before_pooling_starts(tmp_path, monkeypa
     monkeypatch.setattr(_merge_kernels, "AVAILABLE", True)
     assert not sh_bv.suggest_numba(10 * sh_bv.NUMBA_SUGGEST_TASKS)
     assert capsys.readouterr().out == ""
+
+
+def test_a_long_origin_prints_where_its_pooling_time_went(tmp_path, monkeypatch, capsys):
+    """Origins slower than TIMING_SECONDS add one line: stage 1, credibility, stage 2 with its state setup and
+    every quantile's time and merges, and peak memory. The pool files are the same as without it."""
+    frame = _triangle()
+    schedule = _schedule(["2021-02-05", "2021-02-12"])
+    monkeypatch.setenv("AUTODELPHIRF_POOL_BACKEND", "compact_exact")
+    files = {}
+    for timing_seconds in (float("inf"), 0.0):
+        monkeypatch.setattr(sh_plan, "TIMING_SECONDS", timing_seconds)
+        out = tmp_path / str(timing_seconds); out.mkdir()
+        capsys.readouterr()
+        ref_plan.learn_task_pools(frame, schedule, out / "revroute_pools.csv")
+        printed = capsys.readouterr().out
+        files[timing_seconds] = [(out / f).read_bytes()
+                                 for f in (sh_plan.QUANTILE_POOLS_FILE, "revroute_pool_summary.csv")]
+        lines = [line for line in printed.splitlines() if line.startswith("RevRoute pooling time at")]
+        if timing_seconds:
+            assert lines == []
+            continue
+        assert lines and lines[-1].startswith("RevRoute pooling time at 2021-02-12: stage 1 ")
+        assert "credibility" in lines[-1] and "state setup" in lines[-1] and "peak memory" in lines[-1]
+        assert all(f"q{tau:g} " in lines[-1] for tau in sh_bv.QUANTILE_LEVELS)
+    assert files[float("inf")] == files[0.0]
+
+
+def test_the_timing_line_without_per_quantile_stats():
+    """A backend whose partitions carry no timings still gets the stage-level line."""
+    line = sh_plan.stage_timing(pd.Timestamp("2021-06-01"), 30.0, 1.0, 7200.0, {0.5: {"merges": 3}})
+    assert line.startswith("RevRoute pooling time at 2021-06-01: stage 1 30 s, credibility 1 s, stage 2 120.0 min; ")
+    assert "peak memory" in line and "[" not in line

@@ -15,6 +15,9 @@ Variable                               Effect                                   
                                        pruned pair and asserts
 ``AUTODELPHIRF_STAGE2_STATE_DIR``      a directory: stage-2 pool states in memory-mapped files    same
                                        there instead of in memory
+``AUTODELPHIRF_STAGE2_SEARCH``         ``sweep`` (experimental): instead of the greedy merge,     **different**
+                                       a quantile-ordered stack sweep per lag group and an
+                                       adjacent-lag sweep per location (``sweep_merge``)
 ``AUTODELPHIRF_STAGE2_SELECTIVE``      ``1``: pools with at least I* episodes never start a       **different**
                                        stage-2 merge; I* is ``AUTODELPHIRF_STAGE2_INITIATOR_
                                        EPISODES`` (default ``DEFAULT_INITIATOR_EPISODES``)
@@ -63,4 +66,12 @@ def stage2_initiator_episodes():
     value = float(os.environ.get("AUTODELPHIRF_STAGE2_INITIATOR_EPISODES", DEFAULT_INITIATOR_EPISODES))
     if not value > 0:
         raise ValueError(f"AUTODELPHIRF_STAGE2_INITIATOR_EPISODES must be positive, got {value!r}")
+    return value
+
+
+def stage2_search() -> str:
+    """``greedy`` (default: the reference greedy merge) or ``sweep`` (experimental; different pools)."""
+    value = os.environ.get("AUTODELPHIRF_STAGE2_SEARCH", "greedy")
+    if value not in ("greedy", "sweep"):
+        raise ValueError(f"AUTODELPHIRF_STAGE2_SEARCH must be 'greedy' or 'sweep', got {value!r}")
     return value

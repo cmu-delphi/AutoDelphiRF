@@ -28,7 +28,7 @@ the pools are bit-identical to it.
 """
 from __future__ import annotations
 
-from .settings import (DEFAULT_INITIATOR_EPISODES, stage2_initiator_episodes, stage2_prune,  # noqa: F401
+from .settings import (DEFAULT_INITIATOR_EPISODES, stage2_initiator_episodes, stage2_prune, stage2_search,  # noqa: F401
                        stage2_prune_check, stage2_state_dir)
 import heapq
 import multiprocessing as mp
@@ -723,6 +723,89 @@ def greedy_merge(labels, nbrs, rows_of, delta_batch, merge_state, init_state, in
     return out, stats
 
 
+
+def _quantile_value(model, st, tau):
+    """The grid value of a pool's tau-quantile: its first point with reference CDF >= tau (+inf for a pool
+    without rows or mass: it sorts last, and its Delta is 0, so it never merges)."""
+    if st[0] == 0 or not len(st[2]) or not st[2 if model.dense else 3][-1] > 0:
+        return float("inf")
+    if model.dense:
+        F = st[2] / st[2][-1]
+        return float(model.grid[min(int(np.searchsorted(F, tau, side="left")), len(F) - 1)])
+    return float(model.grid[own_quantile(model, st, tau)[0]])
+
+
+def _location_chains(nbrs, n_tasks):
+    """Each location's tasks in lag order, from the same-location adjacent-lag links of ``LagNeighbours``
+    (a location with a missing lag gives two chains: no structural link crosses the gap)."""
+    parent = np.arange(n_tasks)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+    for u in range(n_tasks):
+        for v in nbrs.adjacent[u]:
+            ru, rv = find(u), find(int(v))
+            if ru != rv:
+                parent[max(ru, rv)] = min(ru, rv)
+    chains = {}
+    for u in range(n_tasks):
+        chains.setdefault(find(u), []).append(u)
+    return [sorted(c, key=lambda u: nbrs.group[u]) for c in chains.values() if len(c) > 1]
+
+
+def sweep_merge(labels, nbrs, model, tau, initial_states=None):
+    """Experimental stage 2 (``AUTODELPHIRF_STAGE2_SEARCH=sweep``): different pools from the greedy merge.
+
+    1. Per lag group, in lag order: the current pools holding a task of the group, ordered by their
+       tau-quantile; a stack scan merges the top two pools while their Delta is < 0 (then the merged pool
+       meets the one below it).
+    2. Per location, its pools in lag order (the same-location adjacent-lag links of ``N_0``): the same
+       stack scan, so pools at neighbouring lags of a location can merge.
+    Each pass evaluates O(pools) Deltas instead of the greedy's rescans of every pool sharing a lag.
+    Returns pools relabelled in order of each pool's first task, and merge statistics."""
+    owner = np.asarray(labels, int).copy()
+    members = _members_by_label(owner)
+    state = {l: (initial_states[l] if initial_states is not None else model.init_state(m)) for l, m in members.items()}
+    quantile = {}
+    next_id = max(members) + 1
+    n_merges = n_evals = 0
+
+    def q(l):
+        if l not in quantile:
+            quantile[l] = _quantile_value(model, state[l], tau)
+        return quantile[l]
+
+    def scan(sequence):
+        nonlocal next_id, n_merges, n_evals
+        stack = []
+        for p in sequence:
+            if p not in members:
+                continue
+            stack.append(p)
+            while len(stack) >= 2:
+                a, b = stack[-2], stack[-1]
+                n_evals += 1
+                if not float(exact_delta_batch(model, state[a], [state[b]], tau)[0]) < 0:
+                    break
+                new = next_id; next_id += 1
+                m = np.sort(np.r_[members.pop(a), members.pop(b)])
+                members[new] = m; owner[m] = new
+                state[new] = model.merge_state(state.pop(a), state.pop(b))
+                quantile.pop(a, None); quantile.pop(b, None)
+                stack[-2:] = [new]; n_merges += 1
+
+    for tasks in nbrs.members:
+        scan(sorted(set(owner[tasks].tolist()), key=lambda l: (q(l), l)))
+    for chain in _location_chains(nbrs, len(owner)):
+        scan(list(dict.fromkeys(owner[chain].tolist())))
+    out = np.zeros(len(owner), int)
+    for k, l in enumerate(sorted(members, key=lambda l: members[l].min())):
+        out[members[l]] = k
+    return out, {"merges": n_merges, "pair_evaluations": n_evals}
+
+
 _JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator, mapped files) shared with forked workers
 
 
@@ -736,6 +819,9 @@ def _one_quantile(tau):
     prune = PRUNE_NONNEGATIVE or stage2_prune()     # stage2_prune: county mode or the environment
     scorer = BoundScorer(model, tau) if (prune and getattr(model, "numba", False)) else None
     started = perf_counter()
+    if stage2_search() == "sweep" and _lag_neighbours(nbrs) is not None:
+        out, stats = sweep_merge(labels, _lag_neighbours(nbrs), model, tau, initial_states)
+        return out, stats, {"seconds": perf_counter() - started, "peak_memory_gb": peak_memory_gb()}
     out, stats = greedy_merge(labels, nbrs, rows_of,
                               lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
                               model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,

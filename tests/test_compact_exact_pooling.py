@@ -807,3 +807,27 @@ def test_mapped_arena_keeps_bytes_and_releases_segments(tmp_path):
     arena.adopt(8, model.init_state(members[2]))                     # a new segment
     arena.release(7)
     assert first[0].closed and 7 not in arena.of and arena.current[3] == 1
+
+
+@pytest.mark.parametrize("tau", [0.1, 0.5, 0.99])
+def test_the_sweep_search_only_makes_merges_that_lower_the_risk(tau, monkeypatch):
+    """Experimental AUTODELPHIRF_STAGE2_SEARCH=sweep: every merge has Delta < 0, so the summed risk
+    J = sum_P n_P R_P(P) falls below the starting pools'; the switch reaches the quantile partitions."""
+    geometry, ys = _tasks_problem(3, n_geo=12, max_rows=60, levels=40)
+    nbrs = _implicit(geometry)
+    model = bv.ExactPinballRisk(ys, nbrs, 2.0, representation="sparse")
+    n = np.array([len(y) for y in ys])
+    labels = np.arange(len(ys))
+
+    def J(part):
+        return sum(n[m].sum() * bv.exact_own_risk(model, model.init_state(m), tau)
+                   for m in bv._members_by_label(part).values() if n[m].sum())
+    part, stats = bv.sweep_merge(labels, nbrs, model, tau)
+    assert stats["merges"] > 0 and part.max() + 1 == len(labels) - stats["merges"]
+    assert J(part) < J(labels)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "sweep")
+    got = bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))
+    assert np.array_equal(got[tau][0], part)
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "nope")
+    with pytest.raises(ValueError, match="STAGE2_SEARCH"):
+        bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))

@@ -293,3 +293,12 @@ def test_chunk_summaries_in_parallel_equal_the_serial_ones(tmp_path):
             return a.equals(b)
         return a == b or (a != a and b != b)
     assert len(serial) == len(parallel) and all(same(a, b) for a, b in zip(serial, parallel))
+
+
+def test_skipping_stage1_starts_stage2_from_single_tasks(monkeypatch):
+    item, cutoff = _item()
+    with_stage1 = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    monkeypatch.setenv("AUTODELPHIRF_STAGE1", "skip")
+    skipped = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    assert np.array_equal(skipped.labels, np.arange(len(skipped.tasks)))
+    assert skipped.tasks == with_stage1.tasks and len(np.unique(with_stage1.labels)) < len(skipped.tasks)

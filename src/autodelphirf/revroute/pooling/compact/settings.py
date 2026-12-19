@@ -18,6 +18,8 @@ Variable                               Effect                                   
 ``AUTODELPHIRF_STAGE2_SEARCH``         ``sweep`` (experimental): instead of the greedy merge,     **different**
                                        a quantile-ordered stack sweep per lag group and an
                                        adjacent-lag sweep per location (``sweep_merge``)
+``AUTODELPHIRF_STAGE1``                ``skip`` (experimental): stage 2 starts from single         **different**
+                                       tasks instead of the stage-1 pools
 ``AUTODELPHIRF_STAGE2_SELECTIVE``      ``1``: pools with at least I* episodes never start a       **different**
                                        stage-2 merge; I* is ``AUTODELPHIRF_STAGE2_INITIATOR_
                                        EPISODES`` (default ``DEFAULT_INITIATOR_EPISODES``)
@@ -75,3 +77,11 @@ def stage2_search() -> str:
     if value not in ("greedy", "sweep"):
         raise ValueError(f"AUTODELPHIRF_STAGE2_SEARCH must be 'greedy' or 'sweep', got {value!r}")
     return value
+
+
+def stage1_skipped() -> bool:
+    """``AUTODELPHIRF_STAGE1=skip`` (experimental): stage 2 starts from single tasks (different pools)."""
+    value = os.environ.get("AUTODELPHIRF_STAGE1", "on")
+    if value not in ("on", "skip"):
+        raise ValueError(f"AUTODELPHIRF_STAGE1 must be 'on' or 'skip', got {value!r}")
+    return value == "skip"

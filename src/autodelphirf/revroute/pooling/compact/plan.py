@@ -11,11 +11,13 @@ from __future__ import annotations
 import multiprocessing as mp
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility,  # noqa: F401
                          revision_targets, stage2_initiator_episodes, task_episode_keys)
 from .clustering import LagNeighbours, sparse_task_pooling
+from .settings import stage1_skipped
 from .geometry import EpisodeSummaryCache, assemble_task_geometry, task_summaries
 from ..shared.plan import QUANTILE_POOLS_FILE, OriginPools, PoolingBackend, learn_pools  # noqa: F401
 from ....core.history import rolling_completed_training
@@ -76,6 +78,8 @@ def _compact_stage1(prepared, item, cutoff: pd.Timestamp, pool_workers: int, epi
     if built is None:
         return None
     geometry, labels, threshold, _, prototypes = built
+    if stage1_skipped():  # experimental: stage 2 from single tasks (the geometry still gives N_0 and targets)
+        labels = np.arange(len(geometry.tasks))
     if chunked:  # the case revisions came with the chunks' summaries
         ys = [prototypes.case_revisions[rows] for rows in prototypes.rows]
     else:

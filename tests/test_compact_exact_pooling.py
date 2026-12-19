@@ -831,3 +831,71 @@ def test_the_sweep_search_only_makes_merges_that_lower_the_risk(tau, monkeypatch
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "nope")
     with pytest.raises(ValueError, match="STAGE2_SEARCH"):
         bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))
+
+
+def _tolerance_problem(seed=3):
+    geometry, ys = _tasks_problem(seed, n_geo=12, max_rows=60, levels=40)
+    rng = np.random.default_rng(seed)
+    days = [np.sort(rng.choice(400, len(y), replace=False)) for y in ys]
+    return geometry, ys, days
+
+
+def test_the_tolerance_standard_error_matches_a_direct_cluster_computation():
+    geometry, ys, days = _tolerance_problem()
+    nbrs = _implicit(geometry)
+    model = bv.ExactPinballRisk(ys, nbrs, 2.0, representation="sparse")
+    rows = []
+    start = 0
+    for y in ys:
+        rows.append(np.arange(start, start + len(y))); start += len(y)
+    clusters = bv.task_row_clusters(geometry.tasks, rows, np.concatenate(days), 28)
+    tau = 0.25
+    a = np.array([i for i, y in enumerate(ys) if len(y)][:3]); b = np.array([i for i, y in enumerate(ys) if len(y)][3:5])
+    xa, xb, xm = 0.1, -0.3, 0.05
+    rho = lambda u: u * (tau - (u < 0))
+    d, keys = [], []
+    for members, x in ((a, xa), (b, xb)):
+        for t in members:
+            d += list(rho(ys[t] - xm) - rho(ys[t] - x))
+            keys += [(geometry.tasks[t][0], int(day) // 28) for day in days[t]]
+    d = np.array(d); e = d - d.mean()
+    sums = {}
+    for k, v in zip(keys, e):
+        sums[k] = sums.get(k, 0.0) + v
+    S = np.array(list(sums.values()))
+    want = np.sqrt((S ** 2).sum() * len(S) / (len(S) - 1)) / len(d)
+    got = bv.delta_standard_error(model, clusters, a, b, xa, xb, xm, tau)
+    assert got == pytest.approx(want, rel=1e-12) and got > 0
+    assert bv.delta_standard_error(model, clusters, a, b, xa, np.inf, xm, tau) == 0.0
+
+
+@pytest.mark.parametrize("tau", [0.1, 0.5, 0.99])
+def test_the_tolerance_merges_more_and_reduces_to_the_sweep_at_zero(tau, monkeypatch):
+    """Experimental AUTODELPHIRF_STAGE2_TOLERANCE: z = 0 gives the plain sweep; z > 0 also merges pairs
+    with 0 <= Delta < z SE, so there are fewer pools; the switch reaches the quantile partitions."""
+    geometry, ys, days = _tolerance_problem()
+    nbrs = _implicit(geometry)
+    model = bv.ExactPinballRisk(ys, nbrs, 2.0, representation="sparse")
+    rows, start = [], 0
+    for y in ys:
+        rows.append(np.arange(start, start + len(y))); start += len(y)
+    clusters = bv.task_row_clusters(geometry.tasks, rows, np.concatenate(days), 28)
+    labels = np.arange(len(ys))
+    plain, plain_stats = bv.sweep_merge(labels, nbrs, model, tau)
+    zero, zero_stats = bv.sweep_merge(labels, nbrs, model, tau, tolerance=(0.0, clusters))
+    assert np.array_equal(plain, zero) and zero_stats == plain_stats
+    wide, stats = bv.sweep_merge(labels, nbrs, model, tau, tolerance=(3.0, clusters))
+    assert stats["tolerated_merges"] > 0 and wide.max() < plain.max()
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "sweep")
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_TOLERANCE", "3")
+    got = bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,), row_clusters=clusters)
+    assert np.array_equal(got[tau][0], wide)
+    with pytest.raises(ValueError, match="row clusters"):
+        bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "greedy")
+    with pytest.raises(ValueError, match="STAGE2_SEARCH=sweep"):
+        bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,), row_clusters=clusters)
+    for bad in ("-1", "x"):
+        monkeypatch.setenv("AUTODELPHIRF_STAGE2_TOLERANCE", bad)
+        with pytest.raises(ValueError, match="STAGE2_TOLERANCE"):
+            bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,), row_clusters=clusters)

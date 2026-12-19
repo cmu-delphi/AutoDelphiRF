@@ -302,3 +302,14 @@ def test_skipping_stage1_starts_stage2_from_single_tasks(monkeypatch):
     skipped = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
     assert np.array_equal(skipped.labels, np.arange(len(skipped.tasks)))
     assert skipped.tasks == with_stage1.tasks and len(np.unique(with_stage1.labels)) < len(skipped.tasks)
+
+
+def test_the_tolerance_switch_hands_row_clusters_to_stage2(monkeypatch):
+    item, cutoff = _item()
+    plain = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    assert "row_clusters" not in plain.partition_options and "stage2_tolerance" not in plain.summary
+    monkeypatch.setenv("AUTODELPHIRF_STAGE2_TOLERANCE", "1")
+    got = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
+    clusters = got.partition_options["row_clusters"]
+    assert len(clusters) == sum(len(y) for y in got.ys)
+    assert got.summary["stage2_tolerance"] == 1.0 and got.summary["stage2_tolerance_block_days"] == 28.0

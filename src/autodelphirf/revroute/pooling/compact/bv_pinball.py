@@ -29,7 +29,7 @@ the pools are bit-identical to it.
 from __future__ import annotations
 
 from .settings import (DEFAULT_INITIATOR_EPISODES, stage2_initiator_episodes, stage2_prune, stage2_search,  # noqa: F401
-                       stage2_prune_check, stage2_state_dir)
+                       stage2_prune_check, stage2_state_dir, stage2_tolerance)
 import heapq
 import multiprocessing as mp
 from time import perf_counter
@@ -755,7 +755,44 @@ def _location_chains(nbrs, n_tasks):
     return [sorted(c, key=lambda u: nbrs.group[u]) for c in chains.values() if len(c) > 1]
 
 
-def sweep_merge(labels, nbrs, model, tau, initial_states=None):
+def task_row_clusters(tasks, rows, case_days, block_days):
+    """Every task's rows' clusters for the tolerance's standard error, concatenated in task order (the
+    order of the rows in ``ExactPinballRisk``): location code << 21 | reference day // ``block_days``."""
+    codes = {}
+    out = [np.asarray(case_days[r], np.int64) // int(block_days) + (np.int64(codes.setdefault(geo, len(codes))) << 21)
+           for (geo, _), r in zip(tasks, rows)]
+    return np.concatenate(out) if out else np.zeros(0, np.int64)
+
+
+def _pool_rows(model, members):
+    """Positions of a pool's rows in the concatenated task rows of ``model``."""
+    lens = model._ys_len[members]
+    starts = model._offset[members]
+    return np.repeat(starts - np.r_[0, np.cumsum(lens)[:-1]], lens) + np.arange(int(lens.sum()))
+
+
+def delta_standard_error(model, clusters, members_a, members_b, xa, xb, xm, tau):
+    """Cluster-robust standard error of Delta from the rows of A and B: each row's pinball loss at the
+    merged pool's tau-quantile ``xm`` minus that at its own pool's (``xa`` or ``xb``), the quantiles held
+    fixed; rows sharing a cluster code are summed before squaring. 0 when it cannot be estimated."""
+    if not (np.isfinite(xa) and np.isfinite(xb) and np.isfinite(xm)):
+        return 0.0
+    ra, rb = _pool_rows(model, members_a), _pool_rows(model, members_b)
+    ya, yb = model.grid[model._pos_all[ra]], model.grid[model._pos_all[rb]]
+
+    def rho(u):
+        return u * (tau - (u < 0))
+    d = np.r_[rho(ya - xm) - rho(ya - xa), rho(yb - xm) - rho(yb - xb)]
+    if len(d) < 2:
+        return 0.0
+    _, inv = np.unique(np.r_[clusters[ra], clusters[rb]], return_inverse=True)
+    S = np.bincount(inv, weights=d - d.mean())
+    if len(S) < 2:
+        return 0.0
+    return float(np.sqrt((S * S).sum() * len(S) / (len(S) - 1)) / len(d))
+
+
+def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
     """Experimental stage 2 (``AUTODELPHIRF_STAGE2_SEARCH=sweep``): different pools from the greedy merge.
 
     1. Per lag group, in lag order: the current pools holding a task of the group, ordered by their
@@ -764,13 +801,16 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None):
     2. Per location, its pools in lag order (the same-location adjacent-lag links of ``N_0``): the same
        stack scan, so pools at neighbouring lags of a location can merge.
     Each pass evaluates O(pools) Deltas instead of the greedy's rescans of every pool sharing a lag.
+    ``tolerance`` (experimental, ``AUTODELPHIRF_STAGE2_TOLERANCE``): ``(z, row clusters)``; a pair also
+    merges when ``0 <= Delta < z * SE(Delta)`` (``delta_standard_error``). None or z = 0: Delta < 0 only.
     Returns pools relabelled in order of each pool's first task, and merge statistics."""
     owner = np.asarray(labels, int).copy()
     members = _members_by_label(owner)
     state = {l: (initial_states[l] if initial_states is not None else model.init_state(m)) for l, m in members.items()}
     quantile = {}
     next_id = max(members) + 1
-    n_merges = n_evals = 0
+    n_merges = n_evals = n_tolerated = 0
+    z, clusters = tolerance if tolerance is not None else (0.0, None)
 
     def q(l):
         if l not in quantile:
@@ -778,7 +818,7 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None):
         return quantile[l]
 
     def scan(sequence):
-        nonlocal next_id, n_merges, n_evals
+        nonlocal next_id, n_merges, n_evals, n_tolerated
         stack = []
         for p in sequence:
             if p not in members:
@@ -787,12 +827,22 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None):
             while len(stack) >= 2:
                 a, b = stack[-2], stack[-1]
                 n_evals += 1
-                if not float(exact_delta_batch(model, state[a], [state[b]], tau)[0]) < 0:
-                    break
+                delta = float(exact_delta_batch(model, state[a], [state[b]], tau)[0])
+                merged = None
+                if not delta < 0:
+                    if not z > 0:
+                        break
+                    merged = model.merge_state(state[a], state[b])
+                    se = delta_standard_error(model, clusters, members[a], members[b], q(a), q(b),
+                                              _quantile_value(model, merged, tau), tau)
+                    if not delta < z * se:
+                        break
+                    n_tolerated += 1
                 new = next_id; next_id += 1
                 m = np.sort(np.r_[members.pop(a), members.pop(b)])
                 members[new] = m; owner[m] = new
-                state[new] = model.merge_state(state.pop(a), state.pop(b))
+                sa, sb = state.pop(a), state.pop(b)
+                state[new] = merged if merged is not None else model.merge_state(sa, sb)
                 quantile.pop(a, None); quantile.pop(b, None)
                 stack[-2:] = [new]; n_merges += 1
 
@@ -803,10 +853,13 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None):
     out = np.zeros(len(owner), int)
     for k, l in enumerate(sorted(members, key=lambda l: members[l].min())):
         out[members[l]] = k
-    return out, {"merges": n_merges, "pair_evaluations": n_evals}
+    stats = {"merges": n_merges, "pair_evaluations": n_evals}
+    if z > 0:
+        stats["tolerated_merges"] = n_tolerated
+    return out, stats
 
 
-_JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator, mapped files) shared with forked workers
+_JOB = None  # (labels, nbrs, rows_of, model, initial states, initiator, mapped files, row clusters) shared with forked workers
 
 
 def _warm_compiled_scoring():
@@ -815,12 +868,17 @@ def _warm_compiled_scoring():
 
 
 def _one_quantile(tau):
-    labels, nbrs, rows_of, model, initial_states, initiator, (state_dir, _mapped) = _JOB
+    labels, nbrs, rows_of, model, initial_states, initiator, (state_dir, _mapped), row_clusters = _JOB
     prune = PRUNE_NONNEGATIVE or stage2_prune()     # stage2_prune: county mode or the environment
     scorer = BoundScorer(model, tau) if (prune and getattr(model, "numba", False)) else None
     started = perf_counter()
+    z = stage2_tolerance()
+    if z > 0 and (stage2_search() != "sweep" or _lag_neighbours(nbrs) is None or row_clusters is None):
+        raise ValueError("AUTODELPHIRF_STAGE2_TOLERANCE needs AUTODELPHIRF_STAGE2_SEARCH=sweep, lag neighbours "
+                         "and the tasks' row clusters (the case reference dates)")
     if stage2_search() == "sweep" and _lag_neighbours(nbrs) is not None:
-        out, stats = sweep_merge(labels, _lag_neighbours(nbrs), model, tau, initial_states)
+        out, stats = sweep_merge(labels, _lag_neighbours(nbrs), model, tau, initial_states,
+                                 tolerance=(z, row_clusters) if z > 0 else None)
         return out, stats, {"seconds": perf_counter() - started, "peak_memory_gb": peak_memory_gb()}
     out, stats = greedy_merge(labels, nbrs, rows_of,
                               lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
@@ -831,11 +889,12 @@ def _one_quantile(tau):
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
-                                 initiator=None):
+                                 initiator=None, row_clusters=None):
     """One partition per quantile level, each grown greedily from the stage-1 ``labels``.
 
     ``initiator``: opt-in selective Stage 2, ``(task_episodes, I*)`` (see ``greedy_merge``); None (default):
-    the reference rule.
+    the reference rule. ``row_clusters``: every row's cluster (``task_row_clusters``), used only by the
+    experimental tolerance (``AUTODELPHIRF_STAGE2_TOLERANCE``).
 
     ``workers`` > 1 runs the quantiles in that many forked processes (where ``fork`` is available);
     each quantile's result does not depend on it.
@@ -860,7 +919,7 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
         initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
     setup_seconds = perf_counter() - setup_started
     _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator,
-            (directory if mapped is not None else None, mapped))
+            (directory if mapped is not None else None, mapped), row_clusters)
     try:
         if workers > 1 and "fork" in mp.get_all_start_methods():
             if model.numba:

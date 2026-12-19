@@ -85,3 +85,25 @@ def stage1_skipped() -> bool:
     if value not in ("on", "skip"):
         raise ValueError(f"AUTODELPHIRF_STAGE1 must be 'on' or 'skip', got {value!r}")
     return value == "skip"
+
+
+def stage2_tolerance() -> float:
+    """``AUTODELPHIRF_STAGE2_TOLERANCE=z`` (experimental, sweep search only; different pools): a pair merges
+    when ``Delta < z * SE(Delta)`` instead of ``Delta < 0``. 0 (default) keeps the risk rule."""
+    raw = os.environ.get("AUTODELPHIRF_STAGE2_TOLERANCE", "0")
+    try:
+        value = float(raw)
+    except ValueError:
+        value = float("nan")
+    if not value >= 0:
+        raise ValueError(f"AUTODELPHIRF_STAGE2_TOLERANCE must be a number >= 0, got {raw!r}")
+    return value
+
+
+def stage2_tolerance_block_days() -> int:
+    """``AUTODELPHIRF_STAGE2_TOLERANCE_BLOCK_DAYS`` (default 28): rows of one location whose reference dates
+    fall in the same block of this many days form one cluster of the tolerance's standard error."""
+    raw = os.environ.get("AUTODELPHIRF_STAGE2_TOLERANCE_BLOCK_DAYS", "28")
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"AUTODELPHIRF_STAGE2_TOLERANCE_BLOCK_DAYS must be a positive integer, got {raw!r}")
+    return int(raw)

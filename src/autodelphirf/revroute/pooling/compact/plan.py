@@ -15,9 +15,9 @@ import numpy as np
 import pandas as pd
 
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility,  # noqa: F401
-                         revision_targets, stage2_initiator_episodes, task_episode_keys)
+                         revision_targets, stage2_initiator_episodes, task_episode_keys, task_row_clusters)
 from .clustering import LagNeighbours, sparse_task_pooling
-from .settings import stage1_skipped
+from .settings import stage1_skipped, stage2_tolerance, stage2_tolerance_block_days
 from .geometry import EpisodeSummaryCache, assemble_task_geometry, task_summaries
 from ..shared.plan import QUANTILE_POOLS_FILE, OriginPools, PoolingBackend, learn_pools  # noqa: F401
 from ....core.history import rolling_completed_training
@@ -95,10 +95,18 @@ def _compact_stage1(prepared, item, cutoff: pd.Timestamp, pool_workers: int, epi
         if prototypes.case_days is None:
             raise ValueError("selective Stage 2 needs the case reference dates of the task summaries")
         initiator = (task_episode_keys(geometry.tasks, prototypes.rows, prototypes.case_days), min_support)
+    summary = {"stage2_initiator_episodes": float(min_support)} if min_support is not None else {}
+    options = {"initiator": initiator}
+    tolerance = stage2_tolerance()
+    if tolerance > 0:  # experimental: merges within z standard errors of Delta (sweep search only)
+        if prototypes.case_days is None:
+            raise ValueError("AUTODELPHIRF_STAGE2_TOLERANCE needs the case reference dates of the task summaries")
+        block = stage2_tolerance_block_days()
+        options["row_clusters"] = task_row_clusters(geometry.tasks, prototypes.rows, prototypes.case_days, block)
+        summary.update(stage2_tolerance=float(tolerance), stage2_tolerance_block_days=float(block))
     return OriginPools(
         tasks=geometry.tasks, labels=labels, threshold=threshold, ys=ys, nbrs=nbrs, lag_groups=geometry.lags,
-        partition_options={"initiator": initiator},
-        summary={"stage2_initiator_episodes": float(min_support)} if min_support is not None else {})
+        partition_options=options, summary=summary)
 
 
 def learn_task_pools(prepared: pd.DataFrame, schedule: pd.DataFrame, output: Path,

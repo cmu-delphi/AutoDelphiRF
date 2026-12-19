@@ -755,6 +755,9 @@ def _location_chains(nbrs, n_tasks):
     return [sorted(c, key=lambda u: nbrs.group[u]) for c in chains.values() if len(c) > 1]
 
 
+TIE_SLACK = 1e-12  # relative slack of the tolerance test, so rounding never splits identical pools
+
+
 def task_row_clusters(tasks, rows, case_days, block_days):
     """Every task's rows' clusters for the tolerance's standard error, concatenated in task order (the
     order of the rows in ``ExactPinballRisk``): location code << 21 | reference day // ``block_days``."""
@@ -802,7 +805,8 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
        stack scan, so pools at neighbouring lags of a location can merge.
     Each pass evaluates O(pools) Deltas instead of the greedy's rescans of every pool sharing a lag.
     ``tolerance`` (experimental, ``AUTODELPHIRF_STAGE2_TOLERANCE``): ``(z, row clusters)``; a pair also
-    merges when ``0 <= Delta < z * SE(Delta)`` (``delta_standard_error``). None or z = 0: Delta < 0 only.
+    merges when ``0 <= Delta <= z * SE(Delta)`` (``delta_standard_error``; identical pools, Delta = SE = 0,
+    merge too). None or z = 0: Delta < 0 only.
     Returns pools relabelled in order of each pool's first task, and merge statistics."""
     owner = np.asarray(labels, int).copy()
     members = _members_by_label(owner)
@@ -830,12 +834,17 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
                 delta = float(exact_delta_batch(model, state[a], [state[b]], tau)[0])
                 merged = None
                 if not delta < 0:
-                    if not z > 0:
+                    # Tolerance: merge unless splitting is significantly better -- Delta <= z SE, so a merge
+                    # that changes no risk (identical pools: Delta = SE = 0) is made too; pools without rows
+                    # never merge, as in the plain sweep.
+                    if not z > 0 or state[a][0] == 0 or state[b][0] == 0:
                         break
                     merged = model.merge_state(state[a], state[b])
                     se = delta_standard_error(model, clusters, members[a], members[b], q(a), q(b),
                                               _quantile_value(model, merged, tau), tau)
-                    if not delta < z * se:
+                    slack = TIE_SLACK * max(abs(exact_own_risk(model, state[a], tau)),
+                                            abs(exact_own_risk(model, state[b], tau)))
+                    if not delta <= z * se + slack:
                         break
                     n_tolerated += 1
                 new = next_id; next_id += 1

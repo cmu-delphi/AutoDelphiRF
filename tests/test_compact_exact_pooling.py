@@ -899,3 +899,23 @@ def test_the_tolerance_merges_more_and_reduces_to_the_sweep_at_zero(tau, monkeyp
         monkeypatch.setenv("AUTODELPHIRF_STAGE2_TOLERANCE", bad)
         with pytest.raises(ValueError, match="STAGE2_TOLERANCE"):
             bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,), row_clusters=clusters)
+
+
+def test_the_tolerance_merges_identical_pools_that_the_plain_sweep_leaves_apart():
+    """All-zero revisions (e.g. the lags just before the target): Delta = SE = 0, so the strict risk rule
+    never merges the tasks, the tolerance does; a task without rows still stays alone."""
+    tasks = [(f"{g:05d}", 30) for g in range(6)]
+    k = len(tasks)
+    geometry = ref_cl.SparseTaskGeometry(tasks, np.zeros((k, 2)), [np.zeros(3)] * k, np.zeros(k))
+    ys = [np.zeros(8) for _ in range(5)] + [np.zeros(0)]
+    nbrs = _implicit(geometry)
+    model = bv.ExactPinballRisk(ys, nbrs, 2.0, representation="sparse")
+    rows, start = [], 0
+    for y in ys:
+        rows.append(np.arange(start, start + len(y))); start += len(y)
+    clusters = bv.task_row_clusters(tasks, rows, np.arange(start), 28)
+    labels = np.arange(k)
+    plain, _ = bv.sweep_merge(labels, nbrs, model, 0.5)
+    assert plain.max() + 1 == k
+    tol, stats = bv.sweep_merge(labels, nbrs, model, 0.5, tolerance=(1.0, clusters))
+    assert stats["tolerated_merges"] == 4 and len(np.unique(tol[:5])) == 1 and tol[5] != tol[0]

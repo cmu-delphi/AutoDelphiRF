@@ -793,8 +793,12 @@ def test_the_sweep_search_only_makes_merges_that_lower_the_risk(tau, monkeypatch
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "sweep")
     got = bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))
     assert np.array_equal(got[tau][0], part)
-    with pytest.raises(ValueError, match="lag neighbours"):   # no silent fallback to the greedy merge
-        bv.quantile_adaptive_partitions(labels, ys, [nbrs[u] for u in range(len(ys))], 2.0, taus=(tau,))
+    # Explicit N_0 lists: the sweep builds the same lag groups and location chains from each task's lag.
+    explicit = _explicit(geometry)
+    got = bv.quantile_adaptive_partitions(labels, ys, explicit, 2.0, taus=(tau,), groups=geometry.lags)
+    assert np.array_equal(got[tau][0], part)
+    with pytest.raises(ValueError, match="lag group"):        # no silent fallback to the greedy merge
+        bv.quantile_adaptive_partitions(labels, ys, explicit, 2.0, taus=(tau,))
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "nope")
     with pytest.raises(ValueError, match="STAGE2_SEARCH"):
         bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))
@@ -856,6 +860,9 @@ def test_the_tolerance_merges_more_and_reduces_to_the_sweep_at_zero(tau, monkeyp
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "sweep")
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_TOLERANCE", "3")
     got = bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,), row_clusters=clusters)
+    assert np.array_equal(got[tau][0], wide)
+    got = bv.quantile_adaptive_partitions(labels, ys, _explicit(geometry), 2.0, taus=(tau,), row_clusters=clusters,
+                                          groups=geometry.lags)
     assert np.array_equal(got[tau][0], wide)
     with pytest.raises(ValueError, match="row clusters"):
         bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))

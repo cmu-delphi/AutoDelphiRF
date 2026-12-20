@@ -50,6 +50,22 @@ def _lag_neighbours(nbrs):
     return nbrs if isinstance(nbrs, LagNeighbours) else None
 
 
+def _sweep_neighbours(nbrs, groups=None):
+    """The lag-group neighbourhood the sweep scans: ``nbrs`` itself when it is a ``LagNeighbours``; from
+    explicit ``N_0`` lists, the one built with each task's lag group ``groups`` (a group's members, and
+    each task's neighbours in other groups as its adjacent-lag links), which scans the same groups and
+    location chains; None without ``groups``."""
+    lag = _lag_neighbours(nbrs)
+    if lag is not None or groups is None:
+        return lag
+    from .clustering import LagNeighbours
+    _, code = np.unique(np.asarray(groups), return_inverse=True)
+    code = code.astype(np.int64)
+    members = [np.flatnonzero(code == k) for k in range(int(code.max()) + 1)] if len(code) else []
+    adjacent = [np.asarray([v for v in nbrs[u] if code[v] != code[u]], np.int64) for u in range(len(code))]
+    return LagNeighbours(code, members, adjacent)
+
+
 # ------------------------------------------------------------------------------- credibility kappa
 def cdf_credibility(ys, nbrs, block=None, max_cells=500_000, groups=None):
     """Within-task and between-task CDF variability of one origin.
@@ -897,9 +913,10 @@ def _one_quantile(tau):
     started = perf_counter()
     search, z = stage2_search(), stage2_tolerance()
     if search == "sweep":
-        lag_nbrs = _lag_neighbours(nbrs)
+        lag_nbrs = _lag_neighbours(nbrs)    # built from explicit lists and lag groups in quantile_adaptive_partitions
         if lag_nbrs is None:
-            raise ValueError("AUTODELPHIRF_STAGE2_SEARCH=sweep needs the lag neighbours (LagNeighbours) of N_0")
+            raise ValueError("AUTODELPHIRF_STAGE2_SEARCH=sweep with explicit neighbour lists needs each task's lag "
+                             "group (quantile_adaptive_partitions(..., groups=...))")
         if z > 0 and row_clusters is None:
             raise ValueError("AUTODELPHIRF_STAGE2_TOLERANCE needs the tasks' row clusters (the case reference dates)")
         out, stats = sweep_merge(labels, lag_nbrs, model, tau, initial_states,
@@ -918,13 +935,14 @@ def _one_quantile(tau):
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
-                                 initiator=None, row_clusters=None):
+                                 initiator=None, row_clusters=None, groups=None):
     """One partition per quantile level, each grown from the stage-1 ``labels`` by the greedy merge, or by
     the experimental sweep (``AUTODELPHIRF_STAGE2_SEARCH=sweep``, ``sweep_merge``).
 
     ``initiator``: opt-in selective Stage 2, ``(task_episodes, I*)`` (see ``greedy_merge``); None (default):
     the reference rule. ``row_clusters``: every row's cluster (``task_row_clusters``), used only by the
-    experimental tolerance (``AUTODELPHIRF_STAGE2_TOLERANCE``).
+    experimental tolerance (``AUTODELPHIRF_STAGE2_TOLERANCE``). ``groups``: each task's lag group, which the
+    sweep needs only when ``nbrs`` are explicit lists (``_sweep_neighbours``).
 
     ``workers`` > 1 runs the quantiles in that many forked processes (where ``fork`` is available);
     each quantile's result does not depend on it.
@@ -948,6 +966,8 @@ def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVEL
     else:
         initial_states = {l: model.init_state(m) for l, m in _members_by_label(labels).items()}
     setup_seconds = perf_counter() - setup_started
+    if stage2_search() == "sweep":    # the sweep scans lag groups: LagNeighbours, also from explicit lists
+        nbrs = _sweep_neighbours(nbrs, groups) or nbrs
     _JOB = (labels, nbrs, lambda m: int(n[m].sum()), model, initial_states, initiator,
             (directory if mapped is not None else None, mapped), row_clusters)
     try:

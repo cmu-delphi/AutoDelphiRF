@@ -602,8 +602,11 @@ def search_admissible_pairs(geometry: SparseTaskGeometry, workers: int = 1, setu
 
 
 def sparse_task_pooling(training: pd.DataFrame | None, target_lag: int, search: str = "batched", workers: int = 1,
-                        prototypes=None, **kwargs):
+                        prototypes=None, link: bool = True, **kwargs):
     """Build prototypes, calibrate locally, search sparsely, pool coherently.
+
+    ``link=False`` (experimental ``AUTODELPHIRF_STAGE1=skip``) stops after the geometry: no calibration,
+    search or linkage; every task is its own pool with threshold 0, as in the no-pooling fallback.
 
     ``search="batched"`` (default) runs the calibration and searches per lag over whole
     distance rows (``search_admissible_pairs``); ``"per_pair"`` runs them one distance at a
@@ -618,6 +621,8 @@ def sparse_task_pooling(training: pd.DataFrame | None, target_lag: int, search: 
         return None
     geometry = SparseTaskGeometry(prototypes.tasks, prototypes.profiles,
                                   prototypes.trajectories, prototypes.stages)
+    if not link:
+        return geometry, np.arange(len(geometry.tasks)), 0., np.zeros(0), prototypes
     if search == "batched":
         found, setup = search_admissible_bits(geometry, workers=workers)
         if found is not None:

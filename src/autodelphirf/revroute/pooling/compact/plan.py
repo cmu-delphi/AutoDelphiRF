@@ -11,7 +11,6 @@ from __future__ import annotations
 import multiprocessing as mp
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from .bv_pinball import (QUANTILE_LEVELS, quantile_adaptive_partitions, cdf_credibility,  # noqa: F401
@@ -67,19 +66,19 @@ def _compact_stage1(prepared, item, cutoff: pd.Timestamp, pool_workers: int, epi
         prototypes = assemble_task_geometry(chunk_summaries(
             prepared, cutoff, int(item.training_days), int(item.target_lag), releases, summary_options,
             workers=pool_workers))
-        built = sparse_task_pooling(None, int(item.target_lag), workers=pool_workers,
-                                    prototypes=prototypes) if prototypes is not None else None
+        built = sparse_task_pooling(None, int(item.target_lag), workers=pool_workers, prototypes=prototypes,
+                                    link=not stage1_skipped()) if prototypes is not None else None
     else:
         training = rolling_completed_training(prepared, cutoff, int(item.training_days))
         # Trajectories and the stage term use the transformed releases Z_itl on
         # the same smoothing level as the target Z*_it (Eqs. 3.5-3.6).
         built = sparse_task_pooling(training, int(item.target_lag), workers=pool_workers,
-                                    episode_cache=episode_cache, **summary_options)
+                                    episode_cache=episode_cache, link=not stage1_skipped(), **summary_options)
     if built is None:
         return None
+    # AUTODELPHIRF_STAGE1=skip (experimental): no linkage was run; stage 2 starts from single tasks, and the
+    # geometry still gives N_0 and the revision targets.
     geometry, labels, threshold, _, prototypes = built
-    if stage1_skipped():  # experimental: stage 2 from single tasks (the geometry still gives N_0 and targets)
-        labels = np.arange(len(geometry.tasks))
     if chunked:  # the case revisions came with the chunks' summaries
         ys = [prototypes.case_revisions[rows] for rows in prototypes.rows]
     else:

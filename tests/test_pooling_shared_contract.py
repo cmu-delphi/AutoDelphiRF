@@ -299,9 +299,17 @@ def test_skipping_stage1_starts_stage2_from_single_tasks(monkeypatch):
     item, cutoff = _item()
     with_stage1 = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
     monkeypatch.setenv("AUTODELPHIRF_STAGE1", "skip")
+
+    def no_stage1(*args, **kwargs):
+        raise AssertionError("stage 1 ran although it is skipped")
+    for name in ("search_admissible_bits", "search_admissible_pairs", "calibrate_sparse_scales",
+                 "coherence_preserving_pools"):
+        monkeypatch.setattr(cmp_cl, name, no_stage1)
     skipped = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
-    assert np.array_equal(skipped.labels, np.arange(len(skipped.tasks)))
+    assert np.array_equal(skipped.labels, np.arange(len(skipped.tasks))) and skipped.threshold == 0.0
     assert skipped.tasks == with_stage1.tasks and len(np.unique(with_stage1.labels)) < len(skipped.tasks)
+    assert all(np.array_equal(a, b) for a, b in zip(skipped.ys, with_stage1.ys))
+    assert all(np.array_equal(skipped.nbrs[u], with_stage1.nbrs[u]) for u in range(len(skipped.tasks)))
 
 
 def test_the_tolerance_switch_hands_row_clusters_to_stage2(monkeypatch):

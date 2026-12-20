@@ -755,7 +755,7 @@ def _location_chains(nbrs, n_tasks):
     return [sorted(c, key=lambda u: nbrs.group[u]) for c in chains.values() if len(c) > 1]
 
 
-TIE_SLACK = 1e-12  # relative slack of the tolerance test, so rounding never splits identical pools
+TIE_SLACK = 1e-12  # relative slack of the tolerance's tests, so rounding never splits pools the rule merges
 
 
 def task_row_clusters(tasks, rows, case_days, block_days):
@@ -778,9 +778,9 @@ def delta_evidence(model, clusters, members_a, members_b, xa, xb, xm, tau):
     """What the rows of A and B say about Delta, from each row's pinball loss at the merged pool's
     tau-quantile ``xm`` minus that at its own pool's (``xa`` or ``xb``), the quantiles held fixed:
     ``(se, indistinguishable)``. ``se`` is the cluster-robust standard error of Delta (rows sharing a
-    cluster code are summed before squaring; 0 when it cannot be estimated); ``indistinguishable`` is True
-    when every row's difference is 0 (up to rounding), so the rows cannot tell the two pools apart and any
-    Delta > 0 comes from the credibility shrinkage alone."""
+    cluster code are summed before squaring; 0 when it cannot be estimated). ``indistinguishable`` is True
+    when the merge changes no row's loss (every difference 0 up to rounding): the rows give no evidence
+    against the merge at this tau, and a Delta > 0 comes from the credibility shrinkage alone."""
     if not (np.isfinite(xa) and np.isfinite(xb) and np.isfinite(xm)):
         return 0.0, False
     ra, rb = _pool_rows(model, members_a), _pool_rows(model, members_b)
@@ -802,11 +802,6 @@ def delta_evidence(model, clusters, members_a, members_b, xa, xb, xm, tau):
     return float(np.sqrt((S * S).sum() * len(S) / (len(S) - 1)) / len(d)), indistinguishable
 
 
-def delta_standard_error(model, clusters, members_a, members_b, xa, xb, xm, tau):
-    """Cluster-robust standard error of Delta from the rows of A and B (``delta_evidence``)."""
-    return delta_evidence(model, clusters, members_a, members_b, xa, xb, xm, tau)[0]
-
-
 def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
     """Experimental stage 2 (``AUTODELPHIRF_STAGE2_SEARCH=sweep``): different pools from the greedy merge.
 
@@ -817,15 +812,15 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
        stack scan, so pools at neighbouring lags of a location can merge.
     Each pass evaluates O(pools) Deltas instead of the greedy's rescans of every pool sharing a lag.
     ``tolerance`` (experimental, ``AUTODELPHIRF_STAGE2_TOLERANCE``): ``(z, row clusters)``; a pair also
-    merges when ``0 <= Delta <= z * SE(Delta)`` or its rows cannot tell the two pools apart
-    (``delta_evidence``; identical pools, Delta = SE = 0, merge too). None or z = 0: Delta < 0 only.
+    merges when ``0 <= Delta <= z * SE(Delta)`` (a tie, Delta = 0 up to rounding, included) or when the
+    merge changes no row's loss (``delta_evidence``). None or z = 0: Delta < 0 only.
     Returns pools relabelled in order of each pool's first task, and merge statistics."""
     owner = np.asarray(labels, int).copy()
     members = _members_by_label(owner)
     state = {l: (initial_states[l] if initial_states is not None else model.init_state(m)) for l, m in members.items()}
     quantile = {}
     next_id = max(members) + 1
-    n_merges = n_evals = n_tolerated = 0
+    n_merges = n_evals = n_tolerated = n_ties = n_indistinguishable = 0
     z, clusters = tolerance if tolerance is not None else (0.0, None)
 
     def q(l):
@@ -834,7 +829,7 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
         return quantile[l]
 
     def scan(sequence):
-        nonlocal next_id, n_merges, n_evals, n_tolerated
+        nonlocal next_id, n_merges, n_evals, n_tolerated, n_ties, n_indistinguishable
         stack = []
         for p in sequence:
             if p not in members:
@@ -846,21 +841,28 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
                 delta = float(exact_delta_batch(model, state[a], [state[b]], tau)[0])
                 merged = None
                 if not delta < 0:
-                    # Tolerance: merge unless the rows show splitting is significantly better -- Delta <=
-                    # z SE (a merge that changes no risk, Delta = SE = 0, is made too), or the rows cannot
-                    # tell the pools apart at all (every row's loss unchanged by the merge: a Delta > 0 is
-                    # then the credibility shrinkage's alone). Pools without rows never merge, as in the
-                    # plain sweep.
+                    # Tolerance: merge unless the rows show that splitting is significantly better.
+                    #   tie: Delta = 0 up to rounding (no SE needed);
+                    #   Delta <= z SE(Delta);
+                    #   the merge changes no row's loss (a Delta > 0 is then the credibility shrinkage's
+                    #   alone, and SE = 0).
+                    # Pools without rows never merge, as in the plain sweep.
                     if not z > 0 or state[a][0] == 0 or state[b][0] == 0:
                         break
                     merged = model.merge_state(state[a], state[b])
-                    se, indistinguishable = delta_evidence(model, clusters, members[a], members[b], q(a), q(b),
-                                                           _quantile_value(model, merged, tau), tau)
                     slack = TIE_SLACK * max(abs(exact_own_risk(model, state[a], tau)),
                                             abs(exact_own_risk(model, state[b], tau)))
-                    if not (delta <= z * se + slack or indistinguishable):
-                        break
-                    n_tolerated += 1
+                    if delta <= slack:
+                        n_ties += 1
+                    else:
+                        se, indistinguishable = delta_evidence(model, clusters, members[a], members[b], q(a), q(b),
+                                                               _quantile_value(model, merged, tau), tau)
+                        if delta <= z * se:
+                            n_tolerated += 1
+                        elif indistinguishable:
+                            n_indistinguishable += 1
+                        else:
+                            break
                 new = next_id; next_id += 1
                 m = np.sort(np.r_[members.pop(a), members.pop(b)])
                 members[new] = m; owner[m] = new
@@ -877,8 +879,8 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
     for k, l in enumerate(sorted(members, key=lambda l: members[l].min())):
         out[members[l]] = k
     stats = {"merges": n_merges, "pair_evaluations": n_evals}
-    if z > 0:
-        stats["tolerated_merges"] = n_tolerated
+    if z > 0:  # merges with Delta >= 0, by the test that allowed them
+        stats.update(tie_merges=n_ties, tolerated_merges=n_tolerated, indistinguishable_merges=n_indistinguishable)
     return out, stats
 
 

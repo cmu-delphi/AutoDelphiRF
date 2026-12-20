@@ -18,8 +18,14 @@ Variable                               Effect                                   
 ``AUTODELPHIRF_STAGE2_SEARCH``         ``sweep`` (experimental): instead of the greedy merge,     **different**
                                        a quantile-ordered stack sweep per lag group and an
                                        adjacent-lag sweep per location (``sweep_merge``)
-``AUTODELPHIRF_STAGE1``                ``skip`` (experimental): stage 2 starts from single         **different**
+``AUTODELPHIRF_STAGE1``                ``skip`` (experimental): stage 2 starts from single        **different**
                                        tasks instead of the stage-1 pools
+``AUTODELPHIRF_STAGE2_TOLERANCE``      z >= 0 (experimental, sweep only; default 0): a pair       **different**
+                                       also merges when Delta <= z SE(Delta) or the merge
+                                       changes no row's loss (``sweep_merge``); rows of a
+                                       location within one block of ``AUTODELPHIRF_STAGE2_
+                                       TOLERANCE_BLOCK_DAYS`` reference days (default 28)
+                                       form one cluster of SE(Delta)
 ``AUTODELPHIRF_STAGE2_SELECTIVE``      ``1``: pools with at least I* episodes never start a       **different**
                                        stage-2 merge; I* is ``AUTODELPHIRF_STAGE2_INITIATOR_
                                        EPISODES`` (default ``DEFAULT_INITIATOR_EPISODES``)
@@ -88,8 +94,9 @@ def stage1_skipped() -> bool:
 
 
 def stage2_tolerance() -> float:
-    """``AUTODELPHIRF_STAGE2_TOLERANCE=z`` (experimental, sweep search only; different pools): a pair merges
-    when ``Delta < z * SE(Delta)`` instead of ``Delta < 0``. 0 (default) keeps the risk rule."""
+    """``AUTODELPHIRF_STAGE2_TOLERANCE=z`` (experimental, sweep search only; different pools): besides
+    ``Delta < 0``, a pair merges when ``Delta <= z * SE(Delta)`` or the merge changes no row's loss
+    (``bv_pinball.sweep_merge``). 0 (default) keeps the risk rule."""
     raw = os.environ.get("AUTODELPHIRF_STAGE2_TOLERANCE", "0")
     try:
         value = float(raw)

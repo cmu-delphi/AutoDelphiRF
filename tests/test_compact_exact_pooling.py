@@ -864,9 +864,9 @@ def test_the_tolerance_standard_error_matches_a_direct_cluster_computation():
         sums[k] = sums.get(k, 0.0) + v
     S = np.array(list(sums.values()))
     want = np.sqrt((S ** 2).sum() * len(S) / (len(S) - 1)) / len(d)
-    got = bv.delta_standard_error(model, clusters, a, b, xa, xb, xm, tau)
-    assert got == pytest.approx(want, rel=1e-12) and got > 0
-    assert bv.delta_standard_error(model, clusters, a, b, xa, np.inf, xm, tau) == 0.0
+    got, same = bv.delta_evidence(model, clusters, a, b, xa, xb, xm, tau)
+    assert got == pytest.approx(want, rel=1e-12) and got > 0 and not same
+    assert bv.delta_evidence(model, clusters, a, b, xa, np.inf, xm, tau) == (0.0, False)
 
 
 @pytest.mark.parametrize("tau", [0.1, 0.5, 0.99])
@@ -918,7 +918,7 @@ def test_the_tolerance_merges_identical_pools_that_the_plain_sweep_leaves_apart(
     plain, _ = bv.sweep_merge(labels, nbrs, model, 0.5)
     assert plain.max() + 1 == k
     tol, stats = bv.sweep_merge(labels, nbrs, model, 0.5, tolerance=(1.0, clusters))
-    assert stats["tolerated_merges"] == 4 and len(np.unique(tol[:5])) == 1 and tol[5] != tol[0]
+    assert stats["tie_merges"] == 4 and len(np.unique(tol[:5])) == 1 and tol[5] != tol[0]
 
 
 @pytest.mark.parametrize("tau", [0.1, 0.9])
@@ -946,5 +946,5 @@ def test_the_tolerance_merges_pools_whose_rows_cannot_tell_them_apart(tau):
     se, same = bv.delta_evidence(model, clusters, np.array([0]), np.array([4]),
                                  bv._quantile_value(model, sa, tau), 0.45, 0.45, tau)
     assert not same
-    tol, _ = bv.sweep_merge(np.arange(k), nbrs, model, tau, tolerance=(1.0, clusters))
-    assert len(np.unique(tol[:4])) == 1
+    tol, stats = bv.sweep_merge(np.arange(k), nbrs, model, tau, tolerance=(1.0, clusters))
+    assert len(np.unique(tol[:4])) == 1 and stats["indistinguishable_merges"] > 0

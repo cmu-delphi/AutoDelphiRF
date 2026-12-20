@@ -305,6 +305,9 @@ def test_skipping_stage1_starts_stage2_from_single_tasks(monkeypatch):
     for name in ("search_admissible_bits", "search_admissible_pairs", "calibrate_sparse_scales",
                  "coherence_preserving_pools"):
         monkeypatch.setattr(cmp_cl, name, no_stage1)
+    # nor its features: no episode summaries (splines, profiles, curves) or task medians
+    monkeypatch.setattr(cmp_geo, "_task_medians", no_stage1)
+    monkeypatch.setattr(cmp_geo.EpisodeSummaryCache, "populate", no_stage1)
     skipped = cmp_plan._compact_stage1(_triangle(), item, cutoff, 1, cmp_geo.EpisodeSummaryCache())
     assert np.array_equal(skipped.labels, np.arange(len(skipped.tasks))) and skipped.threshold == 0.0
     assert skipped.tasks == with_stage1.tasks and len(np.unique(with_stage1.labels)) < len(skipped.tasks)

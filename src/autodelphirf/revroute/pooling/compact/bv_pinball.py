@@ -873,7 +873,7 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
                     else:
                         se, indistinguishable = delta_evidence(model, clusters, members[a], members[b], q(a), q(b),
                                                                _quantile_value(model, merged, tau), tau)
-                        if delta <= z * se:
+                        if delta <= z * se + slack:
                             n_tolerated += 1
                         elif indistinguishable:
                             n_indistinguishable += 1

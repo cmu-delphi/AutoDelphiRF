@@ -53,9 +53,10 @@ def _compact_stage1(prepared, item, cutoff: pd.Timestamp, pool_workers: int, epi
     """The compact stage 1 at one origin; ``prepared`` is a frame or a ``chunks.PreparedChunks``."""
     # ``prepared`` may be a compact.chunks.PreparedChunks: the triangle read location chunk by location chunk.
     chunked = hasattr(prepared, "chunks") and not isinstance(prepared, pd.DataFrame)
+    # Stage 1 skipped: no stage-1 features (episode summaries, profiles, curves, stages) and no linkage.
     summary_options = dict(target_column=str(item.target_column),
                            value_column=provisional_column(item.target_column),
-                           train_genuine_events_only=True)
+                           train_genuine_events_only=True, features=not stage1_skipped())
     if chunked:
         # Location chunks, each reduced to its task summaries before the next is read: the
         # summaries are computed within a location, so they are those of the whole triangle.

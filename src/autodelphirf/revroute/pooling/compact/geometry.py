@@ -44,7 +44,7 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
                         train_genuine_events_only=True,
                         episode_cache: EpisodeSummaryCache | None = None,
                         geometry_n_jobs: int = 1,
-                        distance_backend: str = "prototypes"):
+                        distance_backend: str = "prototypes", features: bool = True):
     """Build the three task prototypes from completed revision history only.
 
     A task is a location at one lag. Its prototypes, each a median over the
@@ -70,7 +70,7 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
                          "task prototypes only")
     part = task_summaries(training, target_lag, target_column=target_column, value_column=value_column,
                           baseline_column=baseline_column, train_genuine_events_only=train_genuine_events_only,
-                          episode_cache=episode_cache, geometry_n_jobs=geometry_n_jobs)
+                          episode_cache=episode_cache, geometry_n_jobs=geometry_n_jobs, features=features)
     if part is None:
         return None
     geometry = assemble_task_geometry([part])
@@ -82,11 +82,18 @@ def build_task_geometry(training: pd.DataFrame, target_lag: int, *,
 
 def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="log_value_target_7dav",
                    value_column="log_value_7dav", baseline_column=None, train_genuine_events_only=True,
-                   episode_cache: EpisodeSummaryCache | None = None, geometry_n_jobs: int = 1):
+                   episode_cache: EpisodeSummaryCache | None = None, geometry_n_jobs: int = 1,
+                   features: bool = True):
     """The per-task part of ``build_task_geometry`` for the locations in ``training``: tasks (sorted by
     location and lag), each task's rows in the case table, raw profiles, curves, stages, and the case
     table's revisions. Every quantity is computed within one location (its episodes, its cases), so the
-    summaries of a frame are those of its locations in any larger frame; None when it has no task."""
+    summaries of a frame are those of its locations in any larger frame; None when it has no task.
+
+    ``features=False`` (stage 1 skipped, ``AUTODELPHIRF_STAGE1=skip``): tasks, rows, revisions and
+    reference days only -- no episode summaries, profiles, curves or stages (zero placeholders), which
+    only stage 1 uses. Every case with a finite provisional value and target is kept; with the features,
+    a case is kept when its episode's summary holds its lag, which for a case with finite values is
+    always so (the case's lag and the target lag are two points of the episode)."""
     target_lag = int(target_lag)
     required = {"geo_value", "reference_date", "report_date", "lag", value_column, target_column}
     if required.difference(training.columns):
@@ -100,6 +107,8 @@ def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="lo
     if cases.empty:
         return None
     baseline_column = baseline_column or ("Null" if "Null" in cases else value_column)
+    if not features:     # stage 2 only: no episodes needed
+        return _summaries_without_features(cases, target_column, value_column)
     source = training[training.lag <= target_lag].dropna(subset=[value_column])
     cache = episode_cache if episode_cache is not None else EpisodeSummaryCache()
     target_values = (cases.groupby(["geo_value", "reference_date"], observed=True,
@@ -128,6 +137,28 @@ def task_summaries(training: pd.DataFrame, target_lag: int, *, target_column="lo
         return None
     return {"tasks": tasks, "rows": rowsets, "raw_profiles": raw_profiles, "trajectories": trajectories,
             "stages": stages, "case_revisions": (cases[target_column] - cases[value_column]).to_numpy(float),
+            "case_days": pd.to_datetime(cases.reference_date).to_numpy().astype("datetime64[D]").astype(np.int32)}
+
+
+def _summaries_without_features(cases, target_column, value_column):
+    """``task_summaries(..., features=False)``: tasks in (location, lag) groupby order, each with its rows
+    with a finite provisional value and target in frame order (as ``_task_medians`` orders them), and zero
+    placeholder features."""
+    kept_mask = (np.isfinite(cases[value_column].to_numpy(float)) & np.isfinite(cases[target_column].to_numpy(float))
+                 & np.isfinite(cases["lag"].to_numpy(float)))
+    gid = cases.groupby(["geo_value", "lag"], observed=True, sort=True).ngroup().to_numpy()
+    rows_in = np.flatnonzero((gid >= 0) & kept_mask)
+    kept = rows_in[np.argsort(gid[rows_in], kind="stable")]
+    if not len(kept):
+        return None
+    starts = np.r_[0, np.flatnonzero(np.diff(gid[kept])) + 1, len(kept)]
+    geo_col = cases["geo_value"].to_numpy(); lag_col = cases["lag"].to_numpy()
+    tasks = [(str(geo_col[kept[a]]), int(lag_col[kept[a]])) for a in starts[:-1]]
+    rowsets = [kept[a:b].astype(int) for a, b in zip(starts[:-1], starts[1:])]
+    n = len(tasks)
+    return {"tasks": tasks, "rows": rowsets, "raw_profiles": [np.zeros(1)] * n,
+            "trajectories": [np.zeros(0)] * n, "stages": [0.0] * n,
+            "case_revisions": (cases[target_column] - cases[value_column]).to_numpy(float),
             "case_days": pd.to_datetime(cases.reference_date).to_numpy().astype("datetime64[D]").astype(np.int32)}
 
 

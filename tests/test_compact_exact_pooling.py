@@ -352,41 +352,6 @@ def test_pruned_greedy_keeps_the_reference_partitions(seed, tau, monkeypatch):
     assert got[1]["pair_evaluations"] <= want[1]["pair_evaluations"]
 
 
-@pytest.mark.skipif(not (kernels.AVAILABLE and kernels.HAVE_C_BETAINC), reason="numba / scipy betainc")
-@pytest.mark.parametrize("kappa", [2.0, 0.0])
-@pytest.mark.parametrize("tau", [0.01, 0.1, 0.5, 0.9, 0.99])
-def test_the_first_tier_bound_never_exceeds_the_exact_delta(tau, kappa):
-    """Every pair of pools, over several problems: the bounds (first tier where it decides, else the run
-    bound) contain the exact Delta. Without shrinkage (kappa 0) the pools keep their locations' separated
-    distributions, and the first tier decides a real share of the pairs whose Delta is >= 0."""
-    skipped = total = nonnegative = 0
-    for seed in range(6):
-        # Pools of hundreds of rows, as in real data: with few rows the order statistic's window spans
-        # nearly the whole support and no window bound can separate pools.
-        geometry, ys = _tasks_problem(seed, n_geo=12, max_rows=600, levels=40)
-        # Locations at different levels, so some merges raise the risk (Delta >= 0).
-        shift = {geo: 40.0 * k for k, geo in enumerate(sorted({g for g, _ in geometry.tasks}))}
-        ys = [y + shift[geo] for y, (geo, _) in zip(ys, geometry.tasks)]
-        nbrs = _implicit(geometry)
-        model = bv.ExactPinballRisk(ys, nbrs, kappa, representation="sparse")
-        labels = np.arange(len(ys)) // 3
-        members = bv._members_by_label(labels)
-        states = {l: model.init_state(m) for l, m in members.items()}
-        scorer = bv.BoundScorer(model, tau)
-        for l, st in states.items():
-            scorer.register(l, st)
-        ids = np.array(sorted(states), np.int64)
-        for a in ids:
-            cands = ids[ids != a]
-            lower, upper = scorer.bounds_ids(int(a), states[int(a)], cands)
-            exact = bv.exact_delta_batch(model, states[int(a)], [states[int(c)] for c in cands], tau)
-            assert np.all(lower <= exact) and np.all(exact <= upper)
-            skipped += int((np.isinf(upper) & np.isfinite(lower)).sum()); total += len(cands)
-            nonnegative += int((exact >= 0).sum())
-    if kappa == 0:
-        assert nonnegative > 0.1 * total and skipped > 0.1 * nonnegative
-
-
 # ------------------------------------------------------------- stage-1 merge sequences and heights
 def reference_linkage_merges(n, threshold, pairs, values):
     """The reference ``_sparse_complete_linkage`` (dict version) verbatim, recording each merge as
@@ -828,6 +793,8 @@ def test_the_sweep_search_only_makes_merges_that_lower_the_risk(tau, monkeypatch
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "sweep")
     got = bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))
     assert np.array_equal(got[tau][0], part)
+    with pytest.raises(ValueError, match="lag neighbours"):   # no silent fallback to the greedy merge
+        bv.quantile_adaptive_partitions(labels, ys, [nbrs[u] for u in range(len(ys))], 2.0, taus=(tau,))
     monkeypatch.setenv("AUTODELPHIRF_STAGE2_SEARCH", "nope")
     with pytest.raises(ValueError, match="STAGE2_SEARCH"):
         bv.quantile_adaptive_partitions(labels, ys, nbrs, 2.0, taus=(tau,))

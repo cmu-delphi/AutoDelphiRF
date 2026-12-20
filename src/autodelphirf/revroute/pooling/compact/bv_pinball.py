@@ -894,28 +894,33 @@ def _warm_compiled_scoring():
 
 def _one_quantile(tau):
     labels, nbrs, rows_of, model, initial_states, initiator, (state_dir, _mapped), row_clusters = _JOB
-    prune = PRUNE_NONNEGATIVE or stage2_prune()     # stage2_prune: county mode or the environment
-    scorer = BoundScorer(model, tau) if (prune and getattr(model, "numba", False)) else None
     started = perf_counter()
-    z = stage2_tolerance()
-    if z > 0 and (stage2_search() != "sweep" or _lag_neighbours(nbrs) is None or row_clusters is None):
-        raise ValueError("AUTODELPHIRF_STAGE2_TOLERANCE needs AUTODELPHIRF_STAGE2_SEARCH=sweep, lag neighbours "
-                         "and the tasks' row clusters (the case reference dates)")
-    if stage2_search() == "sweep" and _lag_neighbours(nbrs) is not None:
-        out, stats = sweep_merge(labels, _lag_neighbours(nbrs), model, tau, initial_states,
+    search, z = stage2_search(), stage2_tolerance()
+    if search == "sweep":
+        lag_nbrs = _lag_neighbours(nbrs)
+        if lag_nbrs is None:
+            raise ValueError("AUTODELPHIRF_STAGE2_SEARCH=sweep needs the lag neighbours (LagNeighbours) of N_0")
+        if z > 0 and row_clusters is None:
+            raise ValueError("AUTODELPHIRF_STAGE2_TOLERANCE needs the tasks' row clusters (the case reference dates)")
+        out, stats = sweep_merge(labels, lag_nbrs, model, tau, initial_states,
                                  tolerance=(z, row_clusters) if z > 0 else None)
-        return out, stats, {"seconds": perf_counter() - started, "peak_memory_gb": peak_memory_gb()}
-    out, stats = greedy_merge(labels, nbrs, rows_of,
-                              lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
-                              model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
-                              initiator=initiator, state_dir=state_dir)
+    else:
+        if z > 0:
+            raise ValueError("AUTODELPHIRF_STAGE2_TOLERANCE needs AUTODELPHIRF_STAGE2_SEARCH=sweep")
+        prune = PRUNE_NONNEGATIVE or stage2_prune()     # stage2_prune: county mode or the environment
+        scorer = BoundScorer(model, tau) if (prune and getattr(model, "numba", False)) else None
+        out, stats = greedy_merge(labels, nbrs, rows_of,
+                                  lambda sa, scs: exact_delta_batch(model, sa, scs, tau),
+                                  model.merge_state, model.init_state, initial_states=initial_states, scorer=scorer,
+                                  initiator=initiator, state_dir=state_dir)
     # Timing and memory for the progress line (``shared.plan``), returned beside the deterministic stats.
     return out, stats, {"seconds": perf_counter() - started, "peak_memory_gb": peak_memory_gb()}
 
 
 def quantile_adaptive_partitions(labels, ys, nbrs, kappa, *, taus=QUANTILE_LEVELS, workers: int = 1,
                                  initiator=None, row_clusters=None):
-    """One partition per quantile level, each grown greedily from the stage-1 ``labels``.
+    """One partition per quantile level, each grown from the stage-1 ``labels`` by the greedy merge, or by
+    the experimental sweep (``AUTODELPHIRF_STAGE2_SEARCH=sweep``, ``sweep_merge``).
 
     ``initiator``: opt-in selective Stage 2, ``(task_episodes, I*)`` (see ``greedy_merge``); None (default):
     the reference rule. ``row_clusters``: every row's cluster (``task_row_clusters``), used only by the

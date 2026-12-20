@@ -774,25 +774,37 @@ def _pool_rows(model, members):
     return np.repeat(starts - np.r_[0, np.cumsum(lens)[:-1]], lens) + np.arange(int(lens.sum()))
 
 
-def delta_standard_error(model, clusters, members_a, members_b, xa, xb, xm, tau):
-    """Cluster-robust standard error of Delta from the rows of A and B: each row's pinball loss at the
-    merged pool's tau-quantile ``xm`` minus that at its own pool's (``xa`` or ``xb``), the quantiles held
-    fixed; rows sharing a cluster code are summed before squaring. 0 when it cannot be estimated."""
+def delta_evidence(model, clusters, members_a, members_b, xa, xb, xm, tau):
+    """What the rows of A and B say about Delta, from each row's pinball loss at the merged pool's
+    tau-quantile ``xm`` minus that at its own pool's (``xa`` or ``xb``), the quantiles held fixed:
+    ``(se, indistinguishable)``. ``se`` is the cluster-robust standard error of Delta (rows sharing a
+    cluster code are summed before squaring; 0 when it cannot be estimated); ``indistinguishable`` is True
+    when every row's difference is 0 (up to rounding), so the rows cannot tell the two pools apart and any
+    Delta > 0 comes from the credibility shrinkage alone."""
     if not (np.isfinite(xa) and np.isfinite(xb) and np.isfinite(xm)):
-        return 0.0
+        return 0.0, False
     ra, rb = _pool_rows(model, members_a), _pool_rows(model, members_b)
     ya, yb = model.grid[model._pos_all[ra]], model.grid[model._pos_all[rb]]
 
     def rho(u):
         return u * (tau - (u < 0))
     d = np.r_[rho(ya - xm) - rho(ya - xa), rho(yb - xm) - rho(yb - xb)]
+    if not len(d):
+        return 0.0, False
+    scale = max(1.0, float(np.abs(np.r_[ya, yb, xa, xb, xm]).max()))
+    indistinguishable = bool(np.all(np.abs(d) <= TIE_SLACK * scale))
     if len(d) < 2:
-        return 0.0
+        return 0.0, indistinguishable
     _, inv = np.unique(np.r_[clusters[ra], clusters[rb]], return_inverse=True)
     S = np.bincount(inv, weights=d - d.mean())
     if len(S) < 2:
-        return 0.0
-    return float(np.sqrt((S * S).sum() * len(S) / (len(S) - 1)) / len(d))
+        return 0.0, indistinguishable
+    return float(np.sqrt((S * S).sum() * len(S) / (len(S) - 1)) / len(d)), indistinguishable
+
+
+def delta_standard_error(model, clusters, members_a, members_b, xa, xb, xm, tau):
+    """Cluster-robust standard error of Delta from the rows of A and B (``delta_evidence``)."""
+    return delta_evidence(model, clusters, members_a, members_b, xa, xb, xm, tau)[0]
 
 
 def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
@@ -805,8 +817,8 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
        stack scan, so pools at neighbouring lags of a location can merge.
     Each pass evaluates O(pools) Deltas instead of the greedy's rescans of every pool sharing a lag.
     ``tolerance`` (experimental, ``AUTODELPHIRF_STAGE2_TOLERANCE``): ``(z, row clusters)``; a pair also
-    merges when ``0 <= Delta <= z * SE(Delta)`` (``delta_standard_error``; identical pools, Delta = SE = 0,
-    merge too). None or z = 0: Delta < 0 only.
+    merges when ``0 <= Delta <= z * SE(Delta)`` or its rows cannot tell the two pools apart
+    (``delta_evidence``; identical pools, Delta = SE = 0, merge too). None or z = 0: Delta < 0 only.
     Returns pools relabelled in order of each pool's first task, and merge statistics."""
     owner = np.asarray(labels, int).copy()
     members = _members_by_label(owner)
@@ -834,17 +846,19 @@ def sweep_merge(labels, nbrs, model, tau, initial_states=None, tolerance=None):
                 delta = float(exact_delta_batch(model, state[a], [state[b]], tau)[0])
                 merged = None
                 if not delta < 0:
-                    # Tolerance: merge unless splitting is significantly better -- Delta <= z SE, so a merge
-                    # that changes no risk (identical pools: Delta = SE = 0) is made too; pools without rows
-                    # never merge, as in the plain sweep.
+                    # Tolerance: merge unless the rows show splitting is significantly better -- Delta <=
+                    # z SE (a merge that changes no risk, Delta = SE = 0, is made too), or the rows cannot
+                    # tell the pools apart at all (every row's loss unchanged by the merge: a Delta > 0 is
+                    # then the credibility shrinkage's alone). Pools without rows never merge, as in the
+                    # plain sweep.
                     if not z > 0 or state[a][0] == 0 or state[b][0] == 0:
                         break
                     merged = model.merge_state(state[a], state[b])
-                    se = delta_standard_error(model, clusters, members[a], members[b], q(a), q(b),
-                                              _quantile_value(model, merged, tau), tau)
+                    se, indistinguishable = delta_evidence(model, clusters, members[a], members[b], q(a), q(b),
+                                                           _quantile_value(model, merged, tau), tau)
                     slack = TIE_SLACK * max(abs(exact_own_risk(model, state[a], tau)),
                                             abs(exact_own_risk(model, state[b], tau)))
-                    if not delta <= z * se + slack:
+                    if not (delta <= z * se + slack or indistinguishable):
                         break
                     n_tolerated += 1
                 new = next_id; next_id += 1

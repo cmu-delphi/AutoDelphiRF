@@ -919,3 +919,32 @@ def test_the_tolerance_merges_identical_pools_that_the_plain_sweep_leaves_apart(
     assert plain.max() + 1 == k
     tol, stats = bv.sweep_merge(labels, nbrs, model, 0.5, tolerance=(1.0, clusters))
     assert stats["tolerated_merges"] == 4 and len(np.unique(tol[:5])) == 1 and tol[5] != tol[0]
+
+
+@pytest.mark.parametrize("tau", [0.1, 0.9])
+def test_the_tolerance_merges_pools_whose_rows_cannot_tell_them_apart(tau):
+    """At a quantile near the edge of the zero atom, the shrunk reference CDFs of two all-zero tasks
+    (different neighbours) give Delta > 0 while every row's loss is unchanged by the merge (SE = 0): the
+    tolerance merges them; a task with a nonzero row is still told apart."""
+    tasks = [(f"{g:05d}", 30) for g in range(4)] + [(f"{g:05d}", 31) for g in range(4)]
+    k = len(tasks)
+    geometry = ref_cl.SparseTaskGeometry(tasks, np.zeros((k, 2)), [np.zeros(3)] * k, np.zeros(k))
+    ys = [np.zeros(2)] * 4 + [np.r_[np.zeros(20), 0.4, 0.5], np.r_[np.zeros(20), -0.3, 0.6],
+                              np.r_[np.zeros(20), 0.2], np.r_[np.zeros(20), 0.7, -0.1]]
+    nbrs = _implicit(geometry)
+    model = bv.ExactPinballRisk(ys, nbrs, 5.0, representation="sparse")
+    rows, start = [], 0
+    for y in ys:
+        rows.append(np.arange(start, start + len(y))); start += len(y)
+    clusters = bv.task_row_clusters(tasks, rows, np.arange(start), 28)
+    sa, sb = model.init_state(np.array([0])), model.init_state(np.array([1]))
+    assert bv.exact_delta_batch(model, sa, [sb], tau)[0] > 0      # the plain sweep and the SE test keep them apart
+    xm = bv._quantile_value(model, model.merge_state(sa, sb), tau)
+    se, same = bv.delta_evidence(model, clusters, np.array([0]), np.array([1]),
+                                 bv._quantile_value(model, sa, tau), bv._quantile_value(model, sb, tau), xm, tau)
+    assert same and se == 0.0
+    se, same = bv.delta_evidence(model, clusters, np.array([0]), np.array([4]),
+                                 bv._quantile_value(model, sa, tau), 0.45, 0.45, tau)
+    assert not same
+    tol, _ = bv.sweep_merge(np.arange(k), nbrs, model, tau, tolerance=(1.0, clusters))
+    assert len(np.unique(tol[:4])) == 1
